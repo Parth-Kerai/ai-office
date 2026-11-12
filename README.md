@@ -171,6 +171,7 @@ n8n hosting and any apps the workflow uses are separate.
 | `npm run n8n:openapi` | Download your n8n's API description (read-only) |
 | `npm run smoke:maya` | Try Maya against the real AI, without touching your data (about US$0.02) |
 | `npm run smoke:pipeline` | Try the whole team on a sample job, without touching your data (about US$0.85) |
+| `npm run e2e:dental` | Full end-to-end test through the running app with the dental-clinic sample brief. Creates a real job and an inactive workflow in your n8n (about US$1.25 to US$1.70). |
 
 ## For developers
 
