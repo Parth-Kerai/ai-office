@@ -65,3 +65,9 @@ body {
 .md th, .md td { border: 1px solid var(--color-line); padding: 0.3rem 0.5rem; text-align: left; }
 .md a { color: var(--color-accent); text-decoration: underline; }
 .md em { color: var(--color-muted); }
+
+/* compact markdown inside chat bubbles */
+.md-chat p { margin: 0.15rem 0; }
+.md-chat ul, .md-chat ol { margin: 0.25rem 0; }
+.md-chat > :first-child { margin-top: 0; }
+.md-chat > :last-child { margin-bottom: 0; }

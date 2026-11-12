@@ -41,7 +41,10 @@ export function AgentPanel({
   const [view, setView] = useState<"md" | "json">("md");
   const [draft, setDraft] = useState("");
   const [chat, setChat] = useState<Array<{ role: "user" | "assistant"; text: string }>>([]);
-  const latest = runs[0];
+  // Newest run's summary/error, plus the newest run that produced a document.
+  const newest = runs[0];
+  const withOutput = runs.find((r) => r.output_md || r.output_json);
+  const latest = newest && withOutput ? { ...newest, output_md: withOutput.output_md, output_json: withOutput.output_json } : newest;
 
   return (
     <aside

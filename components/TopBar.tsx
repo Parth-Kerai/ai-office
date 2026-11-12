@@ -8,12 +8,10 @@ export function TopBar({
   job,
   clientName,
   onToggleSidebar,
-  onDemoStatuses,
 }: {
   job: JobRow | null;
   clientName: string | null;
   onToggleSidebar: () => void;
-  onDemoStatuses: () => void;
 }) {
   const stageIdx = job ? JOB_STAGES.indexOf(job.stage as JobStage) : -1;
   const pct = job ? Math.min(100, (job.cost_usd / job.cost_cap_usd) * 100) : 0;
@@ -62,18 +60,10 @@ export function TopBar({
           </div>
         </div>
       ) : (
-        <div className="order-last basis-full text-sm text-muted lg:order-none lg:flex-1 lg:basis-auto">No job selected</div>
+        <div className="order-last basis-full text-sm text-muted lg:order-none lg:flex-1 lg:basis-auto">New job: describe the problem to Maya below</div>
       )}
 
       <div className="ml-auto flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onDemoStatuses}
-          className="rounded-md border border-dashed border-line px-2.5 py-1 text-xs text-muted hover:text-ink"
-          title="Phase 1 demo: cycle through every status bubble"
-        >
-          Demo statuses
-        </button>
         <Link href="/settings" className="rounded-md border border-line px-2.5 py-1 text-sm hover:bg-black/[0.03]">
           Settings
         </Link>

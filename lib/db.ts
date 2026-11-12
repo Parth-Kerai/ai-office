@@ -80,6 +80,10 @@ export function openDb(file: string): DB {
 
 export function migrate(db: DB): void {
   db.exec(SCHEMA);
+  // Phase 2: raw API content (for replaying the conversation) + hidden system turns.
+  const cols = (db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes("api_json")) db.exec("ALTER TABLE messages ADD COLUMN api_json TEXT");
+  if (!cols.includes("hidden")) db.exec("ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
 }
 
 const globalForDb = globalThis as unknown as { __aiOfficeDb?: DB };
@@ -167,6 +171,130 @@ export function insertRun(db: DB, run: Partial<AgentRunRow> & Pick<AgentRunRow, 
     ...run, id,
   });
   return id;
+}
+
+export function getJob(db: DB, id: string): JobRow | undefined {
+  return db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as JobRow | undefined;
+}
+
+export function getClient(db: DB, id: string): ClientRow | undefined {
+  return db.prepare("SELECT * FROM clients WHERE id = ?").get(id) as ClientRow | undefined;
+}
+
+type JobPatch = Partial<Pick<JobRow, "stage" | "status" | "cost_usd" | "cost_cap_usd" | "title" | "client_id">>;
+
+export function updateJob(db: DB, id: string, patch: JobPatch): void {
+  const keys = Object.keys(patch) as (keyof JobPatch)[];
+  if (keys.length === 0) return;
+  const set = keys.map((k) => `${k} = @${k}`).join(", ");
+  db.prepare(`UPDATE jobs SET ${set}, updated_at = @updated_at WHERE id = @id`).run({
+    ...patch,
+    id,
+    updated_at: new Date().toISOString(),
+  });
+}
+
+export const DRAFT_CLIENT_NAME = "New client";
+
+/** A new job before Maya knows the client's name (renamed when the brief arrives). */
+export function createDraftJob(db: DB): { client: ClientRow; job: JobRow } {
+  return db.transaction(() => {
+    const client = createClient(db, DRAFT_CLIENT_NAME);
+    const job = createJob(db, client.id, "New job");
+    return { client, job };
+  })();
+}
+
+/**
+ * When the brief names the client: reuse an existing client with that name,
+ * or rename the draft client. Returns the client the job now belongs to.
+ */
+export function assignClientName(db: DB, jobId: string, clientName: string): ClientRow {
+  return db.transaction(() => {
+    const job = getJob(db, jobId);
+    if (!job) throw new Error("Job not found");
+    const current = getClient(db, job.client_id)!;
+    if (current.name === clientName) return current;
+
+    const existing = db
+      .prepare("SELECT * FROM clients WHERE lower(name) = lower(?) AND id != ?")
+      .get(clientName, current.id) as ClientRow | undefined;
+    const isDraft = current.name === DRAFT_CLIENT_NAME;
+
+    if (existing && isDraft) {
+      updateJob(db, jobId, { client_id: existing.id });
+      const left = (db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE client_id = ?").get(current.id) as { n: number }).n;
+      if (left === 0) db.prepare("DELETE FROM clients WHERE id = ?").run(current.id);
+      return existing;
+    }
+    if (!isDraft) return current; // a named client keeps its name and folder
+    const base = slugify(clientName);
+    let slug = base;
+    for (let i = 2; db.prepare("SELECT 1 FROM clients WHERE slug = ? AND id != ?").get(slug, current.id); i++) slug = `${base}-${i}`;
+    db.prepare("UPDATE clients SET name = ?, slug = ? WHERE id = ?").run(clientName, slug, current.id);
+    return getClient(db, current.id)!;
+  })();
+}
+
+// ---------- messages ----------
+
+export interface MessageRow {
+  id: number; job_id: string; agent_id: string; role: "user" | "assistant" | "system";
+  content: string; api_json: string | null; hidden: number; created_at: string;
+}
+
+export function addMessage(
+  db: DB,
+  m: { job_id: string; agent_id: string; role: "user" | "assistant"; content: string; api_json?: unknown; hidden?: boolean },
+): number {
+  const r = db
+    .prepare(
+      `INSERT INTO messages (job_id, agent_id, role, content, api_json, hidden, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      m.job_id, m.agent_id, m.role, m.content,
+      m.api_json === undefined ? null : JSON.stringify(m.api_json),
+      m.hidden ? 1 : 0, new Date().toISOString(),
+    );
+  return Number(r.lastInsertRowid);
+}
+
+export function listMessages(db: DB, jobId: string, agentId: string): MessageRow[] {
+  return db
+    .prepare("SELECT * FROM messages WHERE job_id = ? AND agent_id = ? ORDER BY id ASC")
+    .all(jobId, agentId) as MessageRow[];
+}
+
+// ---------- runs + usage ----------
+
+export function updateRun(
+  db: DB,
+  id: string,
+  patch: Partial<Pick<AgentRunRow, "status" | "summary" | "output_md" | "output_json" | "error" | "finished_at">>,
+): void {
+  const keys = Object.keys(patch);
+  if (keys.length === 0) return;
+  db.prepare(`UPDATE agent_runs SET ${keys.map((k) => `${k} = @${k}`).join(", ")} WHERE id = @id`).run({ ...patch, id });
+}
+
+/** Records one API call's tokens + cost on the usage table, the run and the job. */
+export function recordUsage(
+  db: DB,
+  u: {
+    job_id: string; agent_id: string; run_id: string; model: string;
+    input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost_usd: number;
+  },
+): void {
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO token_usage (job_id, agent_id, run_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, created_at)
+       VALUES (@job_id, @agent_id, @run_id, @model, @input_tokens, @output_tokens, @cache_read_tokens, @cache_write_tokens, @cost_usd, @created_at)`,
+    ).run({ ...u, created_at: new Date().toISOString() });
+    db.prepare(
+      `UPDATE agent_runs SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, cost_usd = cost_usd + ? WHERE id = ?`,
+    ).run(u.input_tokens + u.cache_read_tokens + u.cache_write_tokens, u.output_tokens, u.cost_usd, u.run_id);
+  })();
 }
 
 // ---------- demo data (Phase 1 only; inserted once into an empty database) ----------

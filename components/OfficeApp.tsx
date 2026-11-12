@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useMemo, useState } from "react";
 import { AGENT_BY_ID, type AgentId, type AgentStatus } from "@/config/agents";
-import { deriveStatuses, demoStatuses } from "@/lib/agent-status";
+import { deriveStatuses } from "@/lib/agent-status";
 import { AgentPanel } from "./AgentPanel";
 import { ChatBar } from "./ChatBar";
 import { OfficeFloor } from "./OfficeFloor";
@@ -11,21 +12,24 @@ import { TopBar } from "./TopBar";
 import type { AgentRunRow, ClientWithJobs } from "./types";
 
 export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: AgentRunRow[] }) {
+  const router = useRouter();
   const allJobs = useMemo(() => clients.flatMap((c) => c.jobs.map((j) => ({ job: j, client: c }))), [clients]);
   const [jobId, setJobId] = useState<string | null>(
     (allJobs.find((x) => x.job.status !== "done") ?? allJobs[0])?.job.id ?? null,
   );
   const [selectedAgent, setSelectedAgent] = useState<AgentId | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [demoStep, setDemoStep] = useState<number | null>(null);
+  const [mayaBusy, setMayaBusy] = useState(false);
 
   const current = allJobs.find((x) => x.job.id === jobId) ?? null;
   const jobRuns = useMemo(() => runs.filter((r) => r.job_id === jobId), [runs, jobId]);
-  const statuses: Record<AgentId, AgentStatus> = useMemo(
-    () => (demoStep === null ? deriveStatuses(jobRuns) : demoStatuses(demoStep)),
-    [jobRuns, demoStep],
-  );
+  const statuses: Record<AgentId, AgentStatus> = useMemo(() => {
+    const s = deriveStatuses(jobRuns);
+    if (mayaBusy) s.maya = "thinking";
+    return s;
+  }, [jobRuns, mayaBusy]);
   const agentRuns = selectedAgent ? jobRuns.filter((r) => r.agent_id === selectedAgent) : [];
+  const refresh = useCallback(() => router.refresh(), [router]);
 
   return (
     <div className="flex h-dvh flex-col">
@@ -33,7 +37,6 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
         job={current?.job ?? null}
         clientName={current?.client.name ?? null}
         onToggleSidebar={() => setSidebarOpen((o) => !o)}
-        onDemoStatuses={() => setDemoStep((s) => (s === null ? 0 : s + 1))}
       />
 
       <div className="relative flex min-h-0 flex-1">
@@ -46,9 +49,15 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
             selectedJobId={jobId}
             onSelectJob={(id) => {
               setJobId(id);
-              setDemoStep(null);
               setSidebarOpen(false);
             }}
+            onNewJob={() => {
+              setJobId(null);
+              setSelectedAgent(null);
+              setSidebarOpen(false);
+              document.getElementById("main-chat")?.focus();
+            }}
+            disabled={mayaBusy}
           />
         </div>
         {sidebarOpen && (
@@ -69,8 +78,7 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
               onSelect={(id) => setSelectedAgent((cur) => (cur === id ? null : id))}
             />
             <p className="mt-3 text-center text-xs text-muted">
-              Click a character to see their latest work, history, and to chat with them.
-              {demoStep !== null && " · Showing demo statuses."}
+              Click a character to see their latest work and history. Talk to Maya in the chat below.
             </p>
           </div>
         </main>
@@ -89,7 +97,16 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
         )}
       </div>
 
-      <ChatBar />
+      <ChatBar
+        job={current?.job ?? null}
+        onJobCreated={(id) => {
+          setJobId(id);
+          refresh();
+        }}
+        onBusyChange={setMayaBusy}
+        onChanged={refresh}
+        onViewBrief={() => setSelectedAgent("maya")}
+      />
     </div>
   );
 }

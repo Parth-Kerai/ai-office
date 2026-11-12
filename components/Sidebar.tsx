@@ -7,10 +7,15 @@ export function Sidebar({
   clients,
   selectedJobId,
   onSelectJob,
+  onNewJob,
+  disabled,
 }: {
   clients: ClientWithJobs[];
   selectedJobId: string | null;
   onSelectJob: (jobId: string) => void;
+  onNewJob: () => void;
+  /** True while Maya is answering: switching jobs mid-reply is blocked. */
+  disabled: boolean;
 }) {
   return (
     <nav aria-label="Clients and jobs" className="flex h-full flex-col">
@@ -18,9 +23,10 @@ export function Sidebar({
         <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">Clients</h2>
         <button
           type="button"
-          disabled
-          title="Maya creates clients and jobs from your chat (Phase 2)"
-          className="rounded-md border border-line px-2 py-0.5 text-xs text-muted disabled:cursor-not-allowed disabled:opacity-60"
+          onClick={onNewJob}
+          disabled={disabled}
+          title="Start a new job: describe the problem to Maya"
+          className="rounded-md border border-line px-2 py-0.5 text-xs text-ink hover:bg-black/[0.03] disabled:cursor-not-allowed disabled:opacity-60"
         >
           + New
         </button>
@@ -38,6 +44,7 @@ export function Sidebar({
                     <button
                       type="button"
                       onClick={() => onSelectJob(j.id)}
+                      disabled={disabled}
                       aria-current={active ? "true" : undefined}
                       className={`w-full rounded-lg px-3 py-2 text-left text-sm transition ${
                         active ? "bg-accent-soft text-ink ring-1 ring-accent/30" : "text-ink/80 hover:bg-black/[0.03]"
