@@ -110,12 +110,12 @@ export const SAMPLE_DOCS = {
 };
 
 export const SAMPLE_PROPOSAL = {
-  summary: "Proposal for the order automation on the Simple tier.",
-  tier: "simple", tierReason: "One workflow with four nodes.", recommendCarePlan: true,
+  summary: "Proposal for the order automation on the Starter workflow tier.",
+  tier: "starter_workflow", tierReason: "Standard steps only, no AI.", recommendCarePlan: true,
   problem: "Staff retype every online order and miss some at rush hour.",
   solution: "Orders go into your sheet automatically and the kitchen is alerted at once.",
   deliverables: ["Working automation", "Setup guide"],
   timeline: [{ milestone: "Build", when: "Day 1-2" }, { milestone: "Handover", when: "Day 3" }],
-  clientPaysSeparately: [{ item: "n8n hosting", note: "Runs the automation" }],
+  clientPaysSeparately: [{ item: "Telegram", note: "Free bot account" }],
   assumptions: [],
 };

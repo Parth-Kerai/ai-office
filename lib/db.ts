@@ -109,7 +109,6 @@ export function getDb(): DB {
   if (!globalForDb.__aiOfficeDb) {
     const file = process.env.DB_PATH || path.join(process.cwd(), "data", "ai-office.db");
     const db = openDb(file);
-    seedDemo(db);
     globalForDb.__aiOfficeDb = db;
     migratedThisLoad = true;
   }
@@ -404,7 +403,7 @@ export function costByAgent(db: DB, jobId: string): AgentCostRow[] {
     .all(jobId) as AgentCostRow[];
 }
 
-// ---------- demo data (Phase 1 only; inserted once into an empty database) ----------
+// ---------- demo data (Phase 1 only; no longer inserted by the app, kept for tests) ----------
 
 export function seedDemo(db: DB): void {
   const count = (db.prepare("SELECT COUNT(*) AS n FROM clients").get() as { n: number }).n;

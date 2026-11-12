@@ -199,6 +199,7 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
         file("price list tiers (choose one; the app inserts the amounts)", {
           setupFeeTiers: PRICING_CONFIG.setupFeeTiers.map((t) => ({ id: t.id, label: t.label, description: t.description })),
           monthlyCarePlan: { label: PRICING_CONFIG.monthlyCarePlan.label, description: PRICING_CONFIG.monthlyCarePlan.description },
+          alwaysListedAsClientPaysSeparately: PRICING_CONFIG.clientPaysSeparately.map((c) => c.item),
           paymentTerms: PRICING_CONFIG.paymentTerms,
         }),
         notes,

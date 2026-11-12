@@ -118,8 +118,13 @@ describe("pipeline", () => {
     expect(log.costByAgent.length).toBe(7);
     expect(log.events.some((e: { message: string }) => e.message === "Architecture approved.")).toBe(true);
 
-    // Proposal never contains an invented price.
-    expect(fs.readFileSync(path.join(dir, "proposal.md"), "utf8")).toContain("to be confirmed");
+    // Proposal prices come from config/pricing.ts, not from the model.
+    const proposal = fs.readFileSync(path.join(dir, "proposal.md"), "utf8");
+    expect(proposal).toContain("**Setup fee (Starter workflow):** A$750");
+    expect(proposal).toContain("A$250 per month");
+    expect(proposal).toContain("**n8n hosting:**");
+    expect(proposal).toContain("**AI API usage:**");
+    expect(proposal).toContain("50% upfront to start, 50% on delivery.");
   });
 
   it("gives each agent only the files it needs", async () => {

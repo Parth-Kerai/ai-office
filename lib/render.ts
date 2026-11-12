@@ -194,7 +194,7 @@ export function renderProposalMd(p: Proposal, clientName: string, jobTitle: stri
     `- **${care.label}${p.recommendCarePlan ? " (recommended)" : " (optional)"}:** ${money(care.monthlyFee)} per month. ${care.description}`,
     "",
     "## You pay separately (directly to the providers)",
-    ...p.clientPaysSeparately.map((c) => `- **${c.item}:** ${c.note}`),
+    ...[...PRICING_CONFIG.clientPaysSeparately, ...p.clientPaysSeparately].map((c) => `- **${c.item}:** ${c.note}`),
     "",
     "## Payment terms",
     PRICING_CONFIG.paymentTerms,

@@ -1,29 +1,53 @@
 /**
- * YOUR agency prices. Leo (Proposals) uses only these numbers and never makes
- * up a price. While a value is `null`, proposals say "to be confirmed".
+ * YOUR agency prices (set by the owner on 2026-11-12). Leo (Proposals) uses
+ * only these numbers and never makes up a price. A value of `null` shows as
+ * "to be confirmed" in proposals.
  *
- * To set your prices: replace each `null` with a number (no quotes), set the
- * currency, save the file, then restart the app (npm run dev).
+ * To change prices: edit the numbers (no quotes), save the file, then restart
+ * the app (npm run dev).
  */
 export const PRICING_CONFIG = {
-  /** e.g. "INR", "USD" */
-  currency: null as string | null,
+  /** ISO currency code. */
+  currency: "AUD" as string | null,
 
-  /** One-time setup fee by job size. Leo picks the tier from the job's complexity. */
+  /**
+   * One-time setup fee. Leo picks the tier from what the job needs, using
+   * these descriptions. Edit the descriptions if you draw the lines differently.
+   */
   setupFeeTiers: [
-    { id: "simple", label: "Simple", description: "One workflow, up to about 8 nodes, 1-2 apps, no AI step.", setupFee: null as number | null },
-    { id: "standard", label: "Standard", description: "One or two workflows, 3-4 apps, branching and error handling.", setupFee: null as number | null },
-    { id: "complex", label: "Complex", description: "Several workflows, 5+ apps, AI steps, or heavy data handling.", setupFee: null as number | null },
+    {
+      id: "starter_workflow",
+      label: "Starter workflow",
+      description: "An automation built from standard steps only: no AI model is used anywhere in it.",
+      setupFee: 750 as number | null,
+    },
+    {
+      id: "ai_workflow",
+      label: "AI workflow",
+      description: "An automation where one or more fixed steps use an AI model (classify, extract, summarise or draft text), but the flow itself is fixed.",
+      setupFee: 1500 as number | null,
+    },
+    {
+      id: "ai_agent_system",
+      label: "AI agent system",
+      description: "A system built around one or more AI Agent nodes that decide what to do (tools, memory, conversation), or several connected workflows with AI at the centre.",
+      setupFee: 3500 as number | null,
+    },
   ],
 
-  /** Optional monthly care plan (monitoring, fixes, small changes). */
+  /** Optional monthly care plan. */
   monthlyCarePlan: {
     label: "Monthly care plan",
     description: "Monitoring, fixes when an app changes, and small adjustments.",
-    monthlyFee: null as number | null,
+    monthlyFee: 250 as number | null,
   },
 
-  /** Fixed by the agency: 50% upfront, 50% on delivery. */
+  /** Always listed in proposals as paid by the client directly to the provider. No amounts. */
+  clientPaysSeparately: [
+    { item: "n8n hosting", note: "Your own n8n plan or server, where the automation runs." },
+    { item: "AI API usage", note: "Usage charges from the AI provider (for example OpenAI or Anthropic), if the automation uses AI." },
+  ],
+
   paymentTerms: "50% upfront to start, 50% on delivery.",
 } as const;
 
@@ -38,7 +62,11 @@ export function pricingIsSet(): boolean {
   );
 }
 
+const SYMBOL: Record<string, string> = { AUD: "A$", USD: "US$", INR: "₹", GBP: "£", EUR: "€", NZD: "NZ$", CAD: "C$" };
+
+/** "A$1,500". Unset prices show as "to be confirmed". */
 export function money(amount: number | null): string {
-  if (amount === null || PRICING_CONFIG.currency === null) return "to be confirmed";
-  return `${PRICING_CONFIG.currency} ${amount.toLocaleString("en-IN")}`;
+  const cur = PRICING_CONFIG.currency as string | null;
+  if (amount === null || cur === null) return "to be confirmed";
+  return `${SYMBOL[cur] ?? cur + " "}${amount.toLocaleString("en-AU")}`;
 }

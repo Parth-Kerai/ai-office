@@ -240,7 +240,9 @@ export const ProposalSchema = z.object({
   solution: str(20).describe("What we will build, in plain English. No node names."),
   deliverables: list(2),
   timeline: z.array(z.object({ milestone: str(), when: str().describe('e.g. "Day 1-2". Relative, not calendar dates.') })).min(2),
-  clientPaysSeparately: z.array(z.object({ item: str(), note: str().describe("What it is for. No prices unless the brief gave them.") })).min(1),
+  clientPaysSeparately: z
+    .array(z.object({ item: str(), note: str().describe("What it is for. No prices unless the brief gave them.") }))
+    .describe("OTHER third-party costs the client pays directly (paid apps, SMS credits, ...). The app already lists n8n hosting and AI API usage: don't repeat them. Empty if none."),
   assumptions: list(),
 });
 export type Proposal = z.infer<typeof ProposalSchema>;
