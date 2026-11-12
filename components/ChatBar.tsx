@@ -5,6 +5,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ChatItem, MayaEvent } from "@/lib/agents/maya";
 import { isMayaStage } from "@/lib/job-state";
+import { shouldStopOnRelease } from "@/lib/voice";
 import type { JobRow } from "./types";
 import { useSpeech } from "./useSpeech";
 
@@ -80,6 +81,25 @@ export function ChatBar({
   const paused = talkingToJob?.status === "paused";
 
   const speech = useSpeech(lang, (t) => setText((baseText.current ? baseText.current + " " : "") + t));
+  const pressedAt = useRef<number | null>(null);
+
+  /** Tap = toggle; hold (once actually listening) = push-to-talk. */
+  function micPress() {
+    if (speech.active) {
+      speech.stop();
+      pressedAt.current = null;
+      return;
+    }
+    baseText.current = text.trim();
+    pressedAt.current = Date.now();
+    speech.start();
+  }
+  function micRelease() {
+    const at = pressedAt.current;
+    pressedAt.current = null;
+    // Released while the permission prompt / startup was still pending: keep recording.
+    if (at !== null && speech.listening && shouldStopOnRelease(at, Date.now())) speech.stop();
+  }
 
   const loadHistory = useCallback(async (id: string) => {
     const res = await fetch(`/api/jobs/${id}/maya`);
@@ -104,6 +124,7 @@ export function ChatBar({
   async function send() {
     const msg = text.trim();
     if (!msg || busy) return;
+    if (speech.active) speech.stop();
     setBusy(true);
     setError(null);
     setOpen(true);
@@ -230,7 +251,42 @@ export function ChatBar({
           </div>
         )}
         {error && <p className="mb-1.5 text-xs text-bad">{error}</p>}
-        {speech.error && <p className="mb-1.5 text-xs text-bad">{speech.error}</p>}
+        {speech.error && (
+          <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-bad/30 bg-bad/10 px-3 py-2 text-sm">
+            <span aria-hidden>🎙</span>
+            <span className="flex-1">
+              <span className="font-medium">Voice input problem</span>
+              <span className="ml-1 text-xs text-muted">({speech.error.code})</span>
+              <br />
+              {speech.error.message}
+            </span>
+            <button type="button" onClick={speech.clearError} className="rounded-md px-1.5 text-muted hover:text-ink" aria-label="Dismiss voice error">
+              ×
+            </button>
+          </div>
+        )}
+        {speech.active && (
+          <div role="status" className="mb-2 flex items-center gap-2 rounded-xl border border-bad/30 bg-bad/5 px-3 py-1.5 text-sm">
+            {speech.listening ? (
+              <>
+                <span className="relative flex h-2.5 w-2.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-bad opacity-60" />
+                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-bad" />
+                </span>
+                <span className="font-medium">Listening…</span>
+                <span className="text-xs text-muted">
+                  {speech.heardSpeech ? "hearing you" : "speak now"} · {VOICE_LANGUAGES.find((l) => l.code === lang)?.label} · tap 🎙 to stop
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="h-2.5 w-2.5 rounded-full bg-warn" />
+                <span className="font-medium">Starting microphone…</span>
+                <span className="text-xs text-muted">If the browser asks, click Allow.</span>
+              </>
+            )}
+          </div>
+        )}
         {!talkingToJob && <p className="mb-1.5 text-xs text-muted">New job: your first message starts it with Maya.</p>}
 
         <form
@@ -259,7 +315,7 @@ export function ChatBar({
             }}
             placeholder={
               speech.listening
-                ? "Listening… release the mic button when done"
+                ? "Listening… your words appear here"
                 : talkingToJob
                   ? "Reply to Maya…"
                   : "Describe your client's problem to Maya…"
@@ -283,34 +339,32 @@ export function ChatBar({
           </select>
           <button
             type="button"
-            disabled={!speech.supported || busy}
+            disabled={busy}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
-              baseText.current = text.trim();
-              speech.start();
+              micPress();
             }}
-            onPointerUp={() => speech.stop()}
-            onPointerCancel={() => speech.stop()}
+            onPointerUp={micRelease}
+            onPointerCancel={micRelease}
             onKeyDown={(e) => {
               if ((e.key === " " || e.key === "Enter") && !e.repeat) {
                 e.preventDefault();
-                baseText.current = text.trim();
-                speech.start();
+                micPress();
               }
             }}
             onKeyUp={(e) => {
-              if (e.key === " " || e.key === "Enter") speech.stop();
+              if (e.key === " " || e.key === "Enter") micRelease();
             }}
             className={`grid h-10 w-10 shrink-0 touch-none select-none place-items-center rounded-xl border text-lg disabled:opacity-40 ${
-              speech.listening ? "border-bad bg-bad/15 animate-pulse" : "border-line hover:bg-black/[0.03]"
+              speech.listening
+                ? "border-bad bg-bad/15 animate-pulse"
+                : speech.phase === "starting"
+                  ? "border-warn bg-warn/15"
+                  : "border-line hover:bg-black/[0.03]"
             }`}
-            aria-label="Hold to talk"
-            aria-pressed={speech.listening}
-            title={
-              speech.supported
-                ? "Hold to talk, release to stop. Your browser's speech service turns the audio into text; check the text, then press Send."
-                : "Voice needs Chrome or Edge"
-            }
+            aria-label={speech.active ? "Stop recording" : "Start voice input"}
+            aria-pressed={speech.active}
+            title="Tap to start and tap again to stop, or hold while you speak. Your browser's speech service turns the audio into text; check it, then press Send."
           >
             🎙
           </button>
