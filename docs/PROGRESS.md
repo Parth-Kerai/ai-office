@@ -103,6 +103,12 @@ The full original spec (all phases, agents, quality rules) is summarised in CLAU
 - User asked whether the system will produce fully working, sellable automations for any problem. Answer given: it produces a real, validated package, but limited to what n8n can automate. Expect the user to connect credentials and test before delivery. Simple/medium flows work after small fixes; complex ones are a strong starting point.
 - Phase 4 "test run" step: approved 2026-11-12 (rules in CLAUDE.md).
 
+## 3D office work parked (2026-11-12)
+- A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
+- It does not typecheck yet. Finish it on that branch **after Phase 6**. Until then, `main` uses the 2D office.
+- `main` after the move: 125 tests pass (the 10 office-view tests live on the branch) and the typecheck is clean.
+- The three.js packages are still in `node_modules` (unused on main; `npm prune` removes them).
+
 ## Open questions for the user
 1. Add your email as OWNER_TEST_EMAIL in `.env` (needed for test runs).
 2. First real "Push to my n8n" and a test run: report any error text.
