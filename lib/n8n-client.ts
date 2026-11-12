@@ -63,7 +63,15 @@ export interface N8nExecution {
     resultData?: {
       error?: { message?: string; description?: string; node?: { name?: string } };
       lastNodeExecuted?: string;
-      runData?: Record<string, Array<{ executionStatus?: string; error?: { message?: string; description?: string } }>>;
+      runData?: Record<
+        string,
+        Array<{
+          executionStatus?: string;
+          error?: { message?: string; description?: string };
+          /** Output items per output branch (null for a branch that produced nothing). */
+          data?: { main?: Array<Array<{ json?: Record<string, unknown> }> | null> };
+        }>
+      >;
     };
   };
 }

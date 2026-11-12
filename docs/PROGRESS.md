@@ -116,6 +116,17 @@ The full original spec (all phases, agents, quality rules) is summarised in CLAU
 - Finding: `next dev` reloads `.env` on change, so a restart isn't needed for .env edits in development.
 - Tests: 149 passing on main.
 
+## Test-run fixes after execution 52 (2026-11-13)
+The owner inspected execution 52 of the [TEST] Dental Wu workflow and reported three bugs. All were confirmed against the real execution data.
+1. Double-wrapped payload. Rosa's stored payloads were `{ "body": {...} }` and the app posted them as-is, so the workflow saw `$json.body.body.name`. Fixes: `webhookRequest()` unwraps a payload whose top-level keys are only body/headers/query/params and posts the inner body; Rosa's prompt and schema now say a payload is exactly the posted JSON; Kai's prompt requires reading webhook fields from `($json.body?.body ?? $json.body ?? $json)` in the first node after a Webhook. The Dental Wu build's "Normalize Fields" (the only node reading the raw body) was updated the same way by a one-off, validator-checked text replacement (job event logged; `workflow.json` rewritten). The copy pushed to n8n earlier (5jAm0L8ficPMPbjK) still has the old expressions; "Push again" makes a new copy.
+2. The header helper used HTTP Request nodes with the Google Sheets credential, which n8n blocks. Rebuilt with Google Sheets, IF and Set nodes only: "Read header row" (read with header row 1 = first data row 1, always output) → "Header row empty?" → "Header columns" (Set, raw JSON, column names with blank values) → "Add header row" (append, auto-map, insert in new columns).
+3. False PASS. `judgeExecution` now reads node-level data. For the happy-path test (Rosa's `happy_path` case for that payload file, or a file name containing "happy"), a PASS needs: no node error; every customer email node (recipient is an expression), or the nodes Rosa lists in the new `mustRunNodes`, ran and produced output; and the row output by the Sheets append node contains the name/phone/mobile/tel/email values that were posted (case, spaces and phone formatting ignored). Other tests pass on "no errors" and say that only errors were checked.
+   - Found on the way: a node set to continue on error is marked "success" by n8n and only outputs `{ "error": "..." }`. That now counts as a failure (a note for helper nodes).
+4. Clearing old rows: for a happy-path run the app adds `?aiOfficeClear=1` to the test call; helper nodes "Clear old rows?" → "Clear old rows" (Sheets clear, whole sheet, keep first row) run first. Other tests don't clear, so duplicate tests still work. Manual-trigger workflows get no clearing.
+- Live: old [TEST] copy deleted, fresh one uploaded and read back (18 nodes, inactive, no HTTP Request nodes, live safety check clean, nothing to do by hand).
+- NOT yet run in n8n: the new helper nodes. Two assumptions to confirm on the owner's next run: reading with "first data row = 1" returns row 1, and "append with auto-map" writes the header on an empty sheet. If the first is wrong the effect is a harmless blank append; the sheet already has its header.
+- Tests: 166 passing on main (new: tests/test-judge.test.ts built from execution 52's real data).
+
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
 - It does not typecheck yet. Finish it on that branch **after Phase 6**. Until then, `main` uses the 2D office.
@@ -123,7 +134,7 @@ The full original spec (all phases, agents, quality rules) is summarised in CLAU
 - The three.js packages are still in `node_modules` (unused on main; `npm prune` removes them).
 
 ## Open questions for the user
-1. Run happy-path on the fresh [TEST] Dental Wu copy and report the result (first real run of the header helper nodes).
+1. Run happy-path on the fresh [TEST] Dental Wu copy and report the result (first real run of the Sheets-node helpers and the stricter PASS rules).
 
 ## Next: Phase 5
 Job package export ("Download package" zip), proposal PDF, README with setup and daily-use steps.

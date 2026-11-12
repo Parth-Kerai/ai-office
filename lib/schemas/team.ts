@@ -173,6 +173,10 @@ export const QaSchema = z.object({
         title: str(),
         kind: z.enum(["happy_path", "edge_case", "error_case"]),
         payloadFile: z.string().nullable().describe("fileName of the payload this test uses, or null."),
+        mustRunNodes: z
+          .array(z.string())
+          .default([])
+          .describe("Exact names of nodes that must run successfully for this test to pass (e.g. the confirmation email node on the happy path). Empty if not applicable."),
         steps: list(1),
         expected: str(),
       }),
@@ -182,7 +186,9 @@ export const QaSchema = z.object({
     z.object({
       fileName: z.string().regex(/^[a-z0-9][a-z0-9-]*\.json$/).describe('e.g. "happy-path.json"'),
       description: str(),
-      payload: z.record(z.string(), z.unknown()).describe("Realistic but fake sample data. Never real people; use example.com emails."),
+      payload: z
+        .record(z.string(), z.unknown())
+        .describe('Exactly the JSON the caller sends as the request body, e.g. {"name": "Test Patient", "email": "test@example.com"}. Do NOT wrap it in "body", "headers" or "query": n8n adds those itself. Fake data only; example.com emails.'),
     }),
   ),
 });

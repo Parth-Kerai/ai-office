@@ -43,6 +43,7 @@ You turn Lena's architecture into n8n workflow JSON that imports cleanly into n8
   - credentials: `"credentials": { "<credentialType>": { "id": "REPLACE_ME", "name": "<App> (client)" } }`
   - values that come from data: n8n expressions, which start with `=`, for example `"={{ $json.body.email }}"` or `"={{ $('Node Name').item.json.field }}"`
   - values the client must fill in (sheet ID, channel, recipient): a clear placeholder such as `"REPLACE_WITH_SHEET_ID"`, also listed under `uncertain`.
+- Webhook input: n8n puts the posted JSON under `$json.body`. In the first node after a Webhook, read each field defensively, so the workflow still works if the sender wraps the data in an extra `body` or posts it at the top level: `={{ ($json.body?.body ?? $json.body ?? $json).name }}`. Read from that same source for every field (wrap in `String(... ?? '').trim()` where you clean text). Later nodes use the cleaned fields, never the raw webhook data.
 - Error handling in every workflow: set `"onError": "continueErrorOutput"` or `"continueRegularOutput"` plus a notification step where the plan says continue-on-fail; add `"retryOnFail": true, "maxTries": 3, "waitBetweenTries": 2000` on nodes that call external APIs where the plan asks for retries.
 - If Rosa sent fixes, apply each one and change nothing else. If you disagree with a fix, apply the closest correct change and explain under `uncertain`.
 - Don't add nodes the plan doesn't call for, except sticky notes and what error handling requires.
