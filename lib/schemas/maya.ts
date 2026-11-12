@@ -31,6 +31,8 @@ export const BriefSchema = z.object({
   dataInvolved: z.array(z.string().trim().min(1)).min(1).describe("Data fields that move through the process."),
   volume: z.string().trim().min(1).describe('How often / how many, e.g. "about 25 per day". Say "unknown" if not given.'),
   dataSensitivity: z.string().trim().min(1).describe('Personal or sensitive data involved, or "none".'),
+  edgeCases: z.array(z.string().trim().min(1)).describe("Unusual situations the automation must handle (duplicates, missing fields, out-of-hours, ...). Empty if none known."),
+  whoGetsNotified: z.array(z.string().trim().min(1)).describe("Who must be told what, and how (e.g. 'Receptionist by email when a request arrives'). Empty if nobody."),
   constraints: z.array(z.string().trim().min(1)).describe("Budget, deadlines, must-use tools, language, compliance. Empty if none."),
   successCriteria: z.array(z.string().trim().min(1)).min(1).describe("How the owner will know it works."),
   assumptions: z.array(z.string().trim().min(1)).describe("Things you assumed and the owner did not confirm. Empty if none."),

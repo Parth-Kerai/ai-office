@@ -1,0 +1,255 @@
+import { z } from "zod";
+import { TIER_IDS } from "../../config/pricing";
+import { catalogTypes, loadCatalog } from "../knowledge";
+import { checkWorkflow, type Wf } from "../workflow-checks";
+
+const str = (min = 1) => z.string().trim().min(min);
+const list = (min = 0) => z.array(str()).min(min);
+const summary = str(10).max(300).describe("One or two sentences for the status line: what you produced.");
+
+// ---------- shared: any agent may ask the owner instead of submitting ----------
+
+export const AskOwnerSchema = z.object({
+  question: str(10).max(600).describe("One specific question for the owner that blocks your work. Include the options you see."),
+});
+
+// ---------- Arjun: requirements ----------
+
+export const RequirementsSchema = z.object({
+  summary,
+  userStories: z
+    .array(
+      z.object({
+        id: z.string().regex(/^US\d+$/).describe('"US1", "US2", ...'),
+        asA: str(),
+        iWant: str(),
+        soThat: str(),
+        acceptanceCriteria: list(1).describe("Testable statements. Each can be checked as true/false on the finished workflow."),
+      }),
+    )
+    .min(1),
+  outOfScope: list().describe("Things this job will NOT do, so nobody expects them."),
+  roi: z.object({
+    hoursSavedPerMonth: z.number().nonnegative().describe("Estimated staff hours saved per month."),
+    hourlyCost: z.number().nonnegative().describe("Assumed cost of one staff hour, in `currency`."),
+    currency: z.string().regex(/^[A-Z]{3}$/).describe('ISO code, e.g. "INR" or "USD".'),
+    assumptions: list(1).describe("Every number you assumed (minutes per task, working days, hourly cost). The owner did not confirm these."),
+  }),
+  risks: list().describe("Things that could make this job harder than it looks."),
+});
+export type Requirements = z.infer<typeof RequirementsSchema>;
+
+// ---------- Lena: architecture ----------
+
+export const ArchitectureSchema = z
+  .object({
+    summary,
+    overview: str(20).describe("How the automation works, in 3-6 plain sentences."),
+    mermaid: z
+      .string()
+      .trim()
+      .regex(/^(flowchart|graph)\s+(TD|TB|LR|RL|BT)\b/, 'Must start with "flowchart LR" or "flowchart TD".')
+      .describe("Mermaid flowchart source only (no ``` fences). Use simple ids and quoted labels."),
+    steps: z
+      .array(
+        z.object({
+          order: z.number().int().positive(),
+          name: str().describe("The n8n node name Kai should use. Unique."),
+          nodeType: str().describe("Exact node type from the catalog, e.g. n8n-nodes-base.googleSheets."),
+          operation: z.string().nullable().describe('resource/operation if the node has them, e.g. "sheet / append". Otherwise null.'),
+          purpose: str(),
+          dataIn: str().describe("Which fields it needs and where they come from."),
+          dataOut: str().describe("What it produces for later steps."),
+          onError: str().describe("What happens if this step fails (retry, continue, notify, stop)."),
+        }),
+      )
+      .min(2),
+    credentials: z.array(
+      z.object({
+        app: str(),
+        usedBySteps: list(1),
+        clientMustDo: str().describe("Plain-English: what the client has to create or connect for this credential."),
+      }),
+    ),
+    errorHandling: str(10).describe("Overall approach: Error Trigger workflow, or continue-on-fail plus a notification step. Who is notified and how."),
+    separateErrorWorkflow: z.boolean().describe("true if error handling is a second workflow started by an Error Trigger."),
+    retries: str().describe("Which steps retry, how many times, with what wait."),
+    logging: str().describe("What is logged, and where."),
+    aiAgent: z.object({ needed: z.boolean(), reason: str() }).describe("Whether any part needs an n8n AI Agent node, and why / why not."),
+    cannotReliablyAutomate: list().describe("Anything in the requirements that cannot be automated reliably. Empty if none."),
+    assumptions: list(),
+  })
+  .superRefine((a, ctx) => {
+    const known = catalogTypes();
+    a.steps.forEach((s, i) => {
+      if (!known.has(s.nodeType)) {
+        ctx.addIssue({ code: "custom", path: ["steps", i, "nodeType"], message: `"${s.nodeType}" is not in the node catalog. Use a catalog node (n8n-nodes-base.httpRequest for apps without a node), or list it under cannotReliablyAutomate.` });
+      }
+    });
+    const names = a.steps.map((s) => s.name);
+    if (new Set(names).size !== names.length) ctx.addIssue({ code: "custom", path: ["steps"], message: "Step names must be unique." });
+    const catalog = loadCatalog();
+    if (!a.steps.some((s) => catalog.find((c) => c.type === s.nodeType)?.isTrigger)) {
+      ctx.addIssue({ code: "custom", path: ["steps"], message: "The plan needs a trigger node as its first step." });
+    }
+  });
+export type Architecture = z.infer<typeof ArchitectureSchema>;
+
+// ---------- Kai: n8n workflow ----------
+
+const WfNodeSchema = z.looseObject({
+  id: str().describe("Unique id (any unique string, e.g. a UUID)."),
+  name: str(),
+  type: str(),
+  typeVersion: z.number().positive(),
+  position: z.tuple([z.number(), z.number()]),
+  parameters: z.record(z.string(), z.unknown()),
+  credentials: z.record(z.string(), z.object({ id: z.string().optional(), name: str() })).optional(),
+});
+const ConnectionsSchema = z.record(
+  z.string(),
+  z.record(z.string(), z.array(z.array(z.object({ node: str(), type: str(), index: z.number().int().nonnegative() })))),
+);
+export const WorkflowJsonSchema = z.object({
+  name: str(),
+  nodes: z.array(WfNodeSchema).min(2),
+  connections: ConnectionsSchema,
+  settings: z.looseObject({}).describe('Workflow settings. Use {"executionOrder": "v1"}.'),
+});
+
+function refineWorkflow(wf: z.infer<typeof WorkflowJsonSchema> | null, path: string, ctx: z.RefinementCtx, requireSticky: boolean) {
+  if (!wf) return;
+  for (const issue of checkWorkflow(wf as unknown as Wf, loadCatalog(), { requireStickyNote: requireSticky })) {
+    ctx.addIssue({ code: "custom", path: [path], message: issue.message });
+  }
+}
+
+export const BuildSchema = z
+  .object({
+    summary,
+    workflow: WorkflowJsonSchema.describe("The main n8n workflow."),
+    errorWorkflow: WorkflowJsonSchema.nullable().describe("Separate error-handling workflow (starts with an Error Trigger), or null if errors are handled inside the main workflow."),
+    credentialPlaceholders: z.array(
+      z.object({
+        credentialType: str().describe('n8n credential type key used in the node\'s "credentials", e.g. gmailOAuth2.'),
+        placeholderName: str().describe('The placeholder credential name used in the JSON, e.g. "Gmail (client)".'),
+        usedByNodes: list(1),
+      }),
+    ),
+    uncertain: list().describe("Parameters or behaviours you are NOT sure about and Rosa/the owner should check in n8n. Be honest; empty only if you are sure."),
+  })
+  .superRefine((b, ctx) => {
+    refineWorkflow(b.workflow, "workflow", ctx, true);
+    refineWorkflow(b.errorWorkflow, "errorWorkflow", ctx, false);
+  });
+export type Build = z.infer<typeof BuildSchema>;
+
+// ---------- Rosa: QA review ----------
+
+export const QaSchema = z.object({
+  summary,
+  criteria: z
+    .array(
+      z.object({
+        storyId: str(),
+        criterion: str(),
+        status: z.enum(["met", "partly", "not_met", "cannot_tell"]),
+        evidence: str().describe("Which node(s) satisfy it, or what is missing."),
+      }),
+    )
+    .min(1),
+  issues: z.array(
+    z.object({
+      severity: z.enum(["blocker", "major", "minor"]).describe("blocker/major = Kai must fix before delivery. minor = note only."),
+      nodeName: z.string().nullable(),
+      problem: str(),
+      fix: str().describe("Specific instruction for Kai."),
+    }),
+  ),
+  testCases: z
+    .array(
+      z.object({
+        id: z.string().regex(/^T\d+$/),
+        title: str(),
+        kind: z.enum(["happy_path", "edge_case", "error_case"]),
+        payloadFile: z.string().nullable().describe("fileName of the payload this test uses, or null."),
+        steps: list(1),
+        expected: str(),
+      }),
+    )
+    .min(2),
+  payloads: z.array(
+    z.object({
+      fileName: z.string().regex(/^[a-z0-9][a-z0-9-]*\.json$/).describe('e.g. "happy-path.json"'),
+      description: str(),
+      payload: z.record(z.string(), z.unknown()).describe("Realistic but fake sample data. Never real people; use example.com emails."),
+    }),
+  ),
+});
+export type Qa = z.infer<typeof QaSchema>;
+
+/** Code decides the verdict: any blocker or major issue fails the build. */
+export function qaPassed(qa: Qa): boolean {
+  return !qa.issues.some((i) => i.severity === "blocker" || i.severity === "major");
+}
+
+// ---------- Omar: security ----------
+
+export const SECURITY_AREAS = [
+  "personal_data", "least_privilege_credentials", "rate_limits", "webhook_authentication", "api_downtime", "secrets", "other",
+] as const;
+const REQUIRED_AREAS = SECURITY_AREAS.filter((a) => a !== "other");
+
+export const SecuritySchema = z
+  .object({
+    summary,
+    items: z.array(
+      z.object({
+        area: z.enum(SECURITY_AREAS),
+        status: z.enum(["pass", "fix", "not_applicable"]),
+        finding: str(),
+        recommendation: z.string().describe('What to change (for "fix"), or "" if none.'),
+      }),
+    ),
+  })
+  .superRefine((s, ctx) => {
+    for (const area of REQUIRED_AREAS) {
+      if (!s.items.some((i) => i.area === area)) ctx.addIssue({ code: "custom", path: ["items"], message: `Missing a finding for area "${area}".` });
+    }
+  });
+export type Security = z.infer<typeof SecuritySchema>;
+
+// ---------- Priya: documentation ----------
+
+export const DocsSchema = z.object({
+  summary,
+  setupGuideMd: str(200).describe("setup-guide.md for the client: plain English, numbered steps. Markdown."),
+  handoverMd: str(200).describe("handover.md: what was built, how it works, limits, who to contact, how to change it. Markdown."),
+  videoScriptMd: str(200).describe("3-minute walkthrough video script with rough timestamps. Markdown."),
+});
+export type Docs = z.infer<typeof DocsSchema>;
+
+// ---------- Leo: proposal ----------
+
+export const ProposalSchema = z.object({
+  summary,
+  tier: z.enum(TIER_IDS).describe("Setup fee tier that fits this job's complexity."),
+  tierReason: str(),
+  recommendCarePlan: z.boolean(),
+  problem: str(20).describe("The client's problem in their own terms. 1 short paragraph."),
+  solution: str(20).describe("What we will build, in plain English. No node names."),
+  deliverables: list(2),
+  timeline: z.array(z.object({ milestone: str(), when: str().describe('e.g. "Day 1-2". Relative, not calendar dates.') })).min(2),
+  clientPaysSeparately: z.array(z.object({ item: str(), note: str().describe("What it is for. No prices unless the brief gave them.") })).min(1),
+  assumptions: list(),
+});
+export type Proposal = z.infer<typeof ProposalSchema>;
+
+// ---------- Sam: routing a change request ----------
+
+export const RouteSchema = z.object({
+  target: z.enum(["arjun", "lena"]).describe("arjun = the requirements/scope must change. lena = only the design must change."),
+  instruction: str(5).describe("The owner's request restated as a clear instruction for that agent."),
+  reason: str(),
+});
+export type Route = z.infer<typeof RouteSchema>;

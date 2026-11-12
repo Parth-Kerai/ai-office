@@ -11,7 +11,7 @@ export interface StreamRequest {
   system: string;
   tools: ToolDef[];
   messages: MessageParam[];
-  effort: "low" | "medium" | "high";
+  effort: "low" | "medium" | "high" | "xhigh";
   maxTokens?: number;
   signal?: AbortSignal;
 }
@@ -43,8 +43,7 @@ export const anthropicStreamer: ModelStreamer = {
         model: req.model,
         max_tokens: req.maxTokens ?? 16_000,
         system: [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }],
-        tools: req.tools,
-        tool_choice: { type: "auto" },
+        ...(req.tools.length ? { tools: req.tools, tool_choice: { type: "auto" as const } } : {}),
         messages: req.messages,
         output_config: { effort: req.effort },
         betas: ["server-side-fallback-2026-07-01"],

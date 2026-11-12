@@ -55,3 +55,51 @@ describe("job state machine", () => {
     expect(canSpend(base).ok).toBe(true);
   });
 });
+
+describe("pipeline transitions (Phase 3)", () => {
+  const at = (stage: JobState["stage"], status: JobState["status"] = "active"): JobState => ({ ...base, stage, status });
+
+  it("walks the whole pipeline in order", () => {
+    let s = at("requirements");
+    s = transition(s, { type: "requirements_done" });
+    expect(s.stage).toBe("architecture");
+    s = transition(s, { type: "architecture_done" });
+    expect(s).toMatchObject({ stage: "architecture_review", status: "waiting" });
+    s = transition(s, { type: "architecture_approved" });
+    expect(s).toMatchObject({ stage: "build_qa", status: "active" });
+    s = transition(s, { type: "qa_passed" });
+    expect(s.stage).toBe("security");
+    s = transition(s, { type: "security_done" });
+    expect(s.stage).toBe("docs_proposal");
+    s = transition(s, { type: "docs_done" });
+    expect(s).toMatchObject({ stage: "done", status: "done" });
+  });
+
+  it("sends change requests back to requirements (Arjun) or architecture (Lena)", () => {
+    const review = at("architecture_review", "waiting");
+    expect(transition(review, { type: "changes_requested", target: "arjun" })).toMatchObject({ stage: "requirements", status: "active" });
+    expect(transition(review, { type: "changes_requested", target: "lena" })).toMatchObject({ stage: "architecture", status: "active" });
+  });
+
+  it("handles a stuck QA loop: wait, then deliver as is or try again", () => {
+    const stuck = transition(at("build_qa"), { type: "qa_stuck" });
+    expect(stuck).toMatchObject({ stage: "build_qa", status: "waiting" });
+    expect(transition(stuck, { type: "qa_decision", accept: true })).toMatchObject({ stage: "security", status: "active" });
+    expect(transition(stuck, { type: "qa_decision", accept: false })).toMatchObject({ stage: "build_qa", status: "active" });
+  });
+
+  it("rejects steps taken at the wrong stage", () => {
+    expect(() => transition(at("requirements"), { type: "architecture_approved" })).toThrow(TransitionError);
+    expect(() => transition(at("architecture"), { type: "qa_passed" })).toThrow(TransitionError);
+    expect(() => transition(at("build_qa"), { type: "docs_done" })).toThrow(TransitionError);
+    expect(() => transition(at("security"), { type: "changes_requested", target: "lena" })).toThrow(TransitionError);
+  });
+
+  it("questions pause and answers resume; no resume over the cap or after done", () => {
+    const asked = transition(at("architecture"), { type: "question_asked" });
+    expect(asked).toMatchObject({ stage: "architecture", status: "waiting" });
+    expect(transition(asked, { type: "question_answered" }).status).toBe("active");
+    expect(() => transition({ ...asked, cost_usd: 2 }, { type: "resumed" })).toThrow(/cap/);
+    expect(() => transition(at("done", "done"), { type: "resumed" })).toThrow(TransitionError);
+  });
+});

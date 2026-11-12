@@ -84,9 +84,25 @@ export function migrate(db: DB): void {
   const cols = (db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name);
   if (!cols.includes("api_json")) db.exec("ALTER TABLE messages ADD COLUMN api_json TEXT");
   if (!cols.includes("hidden")) db.exec("ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
+  // Phase 3: orchestrator state per job + the job log.
+  const jobCols = (db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[]).map((c) => c.name);
+  if (!jobCols.includes("state_json")) db.exec("ALTER TABLE jobs ADD COLUMN state_json TEXT");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS job_events (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id      TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+      agent_id    TEXT NOT NULL,
+      type        TEXT NOT NULL,
+      message     TEXT NOT NULL,
+      created_at  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_events_job ON job_events(job_id);
+  `);
 }
 
 const globalForDb = globalThis as unknown as { __aiOfficeDb?: DB };
+/** Reset each time this module is (re)loaded. */
+let migratedThisLoad = false;
 
 /** Shared connection for the app (survives Next.js hot reloads). */
 export function getDb(): DB {
@@ -95,6 +111,12 @@ export function getDb(): DB {
     const db = openDb(file);
     seedDemo(db);
     globalForDb.__aiOfficeDb = db;
+    migratedThisLoad = true;
+  }
+  // The connection outlives hot reloads; new code may bring new migrations.
+  if (!migratedThisLoad) {
+    migrate(globalForDb.__aiOfficeDb);
+    migratedThisLoad = true;
   }
   return globalForDb.__aiOfficeDb;
 }
@@ -117,6 +139,7 @@ export interface ClientRow { id: string; name: string; slug: string; created_at:
 export interface JobRow {
   id: string; client_id: string; title: string; stage: string; status: string;
   cost_usd: number; cost_cap_usd: number; created_at: string; updated_at: string;
+  state_json?: string | null;
 }
 export interface AgentRunRow {
   id: string; job_id: string; agent_id: string; status: string; summary: string | null;
@@ -282,7 +305,7 @@ export function updateRun(
 export function recordUsage(
   db: DB,
   u: {
-    job_id: string; agent_id: string; run_id: string; model: string;
+    job_id: string; agent_id: string; run_id: string | null; model: string;
     input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost_usd: number;
   },
 ): void {
@@ -291,10 +314,94 @@ export function recordUsage(
       `INSERT INTO token_usage (job_id, agent_id, run_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, created_at)
        VALUES (@job_id, @agent_id, @run_id, @model, @input_tokens, @output_tokens, @cache_read_tokens, @cache_write_tokens, @cost_usd, @created_at)`,
     ).run({ ...u, created_at: new Date().toISOString() });
-    db.prepare(
-      `UPDATE agent_runs SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, cost_usd = cost_usd + ? WHERE id = ?`,
-    ).run(u.input_tokens + u.cache_read_tokens + u.cache_write_tokens, u.output_tokens, u.cost_usd, u.run_id);
+    if (u.run_id) {
+      db.prepare(
+        `UPDATE agent_runs SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, cost_usd = cost_usd + ? WHERE id = ?`,
+      ).run(u.input_tokens + u.cache_read_tokens + u.cache_write_tokens, u.output_tokens, u.cost_usd, u.run_id);
+    }
   })();
+}
+
+// ---------- orchestrator state + job log ----------
+
+export interface JobFlowState {
+  /** Kai <-> Rosa rounds completed (failed reviews) in the current build. */
+  qaLoops: number;
+  /** Kai has built this round and Rosa hasn't reviewed it yet (so a resume doesn't rebuild). */
+  rosaPending: boolean;
+  /** A human gate the job is waiting at. */
+  gate: null | "architecture" | "qa_stuck";
+  /** A question an agent asked the owner. */
+  question: null | { agentId: string; question: string };
+  /** Owner instructions per agent: answers, change requests, guidance. */
+  notes: Record<string, string[]>;
+  questionsAsked: Record<string, number>;
+  /** Last failure, shown with a Resume button. */
+  error: null | { agentId: string; message: string };
+}
+
+export const EMPTY_FLOW: JobFlowState = { qaLoops: 0, rosaPending: false, gate: null, question: null, notes: {}, questionsAsked: {}, error: null };
+
+export function getFlow(db: DB, jobId: string): JobFlowState {
+  const row = db.prepare("SELECT state_json FROM jobs WHERE id = ?").get(jobId) as { state_json: string | null } | undefined;
+  if (!row?.state_json) return structuredClone(EMPTY_FLOW);
+  try {
+    return { ...structuredClone(EMPTY_FLOW), ...(JSON.parse(row.state_json) as Partial<JobFlowState>) };
+  } catch {
+    return structuredClone(EMPTY_FLOW);
+  }
+}
+
+export function setFlow(db: DB, jobId: string, flow: JobFlowState): void {
+  db.prepare("UPDATE jobs SET state_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(flow), new Date().toISOString(), jobId);
+}
+
+export interface JobEventRow { id: number; job_id: string; agent_id: string; type: string; message: string; created_at: string }
+
+export function addEvent(db: DB, jobId: string, agentId: string, type: string, message: string): void {
+  db.prepare("INSERT INTO job_events (job_id, agent_id, type, message, created_at) VALUES (?, ?, ?, ?, ?)").run(
+    jobId, agentId, type, message, new Date().toISOString(),
+  );
+}
+
+export function listEvents(db: DB, jobId: string): JobEventRow[] {
+  return db.prepare("SELECT * FROM job_events WHERE job_id = ? ORDER BY id ASC").all(jobId) as JobEventRow[];
+}
+
+/** Parsed output of the agent's most recent finished run that has one. */
+export function latestOutput<T>(db: DB, jobId: string, agentId: string): T | null {
+  const row = db
+    .prepare(
+      "SELECT output_json FROM agent_runs WHERE job_id = ? AND agent_id = ? AND status = 'done' AND output_json IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    )
+    .get(jobId, agentId) as { output_json: string } | undefined;
+  if (!row) return null;
+  try {
+    return JSON.parse(row.output_json) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Runs left "thinking" by a crash/restart are closed as interrupted. */
+export function closeStaleRuns(db: DB, jobId: string): number {
+  return db
+    .prepare("UPDATE agent_runs SET status = 'error', error = 'Interrupted (the app stopped while this was running).', finished_at = ? WHERE job_id = ? AND status = 'thinking'")
+    .run(new Date().toISOString(), jobId).changes;
+}
+
+export interface AgentCostRow { agent_id: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number }
+
+/** Tokens and cost per agent for a job. */
+export function costByAgent(db: DB, jobId: string): AgentCostRow[] {
+  return db
+    .prepare(
+      `SELECT agent_id, COUNT(*) AS calls,
+              SUM(input_tokens + cache_read_tokens + cache_write_tokens) AS input_tokens,
+              SUM(output_tokens) AS output_tokens, SUM(cost_usd) AS cost_usd
+       FROM token_usage WHERE job_id = ? GROUP BY agent_id ORDER BY cost_usd DESC`,
+    )
+    .all(jobId) as AgentCostRow[];
 }
 
 // ---------- demo data (Phase 1 only; inserted once into an empty database) ----------

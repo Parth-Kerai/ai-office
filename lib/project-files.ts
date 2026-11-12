@@ -19,8 +19,14 @@ export function jobDir(clientSlug: string, jobId: string): string {
 
 /** Writes a file inside the job folder (overwrites the same name). */
 export function writeJobFile(clientSlug: string, jobId: string, name: string, content: string): string {
-  if (!/^[\w.-]+$/.test(name)) throw new Error(`Unsafe file name: ${name}`);
+  if (!/^(test-payloads\/)?[\w][\w.-]*$/.test(name) || name.includes("..")) throw new Error(`Unsafe file name: ${name}`);
   const file = path.join(/*turbopackIgnore: true*/ jobDir(clientSlug, jobId), name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content, "utf8");
   return file;
+}
+
+/** Removes one generated file (or the test-payloads folder) that a re-run made stale. */
+export function removeJobFile(clientSlug: string, jobId: string, name: "error-workflow.json" | "test-payloads"): void {
+  fs.rmSync(path.join(/*turbopackIgnore: true*/ jobDir(clientSlug, jobId), name), { recursive: true, force: true });
 }

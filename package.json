@@ -6,6 +6,7 @@
   "scripts": {
     "check:keys": "tsx scripts/check-keys.ts",
     "smoke:maya": "tsx scripts/smoke-maya.ts",
+    "smoke:pipeline": "tsx scripts/smoke-pipeline.ts",
     "dev": "cross-env NEXT_TELEMETRY_DISABLED=1 next dev -H 127.0.0.1 -p 3000",
     "build": "cross-env NEXT_TELEMETRY_DISABLED=1 next build",
     "start": "cross-env NEXT_TELEMETRY_DISABLED=1 next start -H 127.0.0.1 -p 3000",
@@ -16,6 +17,7 @@
     "@anthropic-ai/sdk": "^1.8.0",
     "better-sqlite3": "^13.0.3",
     "dotenv": "^18.0.10",
+    "mermaid": "^12.3.0",
     "next": "^16.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

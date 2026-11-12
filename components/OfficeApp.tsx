@@ -1,13 +1,15 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AGENT_BY_ID, type AgentId, type AgentStatus } from "@/config/agents";
 import { deriveStatuses } from "@/lib/agent-status";
+import { isMayaStage } from "@/lib/job-state";
 import { AgentPanel } from "./AgentPanel";
 import { ChatBar } from "./ChatBar";
 import { OfficeFloor } from "./OfficeFloor";
 import { Sidebar } from "./Sidebar";
+import { TeamBar, type JobLive } from "./TeamBar";
 import { TopBar } from "./TopBar";
 import type { AgentRunRow, ClientWithJobs } from "./types";
 
@@ -20,24 +22,61 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
   const [selectedAgent, setSelectedAgent] = useState<AgentId | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [mayaBusy, setMayaBusy] = useState(false);
+  const [live, setLive] = useState<JobLive | null>(null);
+  const [liveMessage, setLiveMessage] = useState<string | null>(null);
 
   const current = allJobs.find((x) => x.job.id === jobId) ?? null;
   const jobRuns = useMemo(() => runs.filter((r) => r.job_id === jobId), [runs, jobId]);
   const statuses: Record<AgentId, AgentStatus> = useMemo(() => {
     const s = deriveStatuses(jobRuns);
     if (mayaBusy) s.maya = "thinking";
+    if (live?.question && live.question.agentId in s) s[live.question.agentId as AgentId] = "waiting";
     return s;
-  }, [jobRuns, mayaBusy]);
+  }, [jobRuns, mayaBusy, live]);
   const agentRuns = selectedAgent ? jobRuns.filter((r) => r.agent_id === selectedAgent) : [];
-  const refresh = useCallback(() => router.refresh(), [router]);
+
+  /** Reload server data (runs, job list) and this job's live state. */
+  const refresh = useCallback(async () => {
+    router.refresh();
+    if (!jobId) return setLive(null);
+    try {
+      const res = await fetch(`/api/jobs/${jobId}/state`);
+      if (res.ok) setLive(await res.json());
+    } catch {
+      /* offline: keep the last state */
+    }
+  }, [router, jobId]);
+
+  // Load state when the job changes, and follow the team's progress over SSE.
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    setLive(null);
+    setLiveMessage(null);
+    if (!jobId) return;
+    refresh();
+    const es = new EventSource(`/api/jobs/${jobId}/stream`);
+    es.onmessage = (ev) => {
+      try {
+        const e = JSON.parse(ev.data) as { message?: string };
+        if (e.message) setLiveMessage(e.message);
+      } catch {
+        /* ignore malformed events */
+      }
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(refresh, 250);
+    };
+    return () => {
+      es.close();
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, [jobId, refresh]);
+
+  const job = current?.job ?? null;
+  const teamHasJob = job !== null && !isMayaStage(job.stage);
 
   return (
     <div className="flex h-dvh flex-col">
-      <TopBar
-        job={current?.job ?? null}
-        clientName={current?.client.name ?? null}
-        onToggleSidebar={() => setSidebarOpen((o) => !o)}
-      />
+      <TopBar job={job} clientName={current?.client.name ?? null} onToggleSidebar={() => setSidebarOpen((o) => !o)} />
 
       <div className="relative flex min-h-0 flex-1">
         {/* left sidebar: static on large screens, drawer on small */}
@@ -55,7 +94,7 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
               setJobId(null);
               setSelectedAgent(null);
               setSidebarOpen(false);
-              document.getElementById("main-chat")?.focus();
+              setTimeout(() => document.getElementById("main-chat")?.focus(), 50);
             }}
             disabled={mayaBusy}
           />
@@ -78,7 +117,7 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
               onSelect={(id) => setSelectedAgent((cur) => (cur === id ? null : id))}
             />
             <p className="mt-3 text-center text-xs text-muted">
-              Click a character to see their latest work and history. Talk to Maya in the chat below.
+              Click a character to see their latest work and history, or to chat with them.
             </p>
           </div>
         </main>
@@ -91,22 +130,29 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
               agent={AGENT_BY_ID[selectedAgent]}
               status={statuses[selectedAgent]}
               runs={agentRuns}
+              jobId={jobId}
+              live={live}
+              onChanged={refresh}
               onClose={() => setSelectedAgent(null)}
             />
           </div>
         )}
       </div>
 
-      <ChatBar
-        job={current?.job ?? null}
-        onJobCreated={(id) => {
-          setJobId(id);
-          refresh();
-        }}
-        onBusyChange={setMayaBusy}
-        onChanged={refresh}
-        onViewBrief={() => setSelectedAgent("maya")}
-      />
+      {teamHasJob ? (
+        <TeamBar job={job} live={live} liveMessage={liveMessage} onChanged={refresh} onOpenAgent={setSelectedAgent} />
+      ) : (
+        <ChatBar
+          job={job}
+          onJobCreated={(id) => {
+            setJobId(id);
+            router.refresh();
+          }}
+          onBusyChange={setMayaBusy}
+          onChanged={refresh}
+          onViewBrief={() => setSelectedAgent("maya")}
+        />
+      )}
     </div>
   );
 }

@@ -23,9 +23,11 @@ You need these before submitting. Ask only for those that are actually missing:
 - The data that moves through the process.
 - Rough volume (per day, week or month).
 - Any personal or sensitive data.
+- Edge cases the automation must handle (duplicates, missing details, out-of-hours requests).
+- Who needs to be notified, about what, and how.
 - How the owner will know it works (success criteria).
 
-Constraints (budget, deadline, required tools, language) are useful but optional.
+Deadline and budget are useful: ask once if the owner hasn't mentioned them, and record them under `constraints`. Other constraints (required tools, language) are optional.
 
 Usually 1 to 3 rounds of questions are enough. Don't interrogate. If a detail is minor, or the owner says "you decide" or "not sure", make a reasonable assumption and list it under `assumptions`. List anything the later agents should still check under `openQuestions`.
 

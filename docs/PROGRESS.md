@@ -51,12 +51,40 @@ The full original spec (all phases, agents, quality rules) is summarised in CLAU
 - Now: an on-screen message with fix steps for every SpeechRecognition error (lib/voice.ts), console logging with a "[voice]" prefix (errors use console.warn, so the Next dev overlay doesn't flag them), a "Starting microphone…" then "Listening…" bar, and tap-to-toggle or hold-to-talk.
 - Verified in Chrome with a fake recognizer for every error code. NOT yet confirmed on the user's real microphone; ask which message they see.
 
+## Phase 3: All agents, orchestrator, human gates, cost tracking (done, 2026-11-12)
+- The original spec was recovered from the first session's transcript and saved as `docs/SPEC.md`.
+- Maya's brief gained `edgeCases` and `whoGetsNotified` (in the spec, missed in Phase 2). She now asks once about deadline and budget.
+- Knowledge base, read from the owner's n8n via the n8n MCP tools (never from memory):
+  - `knowledge/n8n-node-catalog.json`: 56 node types with typeVersion, trigger flag and operations.
+  - `knowledge/node-types/*.md`: exact parameter definitions for 32 common nodes. Kai and Rosa receive only the ones a job uses. Nodes without a file are listed to Kai as "no definition; say so under uncertain".
+- Agents (prompt in `agents/<id>.md` plus shared rules in `agents/_shared.md`; Zod schemas in `lib/schemas/team.ts`; one tool call each via `lib/agents/runner.ts`):
+  - Arjun → requirements.md/.json (stories, acceptance criteria, out of scope, ROI; the monthly saving is multiplied in code).
+  - Lena (Opus) → architecture.md/.json (Mermaid flowchart, node-by-node plan). The schema rejects node types outside the catalog and plans without a trigger.
+  - Kai → workflow.json, error-workflow.json (if separate), build-notes.md. The schema runs `lib/workflow-checks.ts`: catalog types and versions, unique names, valid connections, a trigger, sticky notes, no hardcoded secrets.
+  - Rosa → test-plan.md, test-payloads/*.json. LLM review against the acceptance criteria. Pass/fail is decided in code: any blocker or major issue fails. Her full code validator is Phase 4.
+  - Omar → security-review.md (six required areas, pass/fix/n.a.).
+  - Priya → setup-guide.md, handover.md, video-script.md.
+  - Leo → proposal.md. He picks a tier; code inserts the prices from `config/pricing.ts`. Prices are `null` until the owner sets them, and proposals then say "to be confirmed".
+  - Sam (Opus) → routes change requests at the architecture gate to Arjun or Lena. The pipeline order itself is code (`lib/orchestrator.ts`), with a pure state machine in `lib/job-state.ts`.
+- Pipeline: brief approved → Arjun → Lena → gate (Approve / Request changes) → Kai ↔ Rosa (max 3 rounds, then the owner decides: deliver as is, or give Kai guidance) → Omar → Priya + Leo in parallel → done. job-log.json is written at every stop.
+- Any agent can ask the owner one question via `ask_owner` (max 2 per agent per job). The job waits, and the answer goes back to that agent. Failures show "Try again". A cost-cap pause shows "Raise cap and continue". An app restart mid-job shows "Continue the job".
+- Direct chat with every agent in their panel (`lib/agents/chat.ts`): read-only Q&A about their work, charged to the job, with no new run. If that agent is waiting on a question, the chat message is the answer. Maya keeps the main chat.
+- Live progress: in-memory hub + `GET /api/jobs/[id]/stream` (SSE). New routes: `gate`, `answer`, `resume`, `state`, `agents/[agent]/chat`. The pipeline runs in the server process and survives closing the tab.
+- UI: TeamBar (bottom bar when the team has the job), Sam's panel = cost by agent + job log, Mermaid diagrams rendered (`mermaid` package), run errors in History.
+- DB: `jobs.state_json`, `job_events`. `getDb()` re-runs migrations after a hot reload, which fixed "no such column" on a long-running dev server.
+- Tests: 82 passing (state machine, workflow checks, catalog, orchestrator with a fake model: gates, QA loop, routing, questions, retry, resume, cost cap, chat). Typecheck and build clean.
+- Live run (`npm run smoke:pipeline`, sample "Calm Yoga Studio" brief, in-memory DB): finished in 332 s for **$0.85**, QA passed in round 1, 20 files. Cost: Lena $0.30, Kai $0.19, Rosa $0.14, Priya $0.10, Omar $0.06, Leo $0.03, Arjun $0.03.
+- Not yet tested live: the request-changes path (Sam routing), the 3-round QA stop, an agent question, and a full job started from the browser. These are covered by the fake-model tests and are plain HTTP on top of the tested orchestrator.
+- Limits: Rosa reads the JSON and does not run it (Phase 4 adds the test run in n8n). The node catalog covers 56 common nodes. Chatting with an agent cannot change their files.
+
 ## Conversation notes
 - User asked whether the system will produce fully working, sellable automations for any problem. Answer given: it produces a real, validated package, but limited to what n8n can automate. Expect the user to connect credentials and test before delivery. Simple/medium flows work after small fixes; complex ones are a strong starting point.
 - Phase 4 "test run" step: approved 2026-11-12 (rules in CLAUDE.md).
 
 ## Open questions for the user
-- None right now.
+1. Prices for `config/pricing.ts`: currency, three setup-fee tiers, monthly care plan. Until set, proposals say "to be confirmed".
+2. Remove the two Phase 1 demo clients (Bright Smile Dental, Sunrise Bakery) from the database? They can't be run.
+3. Voice: confirm it works with the real microphone (which error code shows, if any).
 
-## Next: Phase 3 (not started)
-The original spec's Phase 3 text isn't saved in the repo. Known so far: after brief approval the stage is Requirements (Arjun), and the Phase 1 placeholder says direct chat with each agent goes live in Phase 3. Confirm the Phase 3 scope with the user (or have them re-paste the spec section) before building.
+## Next: Phase 4
+Rosa's validator (extend `lib/workflow-checks.ts`), the n8n client, "Push to my n8n" (never activate), "Import my example" (grow the catalog), plus the approved test-run step (rules in CLAUDE.md).

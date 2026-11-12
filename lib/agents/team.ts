@@ -1,0 +1,262 @@
+import { PRICING_CONFIG } from "../../config/pricing";
+import { getClient, getFlow, getJob, latestOutput, type DB } from "../db";
+import { catalogSummary, nodeTypeDocs } from "../knowledge";
+import { removeJobFile, writeJobFile } from "../project-files";
+import {
+  renderArchitectureMd, renderBuildMd, renderProposalMd, renderRequirementsMd, renderSecurityMd, renderTestPlanMd, roiMonthlySaving,
+} from "../render";
+import type { Brief } from "../schemas/maya";
+import {
+  ArchitectureSchema, BuildSchema, DocsSchema, ProposalSchema, QaSchema, RequirementsSchema, RouteSchema, SecuritySchema, qaPassed,
+  type Architecture, type Build, type Docs, type Proposal, type Qa, type Requirements, type Route, type Security,
+} from "../schemas/team";
+import type { AgentSpec, Finalized } from "./runner";
+
+// ---------- specs ----------
+
+export const SPECS = {
+  arjun: {
+    id: "arjun", toolName: "submit_requirements", toolDescription: "Submit the complete requirements.",
+    schema: RequirementsSchema, effort: "medium", maxTokens: 16_000,
+  } satisfies AgentSpec<Requirements>,
+  lena: {
+    id: "lena", toolName: "submit_architecture", toolDescription: "Submit the complete architecture and node-by-node plan.",
+    schema: ArchitectureSchema, effort: "high", maxTokens: 24_000,
+  } satisfies AgentSpec<Architecture>,
+  kai: {
+    id: "kai", toolName: "submit_workflow", toolDescription: "Submit the complete n8n workflow JSON.",
+    schema: BuildSchema, effort: "high", maxTokens: 48_000,
+  } satisfies AgentSpec<Build>,
+  rosa: {
+    id: "rosa", toolName: "submit_qa", toolDescription: "Submit the QA review, test cases and sample payloads.",
+    schema: QaSchema, effort: "medium", maxTokens: 24_000,
+  } satisfies AgentSpec<Qa>,
+  omar: {
+    id: "omar", toolName: "submit_security", toolDescription: "Submit the security review.",
+    schema: SecuritySchema, effort: "medium", maxTokens: 12_000,
+  } satisfies AgentSpec<Security>,
+  priya: {
+    id: "priya", toolName: "submit_docs", toolDescription: "Submit the three client documents.",
+    schema: DocsSchema, effort: "medium", maxTokens: 24_000,
+  } satisfies AgentSpec<Docs>,
+  leo: {
+    id: "leo", toolName: "submit_proposal", toolDescription: "Submit the proposal content.",
+    schema: ProposalSchema, effort: "medium", maxTokens: 12_000,
+  } satisfies AgentSpec<Proposal>,
+  sam: {
+    id: "sam", toolName: "submit_route", toolDescription: "Submit who should handle the owner's change request.",
+    schema: RouteSchema, effort: "low", maxTokens: 4_000,
+  } satisfies AgentSpec<Route>,
+};
+
+// ---------- the job's files, as each agent sees them ----------
+
+export interface JobFiles {
+  jobId: string;
+  jobTitle: string;
+  clientName: string;
+  clientSlug: string;
+  brief: Brief | null;
+  requirements: Requirements | null;
+  architecture: Architecture | null;
+  build: Build | null;
+  qa: Qa | null;
+  security: Security | null;
+}
+
+export function loadJobFiles(db: DB, jobId: string): JobFiles {
+  const job = getJob(db, jobId)!;
+  const client = getClient(db, job.client_id)!;
+  return {
+    jobId, jobTitle: job.title, clientName: client.name, clientSlug: client.slug,
+    brief: latestOutput<Brief>(db, jobId, "maya"),
+    requirements: latestOutput<Requirements>(db, jobId, "arjun"),
+    architecture: latestOutput<Architecture>(db, jobId, "lena"),
+    build: latestOutput<Build>(db, jobId, "kai"),
+    qa: latestOutput<Qa>(db, jobId, "rosa"),
+    security: latestOutput<Security>(db, jobId, "omar"),
+  };
+}
+
+const file = (name: string, data: unknown) => `## File: ${name}\n\`\`\`json\n${JSON.stringify(data, null, 1)}\n\`\`\``;
+const text = (title: string, body: string) => `## ${title}\n${body}`;
+
+function ownerNotes(db: DB, jobId: string, agentId: string): string {
+  const notes = getFlow(db, jobId).notes[agentId] ?? [];
+  if (!notes.length) return "";
+  return text("Owner instructions (these override the files where they conflict)", notes.map((n, i) => `${i + 1}. ${n}`).join("\n"));
+}
+
+const join = (...parts: Array<string | false | null | undefined>) => parts.filter(Boolean).join("\n\n");
+
+/** Node types used by a build (both workflows). */
+function usedTypes(b: Build): string[] {
+  return [...b.workflow.nodes, ...(b.errorWorkflow?.nodes ?? [])].map((n) => n.type);
+}
+
+function paramDocs(types: string[]): string {
+  const { docs, missing } = nodeTypeDocs(types);
+  return join(
+    docs && text("Node parameter definitions (from the owner's n8n; use only these parameter names)", docs),
+    missing.length > 0 && text("Nodes with NO parameter definition here", `${missing.join(", ")}\nFor these, use only parameters you are confident about and say so under "uncertain".`),
+  );
+}
+
+export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra: { qaRound?: number; previousOutput?: unknown } = {}): string {
+  const notes = ownerNotes(db, f.jobId, agent);
+  const prev = extra.previousOutput ? text("Your previous version (revise it; keep what was fine)", "```json\n" + JSON.stringify(extra.previousOutput, null, 1) + "\n```") : "";
+
+  switch (agent) {
+    case "arjun":
+      return join(`Job: ${f.jobTitle} (client: ${f.clientName})`, file("brief.json", f.brief), prev, notes);
+
+    case "lena":
+      return join(
+        `Job: ${f.jobTitle} (client: ${f.clientName})`,
+        file("brief.json", f.brief),
+        file("requirements.json", f.requirements),
+        text("Node catalog (the only node types you may plan with)", catalogSummary()),
+        prev,
+        notes,
+      );
+
+    case "kai": {
+      const a = f.architecture!;
+      const types = [...a.steps.map((s) => s.nodeType), "n8n-nodes-base.stickyNote", ...(a.separateErrorWorkflow ? ["n8n-nodes-base.errorTrigger"] : [])];
+      const fixes = extra.qaRound && extra.qaRound > 1 && f.qa && f.build
+        ? join(
+            text(`QA round ${extra.qaRound - 1} FAILED. Rosa's issues to fix`, f.qa.issues.map((i) => `- [${i.severity}]${i.nodeName ? ` (${i.nodeName})` : ""} ${i.problem}\n  Fix: ${i.fix}`).join("\n")),
+            file("your previous workflow.json", f.build.workflow),
+            f.build.errorWorkflow ? file("your previous error-workflow.json", f.build.errorWorkflow) : "",
+          )
+        : "";
+      return join(
+        `Job: ${f.jobTitle} (client: ${f.clientName})`,
+        file("architecture.json", a),
+        text("Acceptance criteria (from requirements.json)", f.requirements!.userStories.map((s) => `${s.id}:\n${s.acceptanceCriteria.map((c) => `- ${c}`).join("\n")}`).join("\n")),
+        text("Node catalog (type and typeVersion to use)", catalogSummary()),
+        paramDocs(types),
+        fixes,
+        notes,
+      );
+    }
+
+    case "rosa": {
+      const b = f.build!;
+      return join(
+        `Job: ${f.jobTitle} (client: ${f.clientName}). QA round ${extra.qaRound ?? 1}.`,
+        file("requirements.json", { userStories: f.requirements!.userStories, outOfScope: f.requirements!.outOfScope }),
+        file("architecture.json (plan)", { steps: f.architecture!.steps, errorHandling: f.architecture!.errorHandling, retries: f.architecture!.retries }),
+        file("workflow.json", b.workflow),
+        b.errorWorkflow ? file("error-workflow.json", b.errorWorkflow) : "",
+        text("Kai is not sure about", b.uncertain.length ? b.uncertain.map((u) => `- ${u}`).join("\n") : "(nothing listed)"),
+        paramDocs(usedTypes(b)),
+        notes,
+      );
+    }
+
+    case "omar": {
+      const b = f.build!;
+      return join(
+        `Job: ${f.jobTitle} (client: ${f.clientName})`,
+        file("brief.json (relevant parts)", { businessType: f.brief?.businessType, dataInvolved: f.brief?.dataInvolved, dataSensitivity: f.brief?.dataSensitivity, volume: f.brief?.volume, apps: f.brief?.apps }),
+        file("architecture.json (relevant parts)", { overview: f.architecture!.overview, credentials: f.architecture!.credentials, errorHandling: f.architecture!.errorHandling, retries: f.architecture!.retries, logging: f.architecture!.logging }),
+        file("workflow.json", b.workflow),
+        b.errorWorkflow ? file("error-workflow.json", b.errorWorkflow) : "",
+        notes,
+      );
+    }
+
+    case "priya": {
+      const b = f.build!;
+      return join(
+        `Job: ${f.jobTitle} (client: ${f.clientName})`,
+        file("brief.json (relevant parts)", { clientName: f.brief?.clientName, businessType: f.brief?.businessType, desiredOutcome: f.brief?.desiredOutcome, apps: f.brief?.apps }),
+        file("architecture.json (relevant parts)", { overview: f.architecture!.overview, credentials: f.architecture!.credentials, errorHandling: f.architecture!.errorHandling, cannotReliablyAutomate: f.architecture!.cannotReliablyAutomate }),
+        file("workflow.json", b.workflow),
+        b.errorWorkflow ? file("error-workflow.json", b.errorWorkflow) : "No separate error workflow.",
+        file("build notes", { credentialPlaceholders: b.credentialPlaceholders, uncertain: b.uncertain }),
+        f.qa ? file("test-plan (cases)", { passed: qaPassed(f.qa), testCases: f.qa.testCases, payloads: f.qa.payloads.map((p) => p.fileName) }) : "",
+        f.security ? file("security-review (items to fix)", f.security.items.filter((i) => i.status === "fix")) : "",
+        notes,
+      );
+    }
+
+    case "leo":
+      return join(
+        `Job: ${f.jobTitle} (client: ${f.clientName})`,
+        file("brief.json (relevant parts)", { clientName: f.brief?.clientName, businessType: f.brief?.businessType, problem: f.brief?.problem, desiredOutcome: f.brief?.desiredOutcome, apps: f.brief?.apps, constraints: f.brief?.constraints }),
+        file("requirements.json (relevant parts)", {
+          stories: f.requirements!.userStories.map((s) => `${s.id}: ${s.iWant}`),
+          outOfScope: f.requirements!.outOfScope,
+          roiEstimate: { ...f.requirements!.roi, estimatedMonthlySaving: roiMonthlySaving(f.requirements!.roi) },
+        }),
+        file("architecture.json (relevant parts)", {
+          overview: f.architecture!.overview, nodeCount: f.architecture!.steps.length, apps: f.architecture!.credentials.map((c) => c.app),
+          aiAgent: f.architecture!.aiAgent, separateErrorWorkflow: f.architecture!.separateErrorWorkflow, cannotReliablyAutomate: f.architecture!.cannotReliablyAutomate,
+        }),
+        f.security ? file("security-review (open fixes)", f.security.items.filter((i) => i.status === "fix").map((i) => i.finding)) : "",
+        file("price list tiers (choose one; the app inserts the amounts)", {
+          setupFeeTiers: PRICING_CONFIG.setupFeeTiers.map((t) => ({ id: t.id, label: t.label, description: t.description })),
+          monthlyCarePlan: { label: PRICING_CONFIG.monthlyCarePlan.label, description: PRICING_CONFIG.monthlyCarePlan.description },
+          paymentTerms: PRICING_CONFIG.paymentTerms,
+        }),
+        notes,
+      );
+
+    case "sam":
+      return ""; // Sam's input is built by the orchestrator (routing a change request).
+  }
+}
+
+// ---------- turning valid output into stored runs + files ----------
+
+const json = (v: unknown) => JSON.stringify(v, null, 2) + "\n";
+
+export const FINALIZE = {
+  arjun(f: JobFiles, r: Requirements): Finalized {
+    const md = renderRequirementsMd(r, f.clientName);
+    writeJobFile(f.clientSlug, f.jobId, "requirements.md", md);
+    writeJobFile(f.clientSlug, f.jobId, "requirements.json", json(r));
+    return { summary: r.summary, md, json: r };
+  },
+  lena(f: JobFiles, a: Architecture): Finalized {
+    const md = renderArchitectureMd(a, f.clientName);
+    writeJobFile(f.clientSlug, f.jobId, "architecture.md", md);
+    writeJobFile(f.clientSlug, f.jobId, "architecture.json", json(a));
+    return { summary: a.summary, md, json: a };
+  },
+  kai(f: JobFiles, b: Build): Finalized {
+    writeJobFile(f.clientSlug, f.jobId, "workflow.json", json(b.workflow));
+    if (b.errorWorkflow) writeJobFile(f.clientSlug, f.jobId, "error-workflow.json", json(b.errorWorkflow));
+    else removeJobFile(f.clientSlug, f.jobId, "error-workflow.json");
+    const md = renderBuildMd(b);
+    writeJobFile(f.clientSlug, f.jobId, "build-notes.md", md);
+    return { summary: b.summary, md, json: b };
+  },
+  rosa(f: JobFiles, q: Qa, round: number): Finalized {
+    const md = renderTestPlanMd(q, round);
+    writeJobFile(f.clientSlug, f.jobId, "test-plan.md", md);
+    removeJobFile(f.clientSlug, f.jobId, "test-payloads");
+    for (const p of q.payloads) writeJobFile(f.clientSlug, f.jobId, `test-payloads/${p.fileName}`, json(p.payload));
+    const bad = q.issues.filter((i) => i.severity !== "minor").length;
+    return { summary: qaPassed(q) ? `QA round ${round} passed. ${q.summary}` : `QA round ${round} failed: ${bad} issue${bad > 1 ? "s" : ""} sent back to Kai.`, md, json: q };
+  },
+  omar(f: JobFiles, s: Security): Finalized {
+    const md = renderSecurityMd(s);
+    writeJobFile(f.clientSlug, f.jobId, "security-review.md", md);
+    return { summary: s.summary, md, json: s };
+  },
+  priya(f: JobFiles, d: Docs): Finalized {
+    writeJobFile(f.clientSlug, f.jobId, "setup-guide.md", d.setupGuideMd);
+    writeJobFile(f.clientSlug, f.jobId, "handover.md", d.handoverMd);
+    writeJobFile(f.clientSlug, f.jobId, "video-script.md", d.videoScriptMd);
+    const md = [d.setupGuideMd, d.handoverMd, d.videoScriptMd].join("\n\n---\n\n");
+    return { summary: d.summary, md, json: { files: ["setup-guide.md", "handover.md", "video-script.md"] } };
+  },
+  leo(f: JobFiles, p: Proposal): Finalized {
+    const md = renderProposalMd(p, f.clientName, f.jobTitle);
+    writeJobFile(f.clientSlug, f.jobId, "proposal.md", md);
+    return { summary: p.summary, md, json: p };
+  },
+};

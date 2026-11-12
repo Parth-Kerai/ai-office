@@ -1,0 +1,771 @@
+{
+  "_about": "Node types Kai is allowed to use. Types, versions and operations were read from the owner's n8n instance on 2026-11-12 (n8n MCP search_nodes). Grow this from real workflows in /knowledge/examples (Phase 4: Import my example). Never add a type by hand from memory.",
+  "source": "n8n instance via MCP search_nodes",
+  "generatedAt": "2026-11-12",
+  "nodes": [
+    {
+      "type": "n8n-nodes-base.webhook",
+      "displayName": "Webhook",
+      "typeVersion": 2.2,
+      "isTrigger": true,
+      "description": "Starts the workflow when a webhook is called"
+    },
+    {
+      "type": "n8n-nodes-base.respondToWebhook",
+      "displayName": "Respond to Webhook",
+      "typeVersion": 1.5,
+      "isTrigger": false,
+      "description": "Returns data for Webhook",
+      "hint": "Only works with webhook node (n8n-nodes-base.webhook) with responseMode set to \"responseNode\""
+    },
+    {
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "displayName": "Schedule Trigger",
+      "typeVersion": 1.4,
+      "isTrigger": true,
+      "description": "Triggers the workflow on a given schedule"
+    },
+    {
+      "type": "n8n-nodes-base.manualTrigger",
+      "displayName": "Manual Trigger",
+      "typeVersion": 1,
+      "isTrigger": true,
+      "description": "Runs the flow on clicking a button in n8n",
+      "hint": "There can only be one manual trigger node per workflow"
+    },
+    {
+      "type": "n8n-nodes-base.errorTrigger",
+      "displayName": "Error Trigger",
+      "typeVersion": 1,
+      "isTrigger": true,
+      "description": "Triggers the workflow when another workflow has an error"
+    },
+    {
+      "type": "n8n-nodes-base.formTrigger",
+      "displayName": "n8n Form Trigger",
+      "typeVersion": 2.6,
+      "isTrigger": true,
+      "description": "Generate webforms in n8n and pass their responses to the workflow"
+    },
+    {
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "displayName": "Execute Workflow Trigger",
+      "typeVersion": 1.3,
+      "isTrigger": true,
+      "description": "Helpers for calling other n8n workflows. Used for designing modular, microservice-like workflows."
+    },
+    {
+      "type": "n8n-nodes-base.httpRequest",
+      "displayName": "HTTP Request",
+      "typeVersion": 4.5,
+      "isTrigger": false,
+      "description": "Makes an HTTP request and returns the response data",
+      "hint": "Prefer dedicated integration nodes over HTTP Request \u2014 n8n has 400+ dedicated nodes (e.g. Gmail, Slack, Google Sheets, Notion, OpenAI, HubSpot, Jira, etc.) with built-in authentication, pre-configured parameters, better error handling, and easier maintenance. Only use HTTP Request when no dedicated node exists for the service, the user explicitly requests it, accessing a custom/internal API, or the dedicated node does not support the specific operation needed."
+    },
+    {
+      "type": "n8n-nodes-base.code",
+      "displayName": "Code",
+      "typeVersion": 2,
+      "isTrigger": false,
+      "description": "Run custom JavaScript or Python code",
+      "hint": "Use Code node as a LAST RESORT \u2014 it runs in a sandboxed environment and is slower than native nodes. Code node is ONLY appropriate for complex multi-step algorithms that cannot be expressed in single expressions, or operations requiring complex data structures. The sandbox has NO network access: fetch(), axios, XMLHttpRequest and require of http modules are unavailable and FAIL at runtime. NEVER make HTTP requests in a Code node \u2014 use the HTTP Request node and process its output instead. Prefer JavaScript: the Python option cannot import anything by default."
+    },
+    {
+      "type": "n8n-nodes-base.set",
+      "displayName": "Edit Fields (Set)",
+      "typeVersion": 3.5,
+      "isTrigger": false,
+      "description": "Modify, add, or remove item fields"
+    },
+    {
+      "type": "n8n-nodes-base.if",
+      "displayName": "If",
+      "typeVersion": 2.4,
+      "isTrigger": false,
+      "description": "Route items to different branches (true/false)",
+      "hint": "After configuring, confirm the workflow wires both `.onTrue()` and `.onFalse()` (or only the relevant one) to the correct downstream node \u2014 IF has two named outputs and silently drops items routed to an unwired branch."
+    },
+    {
+      "type": "n8n-nodes-base.switch",
+      "displayName": "Switch",
+      "typeVersion": 3.5,
+      "isTrigger": false,
+      "description": "Route items depending on defined expression or rules"
+    },
+    {
+      "type": "n8n-nodes-base.merge",
+      "displayName": "Merge",
+      "typeVersion": 3.2,
+      "isTrigger": false,
+      "description": "Merges data of multiple streams once data from both is available",
+      "hint": "Mode selection is the single most consequential decision on this node \u2014 the wrong mode silently drops or duplicates items rather than erroring. Pick by data shape: `append` to concatenate items from parallel branches; `combineByPosition` only when both branches emit the same number of items in the same order; `combineByFields` to join by a matching key (default; usually correct for \"merge by ID\"); `combineBySql` for >2 inputs or aggregation; `chooseBranch` to discard all but one input. Read each mode's @builderHint before picking."
+    },
+    {
+      "type": "n8n-nodes-base.filter",
+      "displayName": "Filter",
+      "typeVersion": 2.4,
+      "isTrigger": false,
+      "description": "Keep only items matching a condition",
+      "hint": "Filter emits 0 items when nothing matches and the chain stops cleanly \u2014 no IF gate needed before downstream loops."
+    },
+    {
+      "type": "n8n-nodes-base.wait",
+      "displayName": "Wait",
+      "typeVersion": 1.1,
+      "isTrigger": false,
+      "description": "Wait before continue with execution"
+    },
+    {
+      "type": "n8n-nodes-base.splitInBatches",
+      "displayName": "Loop Over Items (Split in Batches)",
+      "typeVersion": 3,
+      "isTrigger": false,
+      "description": "Split data into batches and iterate over each batch",
+      "hint": "Loop pattern: connect splitInBatches \u2192 per-item work \u2192 back to splitInBatches via `nextBatch(splitInBatches)`. The `done` output fires automatically after all items are processed. Already no-ops on empty input \u2014 do NOT add an IF gate before it to check 'has items?'."
+    },
+    {
+      "type": "n8n-nodes-base.splitOut",
+      "displayName": "Split Out",
+      "typeVersion": 1.1,
+      "isTrigger": false,
+      "description": "Turn a list inside item(s) into separate items"
+    },
+    {
+      "type": "n8n-nodes-base.aggregate",
+      "displayName": "Aggregate",
+      "typeVersion": 1,
+      "isTrigger": false,
+      "description": "Combine a field from many items into a list in a single item",
+      "hint": "Need to combine items from multiple branches? Use merge node. This nodes combines all items from one branch into one item."
+    },
+    {
+      "type": "n8n-nodes-base.limit",
+      "displayName": "Limit",
+      "typeVersion": 1,
+      "isTrigger": false,
+      "description": "Restrict the number of items"
+    },
+    {
+      "type": "n8n-nodes-base.removeDuplicates",
+      "displayName": "Remove Duplicates",
+      "typeVersion": 2,
+      "isTrigger": false,
+      "description": "Delete items with matching field values"
+    },
+    {
+      "type": "n8n-nodes-base.dateTime",
+      "displayName": "Date & Time",
+      "typeVersion": 2,
+      "isTrigger": false,
+      "description": "Manipulate date and time values"
+    },
+    {
+      "type": "n8n-nodes-base.noOp",
+      "displayName": "No Operation, do nothing",
+      "typeVersion": 1,
+      "isTrigger": false,
+      "description": "No Operation"
+    },
+    {
+      "type": "n8n-nodes-base.stickyNote",
+      "displayName": "Sticky Note",
+      "typeVersion": 1,
+      "isTrigger": false,
+      "description": "Make your workflow easier to understand"
+    },
+    {
+      "type": "n8n-nodes-base.stopAndError",
+      "displayName": "Stop and Error",
+      "typeVersion": 1,
+      "isTrigger": false,
+      "description": "Throw an error in the workflow"
+    },
+    {
+      "type": "n8n-nodes-base.executeWorkflow",
+      "displayName": "Execute Sub-workflow",
+      "typeVersion": 1.4,
+      "isTrigger": false,
+      "description": "Execute another workflow"
+    },
+    {
+      "type": "n8n-nodes-base.extractFromFile",
+      "displayName": "Extract from File",
+      "typeVersion": 1.2,
+      "isTrigger": false,
+      "description": "Convert binary data to JSON"
+    },
+    {
+      "type": "n8n-nodes-base.html",
+      "displayName": "HTML",
+      "typeVersion": 1.2,
+      "isTrigger": false,
+      "description": "Work with HTML"
+    },
+    {
+      "type": "n8n-nodes-base.dataTable",
+      "displayName": "Data table",
+      "typeVersion": 1.1,
+      "isTrigger": false,
+      "description": "Permanently save data across workflow executions in a table",
+      "operations": {
+        "row": [
+          "deleteRows",
+          "get",
+          "rowExists",
+          "rowNotExists",
+          "insert",
+          "update",
+          "upsert"
+        ],
+        "table": [
+          "clear",
+          "create",
+          "delete",
+          "list",
+          "update"
+        ]
+      },
+      "hint": "There is no `getAll` operation. To fetch many rows, use `operation: 'get'` with `returnAll: true`."
+    },
+    {
+      "type": "n8n-nodes-base.gmail",
+      "displayName": "Gmail",
+      "typeVersion": 2.2,
+      "isTrigger": false,
+      "description": "Consume the Gmail API",
+      "operations": {
+        "message": [
+          "addLabels",
+          "delete",
+          "get",
+          "getAll",
+          "markAsRead",
+          "markAsUnread",
+          "removeLabels",
+          "reply",
+          "send",
+          "sendAndWait"
+        ],
+        "label": [
+          "create",
+          "delete",
+          "get",
+          "getAll"
+        ],
+        "draft": [
+          "create",
+          "delete",
+          "get",
+          "getAll"
+        ],
+        "thread": [
+          "addLabels",
+          "delete",
+          "get",
+          "getAll",
+          "removeLabels",
+          "reply",
+          "trash",
+          "untrash"
+        ]
+      },
+      "hint": "To archive a message or thread, use `removeLabels` with `labelIds: ['INBOX']`. Gmail has no archive operation and no ARCHIVE label."
+    },
+    {
+      "type": "n8n-nodes-base.gmailTrigger",
+      "displayName": "Gmail Trigger",
+      "typeVersion": 1.4,
+      "isTrigger": true,
+      "description": "Fetches emails from Gmail and starts the workflow on specified polling intervals.",
+      "hint": "When downstream nodes create records (tasks, rows, tickets) per email, make sure each email creates its record once. Poll cursors are best-effort, so the same email can arrive again. Either filter to unread AND mark each email read, or apply a label only if the trigger's search query excludes that label (a label does not mark an email read); or track handled message ids in a Data Table: look the id up before creating the record, skip ids already seen, and insert the id after the record is created. An unread filter alone is not enough: if no step marks the email read, it excludes nothing. Wire the mark-as-handled step after the record-creating node, so a failed run never consumes an email without its record. This is at-least-once processing: a failure between creating the record and marking the email can still create a duplicate, so key the record by the message id when the target supports it."
+    },
+    {
+      "type": "n8n-nodes-base.emailSend",
+      "displayName": "Send Email",
+      "typeVersion": 2.1,
+      "isTrigger": false,
+      "description": "Sends an email using SMTP protocol"
+    },
+    {
+      "type": "n8n-nodes-base.emailReadImap",
+      "displayName": "Email Trigger (IMAP)",
+      "typeVersion": 2.2,
+      "isTrigger": true,
+      "description": "Triggers the workflow when a new email is received"
+    },
+    {
+      "type": "n8n-nodes-base.googleSheets",
+      "displayName": "Google Sheets",
+      "typeVersion": 4.7,
+      "isTrigger": false,
+      "description": "Read, update and write data to Google Sheets",
+      "operations": {
+        "spreadsheet": [
+          "create",
+          "deleteSpreadsheet"
+        ],
+        "sheet": [
+          "appendOrUpdate",
+          "append",
+          "clear",
+          "create",
+          "remove",
+          "delete",
+          "read",
+          "update"
+        ]
+      },
+      "hint": "For workflow data storage, DataTable with upsert avoids duplicates. Use Google Sheets when spreadsheet collaboration is specifically needed."
+    },
+    {
+      "type": "n8n-nodes-base.googleSheetsTrigger",
+      "displayName": "Google Sheets Trigger",
+      "typeVersion": 1,
+      "isTrigger": true,
+      "description": "Starts the workflow when Google Sheets events occur"
+    },
+    {
+      "type": "n8n-nodes-base.googleDrive",
+      "displayName": "Google Drive",
+      "typeVersion": 3,
+      "isTrigger": false,
+      "description": "Access data on Google Drive",
+      "operations": {
+        "file": [
+          "copy",
+          "createFromText",
+          "deleteFile",
+          "download",
+          "move",
+          "share",
+          "update",
+          "upload"
+        ],
+        "fileFolder": [
+          "search"
+        ],
+        "folder": [
+          "create",
+          "deleteFolder",
+          "share"
+        ],
+        "drive": [
+          "create",
+          "deleteDrive",
+          "get",
+          "list",
+          "update"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.googleCalendar",
+      "displayName": "Google Calendar",
+      "typeVersion": 1.3,
+      "isTrigger": false,
+      "description": "Consume Google Calendar API",
+      "operations": {
+        "calendar": [
+          "availability"
+        ],
+        "event": [
+          "create",
+          "delete",
+          "get",
+          "getAll",
+          "update"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.googleCalendarTrigger",
+      "displayName": "Google Calendar Trigger",
+      "typeVersion": 1,
+      "isTrigger": true,
+      "description": "Starts the workflow when Google Calendar events occur"
+    },
+    {
+      "type": "n8n-nodes-base.googleDocs",
+      "displayName": "Google Docs",
+      "typeVersion": 2,
+      "isTrigger": false,
+      "description": "Consume Google Docs API.",
+      "operations": {
+        "document": [
+          "create",
+          "get",
+          "update"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.slack",
+      "displayName": "Slack",
+      "typeVersion": 2.7,
+      "isTrigger": false,
+      "description": "Consume Slack API",
+      "operations": {
+        "channel": [
+          "archive",
+          "close",
+          "create",
+          "get",
+          "getAll",
+          "history",
+          "invite",
+          "join",
+          "kick",
+          "leave",
+          "member",
+          "open",
+          "rename",
+          "replies",
+          "setPurpose",
+          "setTopic",
+          "unarchive"
+        ],
+        "file": [
+          "get",
+          "getAll",
+          "upload"
+        ],
+        "message": [
+          "delete",
+          "deleteScheduled",
+          "getManyScheduled",
+          "getPermalink",
+          "schedule",
+          "search",
+          "post",
+          "sendAndWait",
+          "update"
+        ],
+        "reaction": [
+          "add",
+          "get",
+          "remove"
+        ],
+        "star": [
+          "add",
+          "delete",
+          "getAll"
+        ],
+        "user": [
+          "info",
+          "getAll",
+          "getProfile",
+          "getPresence",
+          "lookupByEmail",
+          "updateProfile"
+        ],
+        "userGroup": [
+          "updateUsers",
+          "create",
+          "disable",
+          "enable",
+          "getAll",
+          "getUsers",
+          "update"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.slackTrigger",
+      "displayName": "Slack Trigger",
+      "typeVersion": 1,
+      "isTrigger": true,
+      "description": "Handle Slack events via webhooks"
+    },
+    {
+      "type": "n8n-nodes-base.telegram",
+      "displayName": "Telegram",
+      "typeVersion": 1.2,
+      "isTrigger": false,
+      "description": "Sends data to Telegram",
+      "operations": {
+        "chat": [
+          "get",
+          "administrators",
+          "member",
+          "leave",
+          "setDescription",
+          "setTitle"
+        ],
+        "callback": [
+          "answerQuery",
+          "answerInlineQuery"
+        ],
+        "file": [
+          "get"
+        ],
+        "message": [
+          "deleteMessage",
+          "editMessageText",
+          "pinChatMessage",
+          "sendAnimation",
+          "sendAudio",
+          "sendChatAction",
+          "sendDocument",
+          "sendLocation",
+          "sendMediaGroup",
+          "sendMessage",
+          "sendMessageDraft",
+          "sendRichMessage",
+          "sendRichMessageDraft",
+          "sendAndWait",
+          "sendPhoto",
+          "sendSticker",
+          "sendVideo",
+          "unpinChatMessage"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.telegramTrigger",
+      "displayName": "Telegram Trigger",
+      "typeVersion": 1.5,
+      "isTrigger": true,
+      "description": "Starts the workflow on a Telegram update"
+    },
+    {
+      "type": "n8n-nodes-base.whatsApp",
+      "displayName": "WhatsApp Business Cloud",
+      "typeVersion": 1.1,
+      "isTrigger": false,
+      "description": "Access WhatsApp API",
+      "operations": {
+        "message": [
+          "send",
+          "sendAndWait",
+          "sendTemplate"
+        ],
+        "media": [
+          "mediaUpload",
+          "mediaUrlGet",
+          "mediaDelete"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.whatsAppTrigger",
+      "displayName": "WhatsApp Trigger",
+      "typeVersion": 1,
+      "isTrigger": true,
+      "description": "Handle WhatsApp events via webhooks",
+      "hint": "Webhook verification is automatic \u2014 there is NO user-settable \"verify token\". On activation n8n registers the Meta webhook subscription and verifies Meta's challenge against this node's own auto-generated id. The whatsAppTriggerApi credential holds only Client ID and Client Secret (no verify-token field). Never tell the user to invent a verify-token string or look for a verify-token credential field; if Meta's \"Verify token\" box must be filled in manually it has to be this node's id, not an arbitrary value."
+    },
+    {
+      "type": "n8n-nodes-base.twilio",
+      "displayName": "Twilio",
+      "typeVersion": 1,
+      "isTrigger": false,
+      "description": "Send SMS and WhatsApp messages or make phone calls",
+      "operations": {
+        "call": [
+          "make"
+        ],
+        "sms": [
+          "send"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.discord",
+      "displayName": "Discord",
+      "typeVersion": 2,
+      "isTrigger": false,
+      "description": "Sends data to Discord",
+      "operations": {
+        "channel": [
+          "create",
+          "deleteChannel",
+          "get",
+          "getAll",
+          "update",
+          "sendLegacy"
+        ],
+        "message": [
+          "deleteMessage",
+          "get",
+          "getAll",
+          "react",
+          "send",
+          "sendAndWait",
+          "sendLegacy"
+        ],
+        "member": [
+          "ban",
+          "getAll",
+          "kick",
+          "roleAdd",
+          "roleRemove",
+          "timeout",
+          "unban",
+          "sendLegacy"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.airtable",
+      "displayName": "Airtable",
+      "typeVersion": 2.2,
+      "isTrigger": false,
+      "description": "Read, update, write and delete data from Airtable",
+      "operations": {
+        "base": [
+          "getMany",
+          "getSchema"
+        ],
+        "record": [
+          "create",
+          "upsert",
+          "deleteRecord",
+          "get",
+          "search",
+          "update"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.airtableTrigger",
+      "displayName": "Airtable Trigger",
+      "typeVersion": 1,
+      "isTrigger": true,
+      "description": "Starts the workflow when Airtable events occur"
+    },
+    {
+      "type": "n8n-nodes-base.notion",
+      "displayName": "Notion",
+      "typeVersion": 3,
+      "isTrigger": false,
+      "description": "Consume Notion API",
+      "operations": {
+        "block": [
+          "append",
+          "getMarkdown",
+          "getAll"
+        ],
+        "dataSource": [
+          "get",
+          "search"
+        ],
+        "database": [
+          "get"
+        ],
+        "databasePage": [
+          "create",
+          "get",
+          "getAll",
+          "update"
+        ],
+        "page": [
+          "archive",
+          "create",
+          "getMarkdown",
+          "search",
+          "updateMarkdown"
+        ],
+        "user": [
+          "get",
+          "getAll"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.notionTrigger",
+      "displayName": "Notion Trigger",
+      "typeVersion": 1.1,
+      "isTrigger": true,
+      "description": "Starts the workflow when Notion events occur"
+    },
+    {
+      "type": "n8n-nodes-base.hubspot",
+      "displayName": "HubSpot",
+      "typeVersion": 2.2,
+      "isTrigger": false,
+      "description": "Consume HubSpot API",
+      "operations": {
+        "company": [
+          "create",
+          "delete",
+          "get",
+          "getAll",
+          "getRecentlyCreatedUpdated",
+          "searchByDomain",
+          "update"
+        ],
+        "contact": [
+          "upsert",
+          "delete",
+          "get",
+          "getAll",
+          "getRecentlyCreatedUpdated",
+          "search"
+        ],
+        "contactList": [
+          "add",
+          "remove"
+        ],
+        "deal": [
+          "create",
+          "delete",
+          "get",
+          "getAll",
+          "getRecentlyCreatedUpdated",
+          "search",
+          "update"
+        ],
+        "engagement": [
+          "create",
+          "delete",
+          "get",
+          "getAll"
+        ],
+        "ticket": [
+          "create",
+          "delete",
+          "get",
+          "getAll",
+          "update"
+        ]
+      }
+    },
+    {
+      "type": "n8n-nodes-base.hubspotTrigger",
+      "displayName": "HubSpot Trigger",
+      "typeVersion": 1,
+      "isTrigger": true,
+      "description": "Starts the workflow when HubSpot events occur"
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "displayName": "AI Agent",
+      "typeVersion": 3.1,
+      "isTrigger": false,
+      "description": "Generates an action plan and executes it. Can use external tools.",
+      "hint": "Wire model/memory/tools/outputParser via the SDK `subnodes` config object using factory functions (`languageModel()`, `memory()`, `tool()`, `outputParser()`). Inside subnodes, reference upstream data with `nodeJson(triggerNode, 'path')`, not `$json` \u2014 subnodes do not share the main predecessor's item context."
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "displayName": "Anthropic Chat Model",
+      "typeVersion": 1.6,
+      "isTrigger": false,
+      "description": "Language Model Anthropic"
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "displayName": "OpenAI Chat Model",
+      "typeVersion": 1.3,
+      "isTrigger": false,
+      "description": "For advanced usage with an AI chain"
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "displayName": "Structured Output Parser",
+      "typeVersion": 1.3,
+      "isTrigger": false,
+      "description": "Return data in a defined JSON format",
+      "hint": "Output data is wrapped in an \"output\" key, e.g. { \"output\": { \"state\": \"California\", \"cities\": [\"San Francisco\"] } }"
+    }
+  ]
+}

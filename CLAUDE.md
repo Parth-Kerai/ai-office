@@ -13,11 +13,13 @@ Local web app for an AI automation agency. The owner describes a client's busine
   workers `claude-sonnet-5-5`; Architect (Lena) and Office Manager (Sam) `claude-opus-5-5`; cheap checks `claude-haiku-5-5`.
 - SQLite (better-sqlite3 / Drizzle): clients, jobs, messages, agent runs, token usage, cost.
 - Server-Sent Events for agent progress. Zod for every structured agent output. Vitest for tests.
-- Agents: system prompt in `/agents/*.md` + a Zod output schema each.
+- Agents: system prompt in `/agents/*.md` (+ `/agents/_shared.md`) + a Zod output schema each (`lib/schemas/`). Pipeline order lives in `lib/orchestrator.ts`; allowed stage changes in `lib/job-state.ts`.
+- The full original spec is in `docs/SPEC.md`; progress and decisions in `docs/PROGRESS.md`.
 
 ## Quality rules
 - Correctness over speed. Never invent n8n node types, parameters, API endpoints or prices. If unsure, the agent says so and asks.
-- Kai may only use node types listed in `/knowledge/n8n-node-catalog.json` (grown from real workflows in `/knowledge/examples`).
+- Kai may only use node types listed in `/knowledge/n8n-node-catalog.json` (grown from real workflows in `/knowledge/examples`). Catalog entries and `/knowledge/node-types/*.md` parameter definitions must come from the owner's n8n (MCP `search_nodes` / `get_node_types`, or imported workflows), never from memory.
+- Prices come only from `config/pricing.ts` (the owner fills it in). Leo never writes amounts.
 - Every agent returns structured output validated by Zod. On a parse failure, retry once with the error message, then surface it to the user.
 - Retries with backoff for API errors, a timeout on every external call, and a per-job cost cap (default $2) that pauses the job.
 - Workflows never contain hardcoded secrets: credential placeholders and n8n expressions only. Every workflow gets error handling and sticky notes.
