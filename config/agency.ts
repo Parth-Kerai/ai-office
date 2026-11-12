@@ -4,7 +4,10 @@
  */
 export const AGENCY = {
   /** Shown as "Prepared by". Example: "Acme Automation" */
-  name: null as string | null,
-  /** One line under the name. Example: "hello@acme.example · acme.example" */
+  name: "Shahjanand AI Agency" as string | null,
+  /**
+   * One line under the name. Example: "hello@acme.example · acme.example"
+   * To set it: replace null with your contact details in double quotes.
+   */
   contactLine: null as string | null,
 } as const;
