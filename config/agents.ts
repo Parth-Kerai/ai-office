@@ -9,7 +9,8 @@ export type AgentId =
   | "omar"
   | "priya"
   | "leo"
-  | "sam";
+  | "sam"
+  | "hana";
 
 export type HairStyle = "bun" | "short" | "curly" | "bob" | "spiky" | "long" | "waves" | "ponytail" | "crop";
 export type Accessory = "headset" | "glasses" | "none" | "pencil" | "beanie" | "earring" | "bowtie";
@@ -79,6 +80,12 @@ export const AGENTS: AgentDef[] = [
     id: "sam", name: "Sam", role: "Office Manager", tier: "senior", color: "#0f8b8d",
     look: { skin: "#d39c76", hair: "#5b5b5b", hairStyle: "ponytail", shirt: "#0f8b8d", accessory: "none" },
     desk: { x: 88, y: 53 },
+  },
+  {
+    // The 10th agent. She is not part of the job pipeline: she watches the owner's live n8n workflows.
+    id: "hana", name: "Hana", role: "Fixer", tier: "worker", color: "#4f46e5",
+    look: { skin: "#e8b98f", hair: "#3b2314", hairStyle: "waves", shirt: "#4f46e5", accessory: "headset" },
+    desk: { x: 13, y: 53 },
   },
 ];
 

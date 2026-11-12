@@ -50,6 +50,13 @@ THE TEAM (each agent = a system prompt file in /agents/*.md + a Zod output schem
 7. Priya, Documentation. setup-guide.md for the client (plain English, numbered: which accounts to connect, how to import, test, and switch it on), handover.md, and a 3-minute walkthrough video script.
 8. Leo, Proposals. proposal.md: the problem, the solution, deliverables, timeline, what the client pays separately (n8n hosting, API usage), price from config/pricing.ts (setup fee tiers + monthly care plan), payment terms 50% upfront / 50% on delivery.
 9. Sam, Office Manager (orchestrator). Runs the pipeline in order, passes each agent only the files it needs, handles retries and failures, keeps a job log, and tracks tokens and cost per agent.
+10. Hana, the Fixer (added 2026-11-13, after Phase 6; not part of the job pipeline). Watches the owner's n8n workflows, finds problems, and either fixes them (with approval) or teaches the owner to fix them.
+   - Detection (every 10 minutes + "Check now"): n8n API, workflows and recent executions. Flags failed executions, error nodes, and silent problems (an active workflow with no runs in its expected window, or runs that succeed but produce no output). Each issue is a card: workflow name, failing node, plain-English error, time, severity.
+   - Diagnosis: reads the execution data and workflow JSON, explains the cause in simple beginner English, suggests a fix. Common cases: expired/missing credentials, quota limits (e.g. Gemini 429), wrong sheet/tab IDs, bad expressions, field mismatches.
+   - Two modes per issue. "Fix it for me": never touch the live workflow directly; make a [TEST] copy, apply the fix, run it through the Test run system with Rosa's checks, show the before/after diff and the test result; only after "Approve" apply it to the live workflow; keep a backup for one-click rollback. "Teach me": step-by-step guide in simple English (where to click, what to change, why), read aloud on request (English/Hindi/Gujarati), and a "Did it work?" button that re-checks the workflow.
+   - Safety: no live changes without the owner's explicit approval; never delete workflows or data; never activate a workflow automatically; respect the cost cap and show the cost of each fix; never expose API keys or credential secrets in the UI or logs.
+   - Memory: each issue, cause and fix is saved as a lesson in SQLite; a similar issue shows the past lesson first.
+   - UI: her own desk and panel with a status light (green all good, amber warning, red failure); Sam includes her open issues in his summary.
 
 PIPELINE + HUMAN GATES
 - Maya -> (I approve the brief) -> Arjun -> Lena -> (I approve the architecture) -> Kai <-> Rosa loop -> Omar -> Priya + Leo in parallel -> job done.

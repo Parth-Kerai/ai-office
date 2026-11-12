@@ -1,0 +1,411 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import type { AgentDef } from "@/config/agents";
+import type { HanaOverview, IssueView } from "@/lib/hana/service";
+import { Character } from "./Character";
+import { VOICE_LANGUAGES } from "./ChatBar";
+
+type Light = "green" | "amber" | "red";
+type Step = { title: string; where: string; change: string; why: string };
+
+export const LIGHT: Record<Light, { dot: string; pill: string; label: string }> = {
+  green: { dot: "bg-ok", pill: "border-emerald-200 bg-emerald-50 text-emerald-700", label: "All good" },
+  amber: { dot: "bg-warn", pill: "border-amber-300 bg-amber-50 text-amber-800", label: "Warning" },
+  red: { dot: "bg-bad", pill: "border-red-200 bg-red-50 text-red-700", label: "Failure" },
+};
+
+const KIND: Record<string, string> = { failed: "Failed run", node_error: "Step error", silent: "Not running", no_output: "No output" };
+const btn = "rounded-lg border border-line bg-panel px-3 py-1.5 text-sm hover:bg-black/[0.03] disabled:opacity-40";
+const primary = "rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40";
+const danger = "rounded-lg bg-bad px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40";
+
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
+const show = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+
+async function call(issueId: string, action: string, body?: unknown) {
+  const res = await fetch(`/api/hana/issues/${issueId}/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+  return data;
+}
+
+/** Hana's panel: issue cards, "Fix it for me" and "Teach me". */
+export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: AgentDef; overview: HanaOverview | null; onChanged: () => void; onClose: () => void }) {
+  const [checking, setChecking] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const light = overview?.light ?? "green";
+
+  async function checkNow() {
+    setChecking(true);
+    setNote(null);
+    try {
+      const res = await fetch("/api/hana/check", { method: "POST" });
+      const data = await res.json();
+      const r = data.result;
+      setNote(r.ok ? `Checked ${r.workflows} workflows (${r.liveWorkflows} switched on): ${r.created} new problem${r.created === 1 ? "" : "s"}, ${r.recovered} recovered.` : `Check failed: ${r.error}`);
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChecking(false);
+      onChanged();
+    }
+  }
+
+  return (
+    <aside aria-label="Hana panel" className="flex h-full w-full flex-col border-l border-line bg-panel shadow-xl sm:w-[520px]">
+      <div className="flex items-center gap-3 border-b border-line px-4 py-3" style={{ borderTop: `4px solid ${agent.color}` }}>
+        <div className="h-12 w-11 shrink-0">
+          <Character look={agent.look} title={agent.name} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="font-semibold">{agent.name}</div>
+          <div className="text-xs text-muted">{agent.role} · watches your n8n workflows</div>
+        </div>
+        <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium ${LIGHT[light].pill}`}>
+          <span className={`h-2 w-2 rounded-full ${LIGHT[light].dot}`} />
+          {LIGHT[light].label}
+        </span>
+        <button type="button" onClick={onClose} aria-label="Close panel" className="rounded-md px-2 py-1 text-lg text-muted hover:bg-black/[0.04]">
+          ×
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs text-muted">
+        <span>
+          Last check: {when(overview?.lastCheck ?? null)} · every {overview?.everyMinutes ?? 10} minutes · {overview?.lessons ?? 0} lesson{overview?.lessons === 1 ? "" : "s"} learned
+        </span>
+        <button type="button" className={`ml-auto ${btn}`} disabled={checking || overview?.checking} onClick={checkNow}>
+          {checking || overview?.checking ? "Checking…" : "Check now"}
+        </button>
+      </div>
+
+      <div className="flex-1 space-y-3 overflow-y-auto p-4">
+        {note && <p className="rounded-lg bg-paper px-3 py-2 text-xs">{note}</p>}
+        {overview?.lastError && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">The last check could not finish: {overview.lastError}</p>}
+        {!overview && <p className="text-sm text-muted">Loading…</p>}
+        {overview && overview.open.length === 0 && (
+          <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm text-emerald-800">
+            No open problems. Hana checks your workflows for failed runs, step errors, scheduled workflows that stopped running, and runs that do nothing.
+          </p>
+        )}
+        {overview?.open.map((issue) => (
+          <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} />
+        ))}
+        {overview && overview.closed.length > 0 && (
+          <details className="text-sm">
+            <summary className="cursor-pointer text-muted">Closed problems ({overview.closed.length})</summary>
+            <ul className="mt-2 space-y-2">
+              {overview.closed.map((issue) => (
+                <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} />
+              ))}
+            </ul>
+          </details>
+        )}
+        <p className="text-xs text-muted">Checking is free. Diagnose, Fix and translations use the AI and cost a few cents; each problem has its own $2 cap.</p>
+      </div>
+    </aside>
+  );
+}
+
+function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; open: boolean; onToggle: () => void; onChanged: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [mode, setMode] = useState<"fix" | "teach">(issue.diagnosis && !issue.diagnosis.canAutoFix ? "teach" : "fix");
+  const sev = issue.severity === "red" ? "red" : "amber";
+  const closed = issue.status !== "open";
+
+  const run = async (action: string, body?: unknown, done?: (data: any) => void) => {
+    if (action === "approve" && !window.confirm(`Apply this fix to the real workflow "${issue.workflowName}"? A backup is kept so you can roll back.`)) return;
+    if (action === "rollback" && !window.confirm(`Put "${issue.workflowName}" back exactly as it was before the fix?`)) return;
+    setBusy(action);
+    setError(null);
+    setInfo(null);
+    try {
+      const data = await call(issue.id, action, body);
+      done?.(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+      onChanged();
+    }
+  };
+
+  const d = issue.diagnosis;
+  const fix = issue.fix;
+
+  return (
+    <article className={`rounded-xl border bg-panel ${closed ? "border-line opacity-80" : sev === "red" ? "border-red-200" : "border-amber-300"}`}>
+      <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left">
+        <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${closed ? "bg-line" : LIGHT[sev].dot}`} aria-label={closed ? "closed" : sev === "red" ? "failure" : "warning"} />
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-x-2 text-sm">
+            <span className="font-semibold">{issue.workflowName}</span>
+            <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{KIND[issue.kind] ?? issue.kind}</span>
+            {closed && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{issue.resolvedHow === "fixed_by_hana" ? "fixed by Hana" : issue.resolvedHow === "taught" ? "fixed by you" : issue.resolvedHow ?? issue.status}</span>}
+          </span>
+          {issue.node && <span className="block text-xs text-muted">Failing step: {issue.node}</span>}
+          <span className="mt-0.5 block text-sm">{issue.message}</span>
+          <span className="mt-0.5 block text-xs text-muted">
+            {when(issue.lastSeen)} · seen {issue.seenCount}× · {sev === "red" ? "severity: high" : "severity: medium"}
+          </span>
+        </span>
+        <span aria-hidden className="text-muted">{open ? "▾" : "▸"}</span>
+      </button>
+
+      {open && (
+        <div className="space-y-3 border-t border-line px-3 py-3 text-sm">
+          {issue.pastLessons.length > 0 && (
+            <div className="rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-xs">
+              <p className="font-semibold">Hana has seen a problem like this before</p>
+              {issue.pastLessons.map((l, i) => (
+                <p key={i} className="mt-1">
+                  <span className="text-muted">{when(l.at)}, “{l.workflow}”:</span> {l.cause} <b>What fixed it:</b> {l.fix}
+                </p>
+              ))}
+            </div>
+          )}
+
+          {!d ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-muted">Hana can read the failed run and explain the cause (uses the AI, a few cents).</span>
+              <button type="button" className={`ml-auto ${primary}`} disabled={busy !== null || !issue.canSpend} onClick={() => run("diagnose")}>
+                {busy === "diagnose" ? "Hana is reading the run…" : "Diagnose"}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="rounded-lg bg-paper px-3 py-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted">Cause · confidence {d.confidence}</p>
+                <p className="mt-0.5">{d.cause}</p>
+                <p className="mt-1 text-xs text-muted">What shows it: {d.evidence}</p>
+              </div>
+
+              <div role="tablist" className="flex gap-1 text-sm">
+                {(["fix", "teach"] as const).map((m) => (
+                  <button key={m} role="tab" type="button" aria-selected={mode === m} onClick={() => setMode(m)} className={`rounded-lg border px-3 py-1 ${mode === m ? "border-accent bg-accent-soft font-medium" : "border-line"}`}>
+                    {m === "fix" ? "Fix it for me" : "Teach me"}
+                  </button>
+                ))}
+                <button type="button" className="ml-auto text-xs text-muted underline" disabled={busy !== null} onClick={() => run("diagnose")}>
+                  {busy === "diagnose" ? "Diagnosing…" : "Diagnose again"}
+                </button>
+              </div>
+
+              {mode === "fix" && <FixMode issue={issue} busy={busy} run={run} />}
+              {mode === "teach" && <TeachMode issue={issue} busy={busy} run={run} setInfo={setInfo} />}
+            </>
+          )}
+
+          {info && <p className="rounded-lg bg-paper px-3 py-2 text-xs">{info}</p>}
+          {error && <p className="whitespace-pre-line rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p>}
+          {!issue.canSpend && (
+            <p className="flex flex-wrap items-center gap-2 text-xs text-bad">
+              {issue.spendNote}
+              <button type="button" className={btn} disabled={busy !== null} onClick={() => run("raise-cap")}>Raise cap by $2</button>
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2 text-xs text-muted">
+            <span>AI cost for this problem: ${issue.costUsd.toFixed(4)} of ${issue.costCapUsd.toFixed(2)}</span>
+            {fix?.status === "applied" && <span>· fix applied {when(fix.appliedAt)}</span>}
+            <span className="ml-auto flex gap-2">
+              {issue.errorRaw && (
+                <details>
+                  <summary className="cursor-pointer">n8n&apos;s own error text</summary>
+                  <p className="mt-1 max-w-[440px] break-words">{issue.errorRaw}</p>
+                </details>
+              )}
+              {closed ? (
+                <button type="button" className="underline" disabled={busy !== null} onClick={() => run("reopen")}>Reopen</button>
+              ) : (
+                <button type="button" className="underline" disabled={busy !== null} onClick={() => run("ignore")}>Ignore</button>
+              )}
+            </span>
+          </div>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function FixMode({ issue, busy, run }: { issue: IssueView; busy: string | null; run: (action: string, body?: unknown) => void }) {
+  const d = issue.diagnosis!;
+  const fix = issue.fix;
+  if (!d.canAutoFix) {
+    return (
+      <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+        Hana can&apos;t fix this one for you: {d.whyNotAutoFix} Open <b>Teach me</b> for the steps.
+      </p>
+    );
+  }
+  const r = fix?.test.result;
+  return (
+    <div className="space-y-2">
+      <p>
+        <span className="font-medium">Proposed fix:</span> {d.fixSummary}
+      </p>
+      {!fix || fix.status === "rolled_back" ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted">Your real workflow is not touched. Hana fixes a copy named [TEST] first.</span>
+          <button type="button" className={`ml-auto ${primary}`} disabled={busy !== null} onClick={() => run("fix")}>
+            {busy === "fix" ? "Making the [TEST] copy…" : fix ? "Prepare the fix again" : "Fix a [TEST] copy"}
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="overflow-x-auto rounded-lg border border-line">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-paper text-muted">
+                <tr>
+                  <th className="px-2 py-1 font-medium">Step</th>
+                  <th className="px-2 py-1 font-medium">Before</th>
+                  <th className="px-2 py-1 font-medium">After</th>
+                </tr>
+              </thead>
+              <tbody>
+                {fix.diff.map((line, i) => (
+                  <tr key={i} className="border-t border-line align-top">
+                    <td className="px-2 py-1.5">
+                      <span className="font-medium">{line.nodeName}</span>
+                      <span className="block break-all text-muted">{line.path.replace(/^parameters\./, "")}</span>
+                      <span className="mt-0.5 block text-muted">{line.why}</span>
+                    </td>
+                    <td className="break-all bg-red-50 px-2 py-1.5 font-mono text-red-800">{line.before === null ? "(not set)" : show(line.before)}</td>
+                    <td className="break-all bg-emerald-50 px-2 py-1.5 font-mono text-emerald-800">{show(line.after)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {fix.status !== "applied" && (
+            <div className="rounded-lg bg-paper px-3 py-2 text-xs">
+              <p className="font-semibold">Test the fixed copy</p>
+              <ol className="mt-1 list-decimal space-y-0.5 pl-5">
+                <li>
+                  <a className="text-accent underline" href={fix.test.url} target="_blank" rel="noreferrer">Open the [TEST] copy in n8n ↗</a>
+                  {fix.test.todo.length > 0 ? " and do what is listed below." : "."}
+                </li>
+                <li>Click <b>Execute workflow</b> there.</li>
+                <li>{fix.test.trigger === "webhook" ? "Press Run test here. Hana replays the data from the failed run." : "When it has finished, press Check result here."}</li>
+              </ol>
+              {fix.test.todo.length > 0 && <ul className="mt-1 list-disc pl-5 text-amber-900">{fix.test.todo.map((t, i) => <li key={i}>{t}</li>)}</ul>}
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {r && (
+                  <span className={`rounded-md px-1.5 py-0.5 font-semibold ${r.status === "pass" ? "bg-ok/15 text-ok" : r.status === "fail" ? "bg-bad/15 text-bad" : "bg-warn/15 text-warn"}`}>
+                    {r.status === "pass" ? "PASS" : r.status === "fail" ? "FAIL" : "NOT RUN"}
+                  </span>
+                )}
+                <span className="min-w-0 flex-1">{r ? r.message : "Not tested yet."}</span>
+                <button type="button" className={btn} disabled={busy !== null} onClick={() => run("test")}>
+                  {busy === "test" ? "Testing…" : fix.test.trigger === "webhook" ? "Run test" : "Check result"}
+                </button>
+              </div>
+              {fix.test.changes.length > 0 && (
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-muted">What is different in the test copy for safety ({fix.test.changes.length})</summary>
+                  <ul className="mt-1 list-disc pl-5">{fix.test.changes.map((c, i) => <li key={i}>{c}</li>)}</ul>
+                </details>
+              )}
+            </div>
+          )}
+
+          {fix.status === "applied" ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+              <span className="min-w-0 flex-1">
+                ✓ The fix is in your real workflow{fix.wasLive ? " and is live" : " (the workflow is switched off, and was left off)"}. The old version is saved.
+              </span>
+              <button type="button" className={danger} disabled={busy !== null} onClick={() => run("rollback")}>
+                {busy === "rollback" ? "Rolling back…" : "Roll back"}
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 text-xs text-muted">
+                {fix.canApprove ? "The test passed. Approving changes your real workflow; a backup is kept for one-click rollback." : fix.approveNote}
+              </span>
+              <button type="button" className={btn} disabled={busy !== null} onClick={() => run("fix")}>Fresh [TEST] copy</button>
+              <button type="button" className={primary} disabled={busy !== null || !fix.canApprove} onClick={() => run("approve")}>
+                {busy === "approve" ? "Applying…" : "Approve: apply to my workflow"}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function TeachMode({ issue, busy, run, setInfo }: { issue: IssueView; busy: string | null; run: (action: string, body?: unknown, done?: (data: any) => void) => void; setInfo: (s: string | null) => void }) {
+  const d = issue.diagnosis!;
+  const [lang, setLang] = useState<string>("en-IN");
+  const [steps, setSteps] = useState<Step[]>(d.teachSteps);
+  const [speaking, setSpeaking] = useState(false);
+  useEffect(() => () => window.speechSynthesis?.cancel(), []);
+
+  const speak = (list: Step[], language: string) => {
+    const synth = window.speechSynthesis;
+    if (!synth) return setInfo("This browser can't read text aloud. Use Chrome or Edge.");
+    synth.cancel();
+    const voices = synth.getVoices();
+    const voice = voices.find((v) => v.lang === language) ?? voices.find((v) => v.lang.startsWith(language.slice(0, 2)));
+    if (!voice && language !== "en-IN") setInfo(`No ${VOICE_LANGUAGES.find((l) => l.code === language)?.label ?? language} voice is installed on this computer, so it may sound wrong. Add the language under Windows Settings → Time & language → Speech.`);
+    setSpeaking(true);
+    list.forEach((s, i) => {
+      const u = new SpeechSynthesisUtterance(`Step ${i + 1}. ${s.title}. ${s.where}. ${s.change}. ${s.why}`);
+      u.lang = language;
+      if (voice) u.voice = voice;
+      u.rate = 0.95;
+      if (i === list.length - 1) u.onend = () => setSpeaking(false);
+      u.onerror = () => setSpeaking(false);
+      synth.speak(u);
+    });
+  };
+
+  const readAloud = () => {
+    if (lang === "en-IN") return speak(d.teachSteps, lang);
+    run("teach", { lang }, (data) => {
+      setSteps(data.steps);
+      speak(data.steps, lang);
+    });
+  };
+
+  return (
+    <div className="space-y-2">
+      <ol className="space-y-2">
+        {steps.map((s, i) => (
+          <li key={i} className="rounded-lg border border-line px-3 py-2">
+            <p className="font-medium">
+              {i + 1}. {s.title}
+            </p>
+            <p className="mt-0.5"><span className="text-muted">Where:</span> {s.where}</p>
+            <p><span className="text-muted">Do this:</span> {s.change}</p>
+            <p className="text-xs text-muted">Why: {s.why}</p>
+          </li>
+        ))}
+      </ol>
+      <p className="text-xs"><span className="text-muted">How to tell it worked:</span> {d.howToCheck}</p>
+      {d.prevention && <p className="text-xs"><span className="text-muted">Next time:</span> {d.prevention}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="sr-only" htmlFor={`lang-${issue.id}`}>Language for reading aloud</label>
+        <select id={`lang-${issue.id}`} value={lang} onChange={(e) => { setLang(e.target.value); if (e.target.value === "en-IN") setSteps(d.teachSteps); }} className="h-9 rounded-lg border border-line bg-panel px-2 text-sm">
+          {VOICE_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
+        </select>
+        {speaking ? (
+          <button type="button" className={btn} onClick={() => { window.speechSynthesis.cancel(); setSpeaking(false); }}>■ Stop</button>
+        ) : (
+          <button type="button" className={btn} disabled={busy !== null} onClick={readAloud}>
+            {busy === "teach" ? "Translating…" : "🔊 Read the steps aloud"}
+          </button>
+        )}
+        <button type="button" className={`ml-auto ${primary}`} disabled={busy !== null} onClick={() => run("recheck", undefined, (data) => setInfo(data.recheck.state === "fixed" ? `✓ It worked. ${data.recheck.detail} Hana saved this as a lesson.` : data.recheck.detail))}>
+          {busy === "recheck" ? "Checking n8n…" : "Did it work?"}
+        </button>
+      </div>
+    </div>
+  );
+}

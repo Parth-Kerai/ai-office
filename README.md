@@ -1,6 +1,6 @@
 # AI Office
 
-A local web app for an AI automation agency. You describe a client's business problem by chat or voice. A team of nine AI agents, shown as cartoon characters in an office, turns it into an n8n automation package that you test and deliver.
+A local web app for an AI automation agency. You describe a client's business problem by chat or voice. A team of AI agents, shown as cartoon characters in an office, turns it into an n8n automation package that you test and deliver. A tenth agent, Hana, watches the workflows already in your n8n and helps you fix them when they break.
 
 The app runs only on your own computer (http://127.0.0.1:3000). Your keys stay in the `.env` file and are never shown, logged or uploaded.
 
@@ -12,6 +12,7 @@ All commands below are for **PowerShell** on Windows.
 - [First-time setup](#first-time-setup)
 - [Start and stop the app](#start-and-stop-the-app)
 - [Daily use: one job from start to finish](#daily-use-one-job-from-start-to-finish)
+- [Hana: when a workflow breaks](#hana-when-a-workflow-breaks)
 - [Your settings](#your-settings)
 - [What it costs](#what-it-costs)
 - [Safety rules the app enforces](#safety-rules-the-app-enforces)
@@ -114,6 +115,19 @@ Click any character at any time to read their latest work, see their history, or
 
 In **Settings → Kai's examples**, click **Show my n8n workflows** and **Import** one you built and trust. Kai can then use its node types and copies its parameter style. Passwords and tokens are removed before the copy is saved, and the files stay out of git.
 
+## Hana: when a workflow breaks
+
+Hana sits on the left side of the office, above Maya. The light above her desk is **green** (all good), **amber** (warning) or **red** (a switched-on workflow is failing). She checks your n8n every 10 minutes while the app is running. Checking is free.
+
+1. Click Hana. Each problem is a card: workflow, failing step, what went wrong in plain English, when, and how serious. **Check now** looks again straight away.
+2. Open a card and click **Diagnose**. Hana reads the failed run and explains the cause (this uses the AI, a few cents; the card shows the cost). If she has solved something similar before, that lesson is shown first.
+3. Pick a mode:
+   - **Teach me**: numbered steps saying where to click, what to change and why. **Read the steps aloud** speaks them in English, Hindi or Gujarati. After you make the change in n8n and run the workflow once, click **Did it work?**
+   - **Fix it for me**: Hana changes a copy named `[TEST] ...`, never your real workflow. Open the copy in n8n, click **Execute workflow**, then **Run test** here. You see a before/after table and PASS or FAIL. Only after a PASS can you click **Approve: apply to my workflow**. If the workflow is switched on, the fix is live straight away. **Roll back** puts the old version back.
+4. **Ignore** hides a problem you don't care about.
+
+What Hana will not fix for you: expired logins, usage limits, and outages at another service (only you can sign in again or raise a limit), and workflows that don't start with a Webhook or Manual trigger (they can't be tested safely). For those she teaches you the steps.
+
 ## Your settings
 
 | File | What you set there |
@@ -138,6 +152,7 @@ n8n hosting and any apps the workflow uses are separate.
 - It only listens on your own computer (127.0.0.1) and sends no usage data anywhere.
 - Keys come only from `.env`. Settings shows "Set" or "Not set", never the value.
 - It never switches a workflow on in n8n. The code has no function that could.
+- It changes a workflow that already exists in n8n in one case only: you clicked Approve on a fix from Hana that passed its test. The old version is saved first, and Roll back restores it. Nothing is ever deleted.
 - It never creates or changes an n8n credential. It only reads their names.
 - It deletes only its own test copies: workflows whose name starts with `[TEST]`.
 - Kai may only use node types listed in `knowledge\n8n-node-catalog.json`, which comes from your own n8n.

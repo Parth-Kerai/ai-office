@@ -1,6 +1,7 @@
 import { AGENT_BY_ID, type AgentId } from "../../config/agents";
 import { MODELS } from "../../config/models";
 import { addMessage, costByAgent, getJob, latestOutput, listEvents, listMessages, type DB } from "../db";
+import { listIssues } from "../hana/store";
 import { isOverCap } from "../job-state";
 import type { Brief } from "../schemas/maya";
 import { describeApiError, type MessageParam, type ModelStreamer } from "./llm";
@@ -24,6 +25,11 @@ function context(db: DB, jobId: string, agentId: AgentId): string {
   if (agentId === "sam") {
     parts.push("## Job log\n" + listEvents(db, jobId).map((e) => `- ${e.created_at} ${e.agent_id} ${e.type}: ${e.message}`).join("\n"));
     parts.push("## Cost by agent (USD)\n" + costByAgent(db, jobId).map((c) => `- ${c.agent_id}: $${c.cost_usd.toFixed(4)} in ${c.calls} call(s)`).join("\n"));
+    const open = listIssues(db, "open");
+    parts.push(
+      "## Hana's open problems in the owner's live n8n workflows\n" +
+        (open.length ? open.map((i) => `- [${i.severity}] ${i.workflow_name}${i.node ? ` / ${i.node}` : ""}: ${i.message} (last seen ${i.last_seen})`).join("\n") : "None."),
+    );
   } else {
     const out = latestOutput<unknown>(db, jobId, agentId);
     parts.push(out ? "## Your latest output for this job\n```json\n" + JSON.stringify(out, null, 1) + "\n```" : "You haven't produced anything for this job yet.");

@@ -40,6 +40,11 @@ const MESSAGING_NODES = new Set([
   "n8n-nodes-base.discord", "n8n-nodes-base.googleChat", "n8n-nodes-base.mandrill", "n8n-nodes-base.sendGrid",
 ]);
 
+/** AI model steps only read and answer; they are safe to run with a real login. */
+const AI_PREFIX = "@n8n/n8n-nodes-langchain.";
+/** Steps that act on the real world even without a login. */
+const RISKY_WITHOUT_LOGIN = new Set(["n8n-nodes-base.executeWorkflow", "n8n-nodes-base.executeCommand", "n8n-nodes-base.ssh", "n8n-nodes-base.ftp"]);
+
 type Node = Record<string, unknown> & {
   name: string; type: string; parameters?: Record<string, unknown>; disabled?: boolean;
   credentials?: Record<string, { id?: string; name: string }>; position?: [number, number];
@@ -103,6 +108,12 @@ export interface TestCopyOptions {
   sheet?: TestSheet;
   /** The owner's existing n8n credentials (id, name, type), read from n8n. */
   credentials?: N8nCredential[];
+  /**
+   * The source is one of the owner's real workflows (Hana's fixes), not a
+   * workflow Kai built. Its steps keep their real credentials, so any step
+   * that could change a real system is switched off for the test.
+   */
+  liveWorkflow?: boolean;
 }
 
 export interface TestCopy {
@@ -115,6 +126,8 @@ export interface TestCopy {
   changes: string[];
   /** Things the owner still has to do by hand in n8n (empty = nothing). */
   todo: string[];
+  /** Steps switched off because they could reach real people or change real data. They must stay off. */
+  switchedOff: string[];
 }
 
 /** Builds the safe "[TEST]" copy. Pure. */
@@ -140,14 +153,19 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   const attached = new Map<string, string[]>();
   const missing = new Map<string, string[]>();
 
+  const switchedOff: string[] = [];
   for (const n of copy.nodes as Node[]) {
-    const placeholderTypes = Object.keys(n.credentials ?? {});
+    const own = n.credentials;
+    const placeholderTypes = Object.keys(own ?? {});
     delete n.credentials;
     n.parameters ??= {};
+    const keepsOwn = opts.liveWorkflow === true && placeholderTypes.length > 0 && n !== trigger;
 
     // Existing credentials, matched by node type and credential name.
-    const { rule, cred, mismatch } = findCredential(n.type, placeholderTypes);
-    if (cred && rule) {
+    const { rule, cred, mismatch } = keepsOwn ? { rule: null, cred: null, mismatch: false } : findCredential(n.type, placeholderTypes);
+    if (keepsOwn) {
+      n.credentials = own; // a real workflow already has the owner's real credentials
+    } else if (cred && rule) {
       n.credentials = { [rule.credentialType]: { id: cred.id, name: cred.name } };
       attached.set(cred.name, [...(attached.get(cred.name) ?? []), n.name]);
     } else if (rule) {
@@ -171,6 +189,7 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
     if (n !== trigger && (isTriggerType(n.type) || n.type === MANUAL)) {
       n.disabled = true;
       changes.push(`"${n.name}": extra trigger switched off for the test.`);
+      switchedOff.push(n.name);
       continue;
     }
     if (n.type === SHEETS) {
@@ -193,7 +212,15 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
     }
     if (MESSAGING_NODES.has(n.type) || isWriteHttp(n) || repliesByEmail(n)) {
       n.disabled = true;
+      switchedOff.push(n.name);
       changes.push(`"${n.name}": switched off for the test (it could message real people or change another system).`);
+      continue;
+    }
+    // A real workflow's other steps would act on real systems with real logins.
+    if (opts.liveWorkflow && ((keepsOwn && !n.type.startsWith(AI_PREFIX)) || RISKY_WITHOUT_LOGIN.has(n.type))) {
+      n.disabled = true;
+      switchedOff.push(n.name);
+      changes.push(`"${n.name}": switched off for the test (it uses a real login and could change real data).`);
     }
   }
 
@@ -226,7 +253,7 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   // Keep test executions so the result can be read back. No error workflow in tests.
   const { errorWorkflow: _drop, ...rest } = (copy.settings ?? {}) as Record<string, unknown>;
   copy.settings = { ...rest, executionOrder: "v1", saveManualExecutions: true, saveDataSuccessExecution: "all", saveDataErrorExecution: "all" };
-  return { workflow: copy, trigger: kind, webhookPath, httpMethod, changes, todo };
+  return { workflow: copy, trigger: kind, webhookPath, httpMethod, changes, todo, switchedOff };
 }
 
 /** Names of the helper nodes (also used when judging a run). */
@@ -339,8 +366,12 @@ function addSheetSetup(copy: N8nWorkflowInput, trigger: Node, kind: "webhook" | 
  * it): refuses to test if anything could reach someone other than the owner,
  * or touch a spreadsheet other than the test sheet.
  */
-export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string, opts: { sheet?: TestSheet } = {}): string[] {
+export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string, opts: { sheet?: TestSheet; mustStayOff?: string[] } = {}): string[] {
   const problems: string[] = [];
+  for (const name of opts.mustStayOff ?? []) {
+    const n = (live.nodes as Node[]).find((x) => x.name === name);
+    if (n && n.disabled !== true) problems.push(`"${name}" was switched off for safety but is switched on again.`);
+  }
   for (const n of live.nodes as Node[]) {
     if (n.disabled === true) continue;
     const email = EMAIL_NODES[n.type];

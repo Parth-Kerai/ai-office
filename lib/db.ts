@@ -97,6 +97,57 @@ export function migrate(db: DB): void {
       created_at  TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_events_job ON job_events(job_id);
+
+    -- Hana (the Fixer): problems found in the owner's live n8n workflows
+    CREATE TABLE IF NOT EXISTS hana_issues (
+      id             TEXT PRIMARY KEY,
+      fingerprint    TEXT NOT NULL UNIQUE,   -- same problem seen again = same row
+      workflow_id    TEXT NOT NULL,
+      workflow_name  TEXT NOT NULL,
+      kind           TEXT NOT NULL,          -- failed | node_error | silent | no_output
+      severity       TEXT NOT NULL,          -- red | amber
+      category       TEXT NOT NULL,
+      node           TEXT,
+      node_type      TEXT,
+      error_raw      TEXT,
+      message        TEXT NOT NULL,          -- plain English
+      execution_id   TEXT,
+      seen_count     INTEGER NOT NULL DEFAULT 1,
+      first_seen     TEXT NOT NULL,
+      last_seen      TEXT NOT NULL,
+      status         TEXT NOT NULL DEFAULT 'open',  -- open | resolved | ignored
+      resolved_how   TEXT,
+      diagnosis_json TEXT,
+      fix_json       TEXT,
+      teach_json     TEXT,
+      lesson_id      TEXT,
+      cost_usd       REAL NOT NULL DEFAULT 0,
+      cost_cap_usd   REAL NOT NULL DEFAULT 2,
+      updated_at     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hana_issues_status ON hana_issues(status);
+
+    -- What Hana learned: shown first when a similar problem comes back
+    CREATE TABLE IF NOT EXISTS hana_lessons (
+      id          TEXT PRIMARY KEY,
+      signature   TEXT NOT NULL,             -- category + node type
+      problem     TEXT NOT NULL,
+      cause       TEXT NOT NULL,
+      fix         TEXT NOT NULL,
+      how_fixed   TEXT NOT NULL,             -- fixed_by_hana | taught | recovered
+      workflow_name TEXT NOT NULL,
+      created_at  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hana_lessons_sig ON hana_lessons(signature);
+
+    -- The workflow exactly as it was before Hana changed it (for one-click rollback)
+    CREATE TABLE IF NOT EXISTS hana_backups (
+      id            TEXT PRIMARY KEY,
+      issue_id      TEXT NOT NULL,
+      workflow_id   TEXT NOT NULL,
+      workflow_json TEXT NOT NULL,
+      created_at    TEXT NOT NULL
+    );
   `);
 }
 

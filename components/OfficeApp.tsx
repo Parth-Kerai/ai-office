@@ -6,7 +6,9 @@ import { AGENT_BY_ID, type AgentId, type AgentStatus } from "@/config/agents";
 import { deriveStatuses } from "@/lib/agent-status";
 import { isMayaStage } from "@/lib/job-state";
 import { AgentPanel } from "./AgentPanel";
+import type { HanaOverview } from "@/lib/hana/service";
 import { ChatBar } from "./ChatBar";
+import { HanaPanel } from "./HanaPanel";
 import { OfficeFloor } from "./OfficeFloor";
 import { Sidebar } from "./Sidebar";
 import { TeamBar, type JobLive } from "./TeamBar";
@@ -24,6 +26,22 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
   const [mayaBusy, setMayaBusy] = useState(false);
   const [live, setLive] = useState<JobLive | null>(null);
   const [liveMessage, setLiveMessage] = useState<string | null>(null);
+  const [hana, setHana] = useState<HanaOverview | null>(null);
+
+  // Hana watches n8n whatever job is selected: refresh her light every minute.
+  const loadHana = useCallback(async () => {
+    try {
+      const res = await fetch("/api/hana");
+      if (res.ok) setHana(await res.json());
+    } catch {
+      /* offline: keep the last state */
+    }
+  }, []);
+  useEffect(() => {
+    loadHana();
+    const t = setInterval(loadHana, 60_000);
+    return () => clearInterval(t);
+  }, [loadHana]);
 
   const current = allJobs.find((x) => x.job.id === jobId) ?? null;
   const jobRuns = useMemo(() => runs.filter((r) => r.job_id === jobId), [runs, jobId]);
@@ -115,6 +133,7 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
               statuses={statuses}
               selected={selectedAgent}
               onSelect={(id) => setSelectedAgent((cur) => (cur === id ? null : id))}
+              hanaLight={hana ? { color: hana.light, open: hana.open.length } : undefined}
             />
             <p className="mt-3 text-center text-xs text-muted">
               Click a character to see their latest work and history, or to chat with them.
@@ -123,7 +142,12 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
         </main>
 
         {/* right side panel */}
-        {selectedAgent && (
+        {selectedAgent === "hana" && (
+          <div className="absolute inset-y-0 right-0 z-40 flex w-full justify-end sm:w-auto">
+            <HanaPanel agent={AGENT_BY_ID.hana} overview={hana} onChanged={loadHana} onClose={() => setSelectedAgent(null)} />
+          </div>
+        )}
+        {selectedAgent && selectedAgent !== "hana" && (
           <div className="absolute inset-y-0 right-0 z-40 flex w-full justify-end sm:w-auto">
             <AgentPanel
               key={`${selectedAgent}-${jobId}`}
@@ -132,6 +156,8 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
               runs={agentRuns}
               jobId={jobId}
               live={live}
+              hana={hana}
+              onOpenHana={() => setSelectedAgent("hana")}
               onChanged={refresh}
               onClose={() => setSelectedAgent(null)}
             />

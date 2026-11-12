@@ -24,12 +24,30 @@ Local web app for an AI automation agency. The owner describes a client's busine
 - Every agent returns structured output validated by Zod. On a parse failure, retry once with the error message, then surface it to the user.
 - Retries with backoff for API errors, a timeout on every external call, and a per-job cost cap (default $2) that pauses the job.
 - Workflows never contain hardcoded secrets: credential placeholders and n8n expressions only. Every workflow gets error handling and sticky notes.
-- Never activate a workflow in n8n automatically. `lib/n8n-client.ts` must not gain activate/publish/update functions. Its only delete is `deleteTestWorkflow`, which refuses any workflow whose name does not start with `[TEST]` or that is active. Credentials are read-only (`listCredentials`: id, name, type): never create or change one. Accepted fields come from the owner's instance (`npm run n8n:openapi`).
+- Never activate a workflow in n8n automatically. `lib/n8n-client.ts` must not gain activate/publish functions. Its only update is `updateWorkflow`, called from `lib/hana/fix.ts` alone (`approveFix`, `rollbackFix`), see "Hana" below. Its only delete is `deleteTestWorkflow`, which refuses any workflow whose name does not start with `[TEST]` or that is active. Credentials are read-only (`listCredentials`: id, name, type): never create or change one. Accepted fields come from the owner's instance (`npm run n8n:openapi`).
 - Test sheet: each job has its own tab ("TEST <client-slug> <job id prefix>") in TEST_SHEET_ID. Helper nodes in the [TEST] copy create the tab, write the exact expected header and clear old rows; they use Google Sheets/IF/Set nodes only (n8n blocks Google credentials in HTTP Request nodes). Verify any change to them by running a throwaway [TEST] workflow in n8n, not only with unit tests.
 - Test run (Rosa, `lib/test-run.ts`): only test workflows that start with a Webhook or Manual trigger; send sample payloads to the uploaded workflow and read the n8n execution results. Never send real emails/messages to real customers during tests: every recipient is the owner's own email. Never publish automatically. Show pass/fail per test.
 - Secrets only from `.env`. Never print, log, commit, or send key values anywhere (including to the UI — Settings shows set/not set only). Bind to 127.0.0.1. No telemetry.
 - Unit tests for the validator, the orchestrator state machine and the n8n client. Run `npm test` after each phase.
 - Ask the user before any command that deletes files, changes system settings, or installs something globally.
+
+## Hana, the Fixer (10th agent)
+Hana watches the owner's n8n workflows (every 10 minutes and on "Check now"), lists problems as cards, and either fixes them with approval or teaches the owner. Code in `lib/hana/` (`detect` pure rules, `watch` read-only check, `diagnose` AI call, `fix` copy/test/approve/rollback, `store` SQLite, `service` views), prompt `agents/hana.md`, schema `lib/schemas/hana.ts`, UI `components/HanaPanel.tsx`, routes `app/api/hana/`. She is outside the job pipeline.
+
+Safety rules (the owner's words; never weaken them):
+- No live changes without my explicit approval.
+- Never delete workflows or data; never activate a workflow automatically.
+- Respect the existing per-job cost cap; show the cost of each fix.
+- Never expose API keys or credential secrets in the UI or logs.
+
+How the code keeps them:
+- Detection is read-only and uses no AI. Diagnosis and translations are the only paid steps; cost is charged to the issue, each issue has its own $2 cap, and the panel shows the cost.
+- A fix is only ever a list of parameter changes (paths starting `parameters.`). Hana never proposes credential, quota or outage "fixes": those are "Teach me" only.
+- "Fix it for me" applies the fix to an inactive `[TEST]` copy and runs it through the test-run system (same rules as Rosa's test run; steps with other logins are switched off). `canApply` in `lib/hana/fix.ts` is the approval gate: no passing test, no Approve. If the workflow can't be test-run (no Webhook/Manual trigger) or the failing step can't run safely, the answer is "Teach me", never an untested fix.
+- `approveFix` is the only code that changes a live workflow: it re-reads the workflow, refuses if its version changed since the fix was prepared, saves a backup (`hana_backups`), then calls `updateWorkflow` with `publishIfActive` true only when the workflow was already published. A switched-off workflow stays off. `rollbackFix` puts the backup back.
+- What the AI sees has personal details masked, no credential ids and no secret-looking values (`workflowForHana`, `executionForHana`).
+- Every solved issue becomes a lesson (`hana_lessons`); lessons for the same cause category and node type are shown first on a new issue and given to Hana when she diagnoses.
+- Tests: `tests/hana-detect.test.ts`, `tests/hana-fix.test.ts`. Verify any change to update/rollback on a throwaway `[TEST]` workflow, with the owner's go-ahead, never on a real one.
 
 ## Workflow with the user
 - Build in phases (S, 1–6). After each phase: run tests, start the app, tell the user exactly how to try it, commit to git (`Phase N: <summary>`, never `.env`), then wait for "next".

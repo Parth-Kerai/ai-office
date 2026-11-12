@@ -1,0 +1,211 @@
+import type { z } from "zod";
+import { MODELS, costUsd } from "../../config/models";
+import { agentRolePrompt } from "../agents/runner";
+import { describeApiError, type ContentBlockParam, type MessageParam, type ModelStreamer } from "../agents/llm";
+import { replayableContent } from "../agents/maya";
+import type { DB } from "../db";
+import type { N8nClient, N8nExecution, N8nWorkflow } from "../n8n-client";
+import { DiagnosisSchema, TranslatedStepsSchema, type Diagnosis, type TeachStep } from "../schemas/hana";
+import { formatZodError, toolInputSchema } from "../schemas/maya";
+import { scanSecrets } from "../workflow-checks";
+import { addCost, getIssue, lessonsFor, updateIssue, type IssueRow, type LessonRow } from "./store";
+
+export class HanaError extends Error {}
+
+/** Can Hana spend on this issue? Each issue has its own cap (default $2, like a job). */
+export function canSpendOnIssue(issue: Pick<IssueRow, "cost_usd" | "cost_cap_usd">): { ok: true } | { ok: false; reason: string } {
+  if (issue.cost_usd >= issue.cost_cap_usd) {
+    return { ok: false, reason: `This issue reached its $${issue.cost_cap_usd.toFixed(2)} cost cap ($${issue.cost_usd.toFixed(2)} spent). Hana won't spend more on it.` };
+  }
+  return { ok: true };
+}
+
+/**
+ * One structured answer from the model, validated by Zod, with one retry on
+ * invalid output. The cost of every call is charged to the issue.
+ */
+export async function askHana<T>(opts: {
+  db: DB; issueId: string; streamer: ModelStreamer; system: string; input: string;
+  schema: z.ZodType<T>; toolName: string; toolDescription: string;
+  model: string; effort: "low" | "medium" | "high"; maxTokens: number;
+}): Promise<T> {
+  const { db, issueId, streamer } = opts;
+  const messages: MessageParam[] = [{ role: "user", content: opts.input }];
+  const tools = [{ name: opts.toolName, description: opts.toolDescription, input_schema: toolInputSchema(opts.schema) }];
+  let problem = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const spend = canSpendOnIssue(getIssue(db, issueId)!);
+    if (!spend.ok) throw new HanaError(spend.reason);
+    let msg;
+    try {
+      msg = await streamer.stream({ model: opts.model, system: opts.system, tools, messages, effort: opts.effort, maxTokens: opts.maxTokens }, () => {});
+    } catch (err) {
+      throw new HanaError(describeApiError(err));
+    }
+    addCost(db, issueId, costUsd(msg.model, msg.usage));
+    if (msg.stop_reason === "refusal") throw new HanaError("The AI's safety filter declined to look at this problem.");
+
+    const content = replayableContent(msg.content);
+    const use = content.find((b): b is Extract<ContentBlockParam, { type: "tool_use" }> => b.type === "tool_use" && b.name === opts.toolName);
+    if (use && msg.stop_reason !== "max_tokens") {
+      const parsed = opts.schema.safeParse(use.input);
+      if (parsed.success) return parsed.data;
+      problem = `Invalid ${opts.toolName} input:\n${formatZodError(parsed.error)}`;
+    } else {
+      problem = msg.stop_reason === "max_tokens" ? "Your answer was cut off because it was too long. Answer again, more briefly." : `You must answer by calling ${opts.toolName}.`;
+    }
+    messages.push({ role: "assistant", content });
+    messages.push({
+      role: "user",
+      content: [
+        ...content.filter((b): b is Extract<ContentBlockParam, { type: "tool_use" }> => b.type === "tool_use").map((b) => ({ type: "tool_result" as const, tool_use_id: b.id, content: problem, is_error: true })),
+        { type: "text" as const, text: `Your last answer was not valid: ${problem}\nFix it and call ${opts.toolName} again.` },
+      ],
+    });
+  }
+  throw new HanaError(`Hana's answer failed validation twice. Last problem: ${problem}`);
+}
+
+// ---------- what Hana is shown ----------
+
+/** Hides most of an email address or long number, keeping its shape. */
+export function maskPersonal(text: string): string {
+  return text
+    .replace(/([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, "$1***@$2")
+    .replace(/\+?\d[\d\s().-]{6,}\d/g, (m) => (m.replace(/\D/g, "").length >= 7 ? `${"*".repeat(6)}${m.replace(/\D/g, "").slice(-2)}` : m));
+}
+
+function trimValue(v: unknown, depth = 0): unknown {
+  if (typeof v === "string") return maskPersonal(v.length > 300 ? `${v.slice(0, 300)}…` : v);
+  if (Array.isArray(v)) return depth > 4 ? "[…]" : v.slice(0, 5).map((x) => trimValue(x, depth + 1));
+  if (v && typeof v === "object") {
+    if (depth > 4) return "{…}";
+    return Object.fromEntries(Object.entries(v).slice(0, 40).map(([k, x]) => [k, /^(headers|cookie|authorization)$/i.test(k) ? "(hidden)" : trimValue(x, depth + 1)]));
+  }
+  return v;
+}
+
+/** The workflow as Hana may see it: no credential ids, no secrets, no pinned or static data. */
+export function workflowForHana(wf: N8nWorkflow): unknown {
+  return {
+    name: wf.name,
+    live: wf.activeVersionId != null || wf.active === true,
+    nodes: wf.nodes.map((raw) => {
+      const n = raw as Record<string, unknown>;
+      const parameters = structuredClone((n.parameters as Record<string, unknown>) ?? {});
+      const hits: string[] = [];
+      scanSecrets(parameters, "", hits);
+      for (const h of hits) {
+        const keys = h.replace(/\[(\d+)\]/g, ".$1").split(".").filter(Boolean);
+        let cur: any = parameters;
+        for (let i = 0; i < keys.length - 1 && cur; i++) cur = cur[keys[i]];
+        if (cur && typeof cur === "object") cur[keys[keys.length - 1]] = "REDACTED";
+      }
+      return {
+        name: n.name, type: n.type, typeVersion: n.typeVersion, disabled: n.disabled, onError: n.onError, retryOnFail: n.retryOnFail,
+        credentialTypes: Object.keys((n.credentials as object) ?? {}),
+        parameters,
+      };
+    }),
+    connections: wf.connections,
+    settings: wf.settings,
+  };
+}
+
+/** What n8n recorded about the run: per step, how many items and any error; plus a sample of what the failing step received. */
+export function executionForHana(ex: N8nExecution | null, failingNode: string | null): unknown {
+  if (!ex) return { note: "No execution data is available for this problem." };
+  const result = ex.data?.resultData;
+  const runData = result?.runData ?? {};
+  const steps = Object.entries(runData).map(([name, runs]) => {
+    const all = runs.flatMap((r) => (r.data?.main ?? []).flatMap((b) => b ?? []));
+    const err = runs.find((r) => r.error)?.error;
+    return { step: name, itemsOut: all.length, error: err ? maskPersonal([err.message, err.description].filter(Boolean).join(" — ")) : undefined };
+  });
+  // The data the failing step received = what the step before it produced.
+  const failingRun = failingNode ? (runData[failingNode]?.[0] as { source?: Array<{ previousNode?: string } | null> } | undefined) : undefined;
+  const before = failingRun?.source?.[0]?.previousNode ?? (failingNode ? Object.keys(runData).filter((n) => n !== failingNode).at(-1) : undefined);
+  const received = before ? (runData[before] ?? []).flatMap((r) => (r.data?.main ?? []).flatMap((b) => b ?? [])).slice(0, 2).map((i) => trimValue(i.json)) : [];
+  return {
+    executionId: ex.id, status: ex.status, mode: ex.mode, startedAt: ex.startedAt,
+    failedAt: result?.error?.node?.name ?? failingNode ?? result?.lastNodeExecuted ?? null,
+    error: result?.error ? maskPersonal([result.error.message, result.error.description].filter(Boolean).join(" — ")) : undefined,
+    steps,
+    receivedByFailingStep: before ? { fromStep: before, sampleItems: received } : undefined,
+  };
+}
+
+export function buildDiagnosisInput(issue: IssueRow, wf: N8nWorkflow, ex: N8nExecution | null, lessons: LessonRow[]): string {
+  const block = (title: string, data: unknown) => `## ${title}\n\`\`\`json\n${JSON.stringify(data, null, 1)}\n\`\`\``;
+  return [
+    `Problem found in the workflow "${wf.name}" (${issue.kind}, seen ${issue.seen_count} time${issue.seen_count === 1 ? "" : "s"}, last at ${issue.last_seen}).`,
+    `Failing step: ${issue.node ?? "(none recorded)"}${issue.node_type ? ` [${issue.node_type}]` : ""}`,
+    `What Hana's quick check said: ${issue.message}`,
+    issue.error_raw ? `Raw error from n8n: ${maskPersonal(issue.error_raw)}` : "",
+    lessons.length
+      ? block("Lessons from similar problems solved before", lessons.map((l) => ({ workflow: l.workflow_name, problem: l.problem, cause: l.cause, fix: l.fix, how: l.how_fixed })))
+      : "No past lessons match this problem.",
+    block("What n8n recorded about the run", executionForHana(ex, issue.node)),
+    block("workflow.json (secrets and credential ids removed)", workflowForHana(wf)),
+  ].filter(Boolean).join("\n\n");
+}
+
+// ---------- the actions ----------
+
+export interface StoredDiagnosis extends Diagnosis {
+  diagnosedAt: string;
+  /** Version of the workflow the diagnosis (and any fix) is based on. */
+  workflowVersionId: string | null;
+}
+
+/** Hana reads the workflow and the failed run, and explains the cause. Costs a few cents. */
+export async function diagnoseIssue(db: DB, issueId: string, client: N8nClient, streamer: ModelStreamer): Promise<StoredDiagnosis> {
+  const issue = getIssue(db, issueId);
+  if (!issue) throw new HanaError("Issue not found.");
+  const spend = canSpendOnIssue(issue);
+  if (!spend.ok) throw new HanaError(spend.reason);
+
+  const wf = await client.getWorkflow(issue.workflow_id);
+  let ex: N8nExecution | null = null;
+  if (issue.execution_id) {
+    try {
+      ex = await client.getExecution(issue.execution_id);
+    } catch {
+      ex = null; // n8n may have pruned the run; diagnose from the workflow and the stored error
+    }
+  }
+  const data = await askHana({
+    db, issueId, streamer,
+    system: agentRolePrompt("hana"),
+    input: buildDiagnosisInput(issue, wf, ex, lessonsFor(db, issue)),
+    schema: DiagnosisSchema, toolName: "submit_diagnosis", toolDescription: "Submit the diagnosis, the fix (if you can make it) and the step-by-step guide.",
+    model: MODELS.worker, effort: "medium", maxTokens: 12_000,
+  });
+  const stored: StoredDiagnosis = { ...data, diagnosedAt: new Date().toISOString(), workflowVersionId: wf.versionId ?? null };
+  // A new diagnosis makes an older prepared fix and translations stale.
+  updateIssue(db, issueId, { diagnosis_json: JSON.stringify(stored), fix_json: null, teach_json: null });
+  return stored;
+}
+
+export const TEACH_LANGUAGES = { "en-IN": "English", "hi-IN": "Hindi", "gu-IN": "Gujarati" } as const;
+export type TeachLang = keyof typeof TEACH_LANGUAGES;
+
+/** The teach-me steps in the chosen language (English needs no AI; translations are cached on the issue). */
+export async function teachSteps(db: DB, issueId: string, lang: TeachLang, streamer: ModelStreamer): Promise<TeachStep[]> {
+  const issue = getIssue(db, issueId);
+  if (!issue?.diagnosis_json) throw new HanaError("Diagnose the issue first.");
+  const diagnosis = JSON.parse(issue.diagnosis_json) as StoredDiagnosis;
+  if (lang === "en-IN") return diagnosis.teachSteps;
+  const cache = (issue.teach_json ? JSON.parse(issue.teach_json) : {}) as Partial<Record<TeachLang, TeachStep[]>>;
+  if (cache[lang]) return cache[lang]!;
+  const { steps } = await askHana({
+    db, issueId, streamer,
+    system: `You translate step-by-step instructions for a beginner into simple, spoken ${TEACH_LANGUAGES[lang]}. Keep the same number of steps and the same meaning. Keep n8n step names, field names, button names and anything in quotes in English exactly as written. Do not add or remove steps.`,
+    input: `Translate these steps into ${TEACH_LANGUAGES[lang]}:\n\`\`\`json\n${JSON.stringify(diagnosis.teachSteps, null, 1)}\n\`\`\``,
+    schema: TranslatedStepsSchema, toolName: "submit_translation", toolDescription: "Submit the translated steps.",
+    model: MODELS.worker, effort: "low", maxTokens: 6_000,
+  });
+  if (steps.length !== diagnosis.teachSteps.length) throw new HanaError("The translation came back with a different number of steps. Try again.");
+  updateIssue(db, issueId, { teach_json: JSON.stringify({ ...cache, [lang]: steps }) });
+  return steps;
+}

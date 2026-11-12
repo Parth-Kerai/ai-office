@@ -159,6 +159,23 @@ The owner inspected execution 52 of the [TEST] Dental Wu workflow and reported t
 - Fresh [TEST] copy uploaded for Bright Smile Dental: D6hT7uGjcUbm5mrQ, tab "TEST bright-smile-dental 2cb9", 30 nodes, nothing to do by hand. The reminder path's Schedule Trigger is switched off in the test copy.
 - Tests: 195 passing on main.
 
+## Hana, the Fixer: 10th agent (done, 2026-11-13)
+Asked for by the owner after Phase 6. Rules are in CLAUDE.md ("Hana, the Fixer"); the request is in SPEC.md (agent 10).
+- **Detection** (`lib/hana/detect.ts`, `watch.ts`): every 10 minutes (started from `instrumentation.ts`) and on "Check now". Read-only, no AI, free. Finds failed runs, steps that failed while the run carried on, scheduled workflows that stopped running (interval read from the Schedule Trigger; cron rules are not guessed), and three runs in a row that did nothing. `[TEST]` copies, archived workflows and the owner's manual runs are ignored. Red = a failed run on a switched-on workflow, or a schedule more than 6 intervals late; everything else amber. A problem that goes away by itself is closed as "recovered".
+- **Diagnosis** (`agents/hana.md`, `lib/schemas/hana.ts`, `lib/hana/diagnose.ts`): on demand, Sonnet, Zod-validated with one retry. Personal details are masked and credential ids / secret-looking values are removed before anything is sent. Credentials, quota and outage causes can never be marked auto-fixable (schema rule).
+- **Fix it for me** (`lib/hana/fix.ts`): parameter changes only -> inactive `[TEST]` copy (emails to OWNER_TEST_EMAIL, Sheets to tab "TEST hana <id>", steps with other logins switched off) -> test replays the failed run's data and requires the previously failing step to run -> before/after table -> Approve (gate `canApply`) -> backup -> `PUT /workflows/{id}` -> Roll back button. Refuses if the workflow changed in n8n since the fix was prepared.
+- **Teach me**: numbered steps (where, what, why), read aloud with the browser voice in English, Hindi or Gujarati (translation made once and cached), and "Did it work?" which looks for a clean run newer than the problem.
+- **Lessons**: `hana_lessons`, matched by cause category + node type; shown first on a similar issue and passed to Hana.
+- **UI**: Hana's desk (left side, above Maya) with a green/amber/red light; `HanaPanel`; Sam's Output tab and Sam's chat include her open issues.
+- **n8n client**: gained `updateWorkflow` (used only by approve/rollback) and `listExecutions` filters. Still no activate/publish function.
+- **Decisions**
+  - Each issue has its own $2 cap (issues are not jobs); "Raise cap by $2" up to $10.
+  - A workflow that does not start with a Webhook or Manual trigger cannot be test-run under the existing rule, so it gets "Teach me" only. Same when the failing step itself is one that must be switched off in a test.
+  - Approving a fix on a published workflow makes the fix live at once (n8n `publishIfActive=true`); on a switched-off workflow it stays off.
+- **Checked live (read-only)**: 16 workflows; found "Inbox cleaner (24/7)" failing at "Sort the email" (Gemini usage limit), shown amber because the workflow is switched off.
+- **Not yet checked live**: Approve and Roll back have only run against a fake n8n in tests. They need one trial on a throwaway `[TEST]` workflow, with the owner's go-ahead.
+- Tests: 265 passing (70 new: `hana-detect`, `hana-fix`, and the n8n client's update).
+
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
 - It does not typecheck yet. Finish it on that branch **after Phase 6**. Until then, `main` uses the 2D office.
@@ -170,4 +187,4 @@ The owner inspected execution 52 of the [TEST] Dental Wu workflow and reported t
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
 
 ## Next
-All phases in the spec (S, 1-6) are done. Next by the owner's plan: finish the 3D office redesign on branch `3d-office`.
+All phases in the spec (S, 1-6) and Hana are done. Open: one live trial of Hana's Approve / Roll back on a throwaway `[TEST]` workflow (needs the owner's go-ahead). Next by the owner's plan: finish the 3D office redesign on branch `3d-office`.

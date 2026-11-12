@@ -75,9 +75,40 @@ describe("n8n client", () => {
     expect(f.calls.some((c) => /activate|publish/.test(c.url))).toBe(false);
   });
 
-  it("has no way to activate, publish or update; the only delete is for [TEST] workflows", () => {
+  it("has no way to activate or publish; one guarded delete and one update (for approved fixes) exist", () => {
     const c = client(fakeFetch([]));
-    expect(Object.keys(c).filter((k) => /activ|publish|delete|update|credential/i.test(k)).sort()).toEqual(["deleteTestWorkflow", "listCredentials"]);
+    expect(Object.keys(c).filter((k) => /activ|publish|delete|update|credential/i.test(k)).sort()).toEqual(["deleteTestWorkflow", "listCredentials", "updateWorkflow"]);
+  });
+
+  it("updateWorkflow saves with PUT, says explicitly whether a published workflow goes live, and loses nothing", async () => {
+    const live = {
+      id: "w1", name: "Orders", active: true, activeVersionId: "v9", versionId: "v9", updatedAt: "2026-11-01T00:00:00.000Z", isArchived: false,
+      tags: [{ id: "t", name: "x" }], shared: [], meta: {}, pinData: { a: 1 }, staticData: { lastId: 7 },
+      nodes: [{ id: "n1", name: "Sheet", type: "n8n-nodes-base.googleSheets", typeVersion: 4.7, position: [0, 0], parameters: { operation: "append" }, credentials: { googleSheetsOAuth2Api: { id: "c1", name: "Google Sheets account" } }, onError: "continueRegularOutput", madeUp: 1 }],
+      connections: {}, settings: { executionOrder: "v1", binaryMode: "separate", timezone: "Australia/Sydney", notAField: true },
+    };
+    const f = fakeFetch([{ status: 200, json: live }, { status: 200, json: live }]);
+    await client(f).updateWorkflow("w1", live as any, { publishIfActive: true });
+    await client(f).updateWorkflow("w1", live as any, { publishIfActive: false });
+    expect(f.calls[0].method).toBe("PUT");
+    expect(f.calls[0].url).toBe("https://n8n.example.test/api/v1/workflows/w1?publishIfActive=true");
+    expect(f.calls[1].url).toBe("https://n8n.example.test/api/v1/workflows/w1?publishIfActive=false");
+    const body = f.calls[0].body as Record<string, any>;
+    expect(Object.keys(body).sort()).toEqual(["connections", "name", "nodes", "settings", "staticData"]);
+    expect(body.staticData).toEqual({ lastId: 7 });
+    expect(body.settings).toEqual({ executionOrder: "v1", binaryMode: "separate", timezone: "Australia/Sydney" });
+    expect(body.nodes[0].credentials).toEqual({ googleSheetsOAuth2Api: { id: "c1", name: "Google Sheets account" } });
+    expect(body.nodes[0]).not.toHaveProperty("madeUp");
+    expect(f.calls.some((c) => /\/(activate|publish|unpublish|deactivate)/.test(c.url))).toBe(false);
+  });
+
+  it("does not retry a failed update, and lists executions across all workflows by status", async () => {
+    const f = fakeFetch([{ status: 500, text: "boom" }]);
+    await expect(client(f).updateWorkflow("w1", { id: "w1", name: "x", nodes: [], connections: {} }, { publishIfActive: false })).rejects.toThrow(N8nError);
+    expect(f.calls).toHaveLength(1);
+    const g = fakeFetch([{ status: 200, json: { data: [] } }]);
+    await client(g).listExecutions({ status: "error", limit: 50 });
+    expect(g.calls[0].url).toBe("https://n8n.example.test/api/v1/executions?limit=50&includeData=false&status=error");
   });
 
   it("deletes a workflow only if its name starts with [TEST] and it is switched off", async () => {
