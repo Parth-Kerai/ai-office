@@ -9,5 +9,5 @@ export const AGENCY = {
    * One line under the name. Example: "hello@acme.example · acme.example"
    * To set it: replace null with your contact details in double quotes.
    */
-  contactLine: null as string | null,
+  contactLine: "parthkerai5122@gmail.com" as string | null,
 } as const;

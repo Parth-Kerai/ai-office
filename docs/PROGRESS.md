@@ -146,7 +146,7 @@ The owner inspected execution 52 of the [TEST] Dental Wu workflow and reported t
 - The three.js packages are still in `node_modules` (unused on main; `npm prune` removes them).
 
 ## Open questions for the user
-1. Contact line for the proposal PDF (`config/agency.ts`); the agency name is set (Shahjanand AI Agency). The owner gave the placeholder "YOUR_EMAIL_HERE", so it was left unset.
+1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
 
 ## Next: Phase 6
