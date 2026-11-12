@@ -112,7 +112,7 @@ export function TestRunPanel({ jobId, live, onChanged }: { jobId: string; live: 
         <span className="font-semibold">Test run in n8n</span>
         {live.testable.ok && live.ownerEmailSet && (
           <button type="button" className={`ml-auto ${tr ? btn : primary}`} disabled={busy !== null} onClick={() => act("create", { action: "create" })}>
-            {busy === "create" ? "Uploading…" : tr ? "Upload a fresh [TEST] copy" : "Upload [TEST] copy"}
+            {busy === "create" ? "Uploading…" : tr ? "Replace with a fresh [TEST] copy" : "Upload [TEST] copy"}
           </button>
         )}
       </div>
@@ -127,6 +127,9 @@ export function TestRunPanel({ jobId, live, onChanged }: { jobId: string; live: 
       ) : !tr ? (
         <p className="mt-1 text-xs text-muted">
           Uploads a safe copy named [TEST]: every email goes to your own address, messaging nodes are switched off, and it is never switched on.
+          {live.testSheetSet
+            ? " Google Sheets nodes use your test sheet, and your n8n credentials are attached."
+            : " Set TEST_SHEET_ID in .env to have the Google Sheets nodes filled in for you."}
         </p>
       ) : (
         <div className="mt-2 space-y-2">
@@ -135,7 +138,11 @@ export function TestRunPanel({ jobId, live, onChanged }: { jobId: string; live: 
               <a className={link} href={tr.url} target="_blank" rel="noreferrer">
                 Open the [TEST] workflow in n8n ↗
               </a>{" "}
-              and pick your credentials in the nodes that need them (use a test sheet, not the client&apos;s).
+              {tr.todo && tr.todo.length > 0
+                ? "and do what is listed under “Still to do by hand” below."
+                : tr.todo
+                  ? "Nothing to fix: your test sheet and credentials are already set."
+                  : "and pick your credentials in the nodes that need them (use a test sheet, not the client’s)."}
             </li>
             <li>
               In n8n, click <b>Execute workflow</b>.{" "}
@@ -163,9 +170,19 @@ export function TestRunPanel({ jobId, live, onChanged }: { jobId: string; live: 
               );
             })}
           </ul>
+          {tr.todo && tr.todo.length > 0 && (
+            <div className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs">
+              <p className="font-semibold">Still to do by hand in n8n</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                {tr.todo.map((c, i) => (
+                  <li key={i}>{c}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           {tr.changes.length > 0 && (
             <details className="text-xs">
-              <summary className="cursor-pointer text-muted">Safety changes in the test copy ({tr.changes.length})</summary>
+              <summary className="cursor-pointer text-muted">What the app changed in the test copy ({tr.changes.length})</summary>
               <ul className="mt-1 list-disc space-y-0.5 pl-5">
                 {tr.changes.map((c, i) => (
                   <li key={i}>{c}</li>

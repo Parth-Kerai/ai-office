@@ -75,9 +75,43 @@ describe("n8n client", () => {
     expect(f.calls.some((c) => /activate|publish/.test(c.url))).toBe(false);
   });
 
-  it("has no way to activate or publish a workflow", () => {
+  it("has no way to activate, publish or update; the only delete is for [TEST] workflows", () => {
     const c = client(fakeFetch([]));
-    expect(Object.keys(c).filter((k) => /activ|publish|delete|update/i.test(k))).toEqual([]);
+    expect(Object.keys(c).filter((k) => /activ|publish|delete|update|credential/i.test(k)).sort()).toEqual(["deleteTestWorkflow", "listCredentials"]);
+  });
+
+  it("deletes a workflow only if its name starts with [TEST] and it is switched off", async () => {
+    const ok = fakeFetch([{ status: 200, json: { id: "t1", name: "[TEST] Clinic", active: false, nodes: [], connections: {} } }, { status: 200, json: {} }]);
+    expect(await client(ok).deleteTestWorkflow("t1")).toBe(true);
+    expect(ok.calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual(["GET /api/v1/workflows/t1", "DELETE /api/v1/workflows/t1"]);
+
+    const real = fakeFetch([{ status: 200, json: { id: "p1", name: "Clinic: enquiries", active: false, nodes: [], connections: {} } }]);
+    await expect(client(real).deleteTestWorkflow("p1")).rejects.toThrow(/only workflows whose name starts with \[TEST\]/);
+    expect(real.calls).toHaveLength(1); // no DELETE was sent
+
+    const sneaky = fakeFetch([{ status: 200, json: { id: "p2", name: "My [TEST] flow", active: false, nodes: [], connections: {} } }]);
+    await expect(client(sneaky).deleteTestWorkflow("p2")).rejects.toThrow(/Refused/);
+    expect(sneaky.calls).toHaveLength(1);
+
+    const live = fakeFetch([{ status: 200, json: { id: "t2", name: "[TEST] Clinic", active: true, nodes: [], connections: {} } }]);
+    await expect(client(live).deleteTestWorkflow("t2")).rejects.toThrow(/switched on/);
+    expect(live.calls).toHaveLength(1);
+
+    const gone = fakeFetch([{ status: 404, json: { message: "Not Found" } }]);
+    expect(await client(gone).deleteTestWorkflow("t3")).toBe(false);
+  });
+
+  it("lists credentials read-only (id, name, type) across pages", async () => {
+    const f = fakeFetch([
+      { status: 200, json: { data: [{ id: 1, name: "Google Sheets account", type: "googleSheetsOAuth2Api", createdAt: "x", shared: [] }], nextCursor: "c2" } },
+      { status: 200, json: { data: [{ id: "2", name: "Spot Gmail", type: "gmailOAuth2" }], nextCursor: null } },
+    ]);
+    expect(await client(f).listCredentials()).toEqual([
+      { id: "1", name: "Google Sheets account", type: "googleSheetsOAuth2Api" },
+      { id: "2", name: "Spot Gmail", type: "gmailOAuth2" },
+    ]);
+    expect(f.calls.every((c) => c.method === "GET")).toBe(true);
+    expect(f.calls[1].url).toContain("cursor=c2");
   });
 
   it("reports an unverified push when n8n saved different nodes, and refuses an active one", async () => {

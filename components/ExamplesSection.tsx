@@ -6,7 +6,7 @@ type Remote = { id: string; name: string; active: boolean; nodeCount: number };
 type Example = { file: string; name: string; nodeCount: number; importedAt: string; workflowId: string };
 
 /** Settings: "Import my example" (a real workflow from the owner's n8n teaches Kai). */
-export function ExamplesSection({ ownerEmailSet }: { ownerEmailSet: boolean }) {
+export function ExamplesSection({ ownerEmailSet, testSheetSet }: { ownerEmailSet: boolean; testSheetSet: boolean }) {
   const [workflows, setWorkflows] = useState<Remote[] | null>(null);
   const [examples, setExamples] = useState<Example[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -109,6 +109,16 @@ export function ExamplesSection({ ownerEmailSet }: { ownerEmailSet: boolean }) {
           </div>
           <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${ownerEmailSet ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"}`}>
             {ownerEmailSet ? "Set" : "Not set"}
+          </span>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+          <p className="text-sm text-muted">
+            Test copies read and write only your test spreadsheet, set as <code className="rounded bg-paper px-1">TEST_SHEET_ID</code> (tab:{" "}
+            <code className="rounded bg-paper px-1">TEST_SHEET_TAB</code>, default Sheet1). Credentials attached by name are listed in{" "}
+            <code className="rounded bg-paper px-1">config/test-run.ts</code>.
+          </p>
+          <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${testSheetSet ? "bg-emerald-50 text-emerald-700" : "bg-paper text-muted"}`}>
+            {testSheetSet ? "Set" : "Not set"}
           </span>
         </div>
       </section>

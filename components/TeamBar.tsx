@@ -18,12 +18,13 @@ export interface JobLive {
   hasBuild: boolean;
   n8n: null | { workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string };
   testRun: null | {
-    workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; changes: string[]; createdAt: string;
+    workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; changes: string[]; todo?: string[]; createdAt: string;
     results: Record<string, { status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; failedNode: string | null; nodesRun: string[]; at: string }>;
   };
   testable: { ok: true; trigger: "webhook" | "manual" } | { ok: false; reason: string };
   payloads: Array<{ fileName: string; description: string }>;
   ownerEmailSet: boolean;
+  testSheetSet: boolean;
 }
 
 async function post(url: string, body?: unknown) {

@@ -103,6 +103,19 @@ The full original spec (all phases, agents, quality rules) is summarised in CLAU
 - User asked whether the system will produce fully working, sellable automations for any problem. Answer given: it produces a real, validated package, but limited to what n8n can automate. Expect the user to connect credentials and test before delivery. Simple/medium flows work after small fixes; complex ones are a strong starting point.
 - Phase 4 "test run" step: approved 2026-11-12 (rules in CLAUDE.md).
 
+## Live results and ready-to-run [TEST] copies (2026-11-12)
+- The owner pushed the Dental Wu job to n8n and ran two tests through the app; both reported PASS. So push, the [TEST] upload, the `/webhook-test/` call and reading executions all work against the real n8n.
+- Owner's request: never fix test nodes by hand. Now, when a [TEST] copy is uploaded (`lib/test-run.ts`, `lib/n8n-jobs.ts`):
+  - `TEST_SHEET_ID` / `TEST_SHEET_TAB` (.env; tab defaults to Sheet1): every Google Sheets node's document and tab are set to the test sheet. Column mappings, "column to match on", filters and values are untouched.
+  - Existing n8n credentials are attached by node type and exact name (`config/test-run.ts`: Google Sheets → "Google Sheets account", Gmail → "Spot Gmail"), looked up read-only with `GET /credentials`. A missing name, or a node built for another credential type, goes on a "still to do by hand" list.
+  - Header row: the app has no Google login, so the copy gets three helper nodes named "[TEST setup] …" on a separate branch from the trigger, placed topmost so execution order v1 runs them first: GET row 1 of the test sheet (Sheets API) → IF empty → PUT the header (columns from Kai's mappings, then match/lookup columns). They use the Sheets credential, continue on error, and are ignored in pass/fail (a helper failure is shown as a note).
+  - The job's previous [TEST] copy is deleted from n8n first (`deleteTestWorkflow`: name must start with [TEST] and be inactive). Old results are cleared.
+  - The live re-check before each send also refuses a Sheets node that isn't on the test sheet, and any write HTTP call except the app's own helper on the test sheet.
+- Done live for Dental Wu: old [TEST] workflow deleted, fresh one uploaded and verified by reading it back (15 nodes, inactive, 4 Sheets nodes on the test sheet with the credential, 2 Gmail nodes to the owner's address, nothing left to do by hand).
+- NOT yet run: the three helper nodes have never executed in n8n. The owner's next happy-path run is their first real test (HTTP Request node parameters and the branch order).
+- Finding: `next dev` reloads `.env` on change, so a restart isn't needed for .env edits in development.
+- Tests: 149 passing on main.
+
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
 - It does not typecheck yet. Finish it on that branch **after Phase 6**. Until then, `main` uses the 2D office.
@@ -110,8 +123,7 @@ The full original spec (all phases, agents, quality rules) is summarised in CLAU
 - The three.js packages are still in `node_modules` (unused on main; `npm prune` removes them).
 
 ## Open questions for the user
-1. Add your email as OWNER_TEST_EMAIL in `.env` (needed for test runs).
-2. First real "Push to my n8n" and a test run: report any error text.
+1. Run happy-path on the fresh [TEST] Dental Wu copy and report the result (first real run of the header helper nodes).
 
 ## Next: Phase 5
 Job package export ("Download package" zip), proposal PDF, README with setup and daily-use steps.

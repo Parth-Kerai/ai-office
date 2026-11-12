@@ -5,8 +5,10 @@ import { cleanValue, n8nBaseUrl } from "./key-checks";
  * Endpoints and accepted fields were taken from the owner's instance
  * (knowledge/n8n-openapi.yml, `npm run n8n:openapi`).
  *
- * On purpose there is NO publish/activate function here: the app can create
- * and read workflows and read executions, nothing else.
+ * On purpose there is NO publish/activate/update function here. The app can:
+ * create and read workflows, read executions, list credentials (names and
+ * types only; it never creates or changes one), and delete a workflow ONLY
+ * when its name starts with "[TEST]" (its own test copies).
  */
 
 export class N8nError extends Error {
@@ -40,6 +42,13 @@ export interface N8nWorkflowInput {
 export interface N8nWorkflow extends N8nWorkflowInput {
   id: string;
   active?: boolean;
+}
+
+/** What GET /credentials returns per credential. Secret values are never returned by n8n. */
+export interface N8nCredential {
+  id: string;
+  name: string;
+  type: string;
 }
 
 export interface N8nExecution {
@@ -112,7 +121,7 @@ export function createN8nClient(o: N8nClientOptions) {
     return `n8n returned HTTP ${status}. ${detail}`.trim();
   }
 
-  async function request<T>(method: "GET" | "POST", path: string, opts: { query?: Record<string, string | number | undefined>; body?: unknown } = {}): Promise<T> {
+  async function request<T>(method: "GET" | "POST" | "DELETE", path: string, opts: { query?: Record<string, string | number | undefined>; body?: unknown } = {}): Promise<T> {
     const url = new URL(`${base}/api/v1${path}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
     // Only GETs are retried: repeating a create could make duplicate workflows.
@@ -167,6 +176,40 @@ export function createN8nClient(o: N8nClientOptions) {
     /** Creates the workflow (always inactive: the API has no "active" field on create). */
     createWorkflow(wf: N8nWorkflowInput, opts: { stripCredentials?: boolean } = {}) {
       return request<N8nWorkflow>("POST", "/workflows", { body: toCreateBody(wf, opts) });
+    },
+
+    /** Existing credentials: id, name and type only. Read-only. */
+    async listCredentials(): Promise<N8nCredential[]> {
+      const out: N8nCredential[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page++) {
+        const res = await request<{ data: N8nCredential[]; nextCursor?: string | null }>("GET", "/credentials", { query: { limit: 100, cursor } });
+        for (const c of res.data ?? []) out.push({ id: String(c.id), name: c.name, type: c.type });
+        if (!res.nextCursor) break;
+        cursor = res.nextCursor;
+      }
+      return out;
+    },
+
+    /**
+     * Deletes one of the app's own test copies. Reads the workflow first and
+     * refuses unless its name starts with "[TEST]" and it is not active.
+     * Returns false if it was already gone.
+     */
+    async deleteTestWorkflow(id: string): Promise<boolean> {
+      let wf: N8nWorkflow;
+      try {
+        wf = await request<N8nWorkflow>("GET", `/workflows/${encodeURIComponent(id)}`);
+      } catch (err) {
+        if (err instanceof N8nError && err.status === 404) return false;
+        throw err;
+      }
+      if (typeof wf.name !== "string" || !wf.name.startsWith("[TEST]")) {
+        throw new N8nError(`Refused to delete "${wf.name}": only workflows whose name starts with [TEST] may be deleted.`);
+      }
+      if (wf.active === true) throw new N8nError(`Refused to delete "${wf.name}": it is switched on in n8n.`);
+      await request<unknown>("DELETE", `/workflows/${encodeURIComponent(id)}`);
+      return true;
     },
 
     listExecutions(q: { workflowId: string; limit?: number; includeData?: boolean }) {

@@ -342,7 +342,7 @@ export interface JobFlowState {
   /** Set after the [TEST] copy is uploaded; holds per-test pass/fail. */
   testRun?: {
     workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; httpMethod: string;
-    changes: string[]; createdAt: string;
+    changes: string[]; todo?: string[]; createdAt: string;
     results: Record<string, { status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; failedNode: string | null; nodesRun: string[]; at: string }>;
   };
 }

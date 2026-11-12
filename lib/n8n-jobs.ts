@@ -3,9 +3,10 @@ import { loadJobFiles } from "./agents/team";
 import { addEvent, getFlow, setFlow, type DB, type JobFlowState } from "./db";
 import { cleanValue } from "./key-checks";
 import { loadCatalog } from "./knowledge";
-import { N8nError, pushAndVerify, type N8nClient, type N8nWorkflowInput } from "./n8n-client";
+import { DEFAULT_TEST_SHEET_TAB } from "../config/test-run";
+import { N8nError, pushAndVerify, type N8nClient, type N8nCredential, type N8nWorkflowInput } from "./n8n-client";
 import { writeJobFile } from "./project-files";
-import { TestRunError, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, unsafeNodes, type TestResult } from "./test-run";
+import { TestRunError, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, unsafeNodes, type TestResult, type TestSheet } from "./test-run";
 import { validateWorkflows } from "./validator";
 
 export { N8nError, TestRunError };
@@ -59,17 +60,55 @@ export function ownerTestEmail(env: Record<string, string | undefined> = process
   return email;
 }
 
-/** Uploads the safe [TEST] copy (inactive) for this job's workflow. */
-export async function createTestCopy(db: DB, jobId: string, client: N8nClient, ownerEmail: string) {
+/** The owner's test spreadsheet from .env, or undefined if TEST_SHEET_ID is not set. */
+export function testSheet(env: Record<string, string | undefined> = process.env): TestSheet | undefined {
+  const id = cleanValue(env.TEST_SHEET_ID);
+  if (!id) return undefined;
+  return { id, tab: cleanValue(env.TEST_SHEET_TAB) || DEFAULT_TEST_SHEET_TAB };
+}
+
+/**
+ * Uploads a fresh, ready-to-run [TEST] copy (inactive): test sheet set,
+ * existing credentials attached, header-row helper added. The job's previous
+ * [TEST] copy is deleted from n8n first (only ever a workflow named [TEST]).
+ */
+export async function createTestCopy(
+  db: DB,
+  jobId: string,
+  client: N8nClient,
+  ownerEmail: string,
+  sheet: TestSheet | undefined = testSheet(),
+) {
   const files = validatedBuild(db, jobId);
-  const copy = makeTestCopy(files.build!.workflow as N8nWorkflowInput, ownerEmail, randomBytes(6).toString("hex"));
+  const notes: string[] = [];
+
+  let credentials: N8nCredential[] = [];
+  try {
+    credentials = await client.listCredentials();
+  } catch (err) {
+    notes.push(`Could not read your credentials from n8n (${err instanceof Error ? err.message : "error"}), so none were attached.`);
+  }
+  const copy = makeTestCopy(files.build!.workflow as N8nWorkflowInput, ownerEmail, randomBytes(6).toString("hex"), { sheet, credentials });
+
+  const previous = getFlow(db, jobId).testRun?.workflowId;
+  if (previous) {
+    try {
+      if (await client.deleteTestWorkflow(previous)) {
+        notes.push("The previous [TEST] copy was deleted from n8n.");
+        addEvent(db, jobId, "rosa", "test", `Deleted the previous [TEST] copy from n8n (${previous}).`);
+      }
+    } catch (err) {
+      notes.push(`The previous [TEST] copy was not deleted: ${err instanceof Error ? err.message : "error"}`);
+    }
+  }
+
   const pushed = await pushAndVerify(client, copy.workflow);
   const testRun: NonNullable<JobFlowState["testRun"]> = {
     workflowId: pushed.id, url: pushed.url, trigger: copy.trigger, webhookPath: copy.webhookPath, httpMethod: copy.httpMethod,
-    changes: copy.changes, createdAt: new Date().toISOString(), results: {},
+    changes: [...copy.changes, ...notes], todo: copy.todo, createdAt: new Date().toISOString(), results: {},
   };
   patch(db, jobId, (f) => { f.testRun = testRun; });
-  addEvent(db, jobId, "rosa", "test", `Uploaded the [TEST] copy to n8n (inactive): ${pushed.url}`);
+  addEvent(db, jobId, "rosa", "test", `Uploaded a fresh [TEST] copy to n8n (inactive): ${pushed.url}`);
   return testRun;
 }
 
@@ -89,7 +128,7 @@ function saveResult(db: DB, jobId: string, result: TestResult): TestResult {
     "| --- | --- | --- | --- |",
     ...rows.map(([name, r]) => `| ${name} | ${r.status === "pass" ? "✅ PASS" : r.status === "fail" ? "❌ FAIL" : "⏳ not run"} | ${r.message.replace(/\|/g, "\\|").replace(/\n/g, " ")} | ${r.executionId ?? "-"} |`),
     "",
-    "## Safety changes in the test copy",
+    "## Changes in the test copy",
     ...(flow.testRun?.changes.length ? flow.testRun.changes.map((c) => `- ${c}`) : ["- None needed."]),
     "",
   ].join("\n");
@@ -113,14 +152,14 @@ export async function runTest(
   client: N8nClient,
   ownerEmail: string,
   test: string,
-  deps: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; tries?: number } = {},
+  deps: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; tries?: number; /** null = no test sheet */ sheet?: TestSheet | null } = {},
 ): Promise<TestResult> {
   const flow = getFlow(db, jobId);
   const tr = flow.testRun;
   if (!tr) throw new TestRunError("Upload the [TEST] copy first.");
 
   const live = await client.getWorkflow(tr.workflowId);
-  const unsafe = unsafeNodes(live, ownerEmail);
+  const unsafe = unsafeNodes(live, ownerEmail, { sheet: deps.sheet === undefined ? testSheet() : (deps.sheet ?? undefined) });
   if (unsafe.length) {
     throw new TestRunError(`Test not sent, because the [TEST] workflow in n8n could reach someone other than you:\n- ${unsafe.join("\n- ")}\nFix this in n8n, or upload a fresh [TEST] copy.`);
   }

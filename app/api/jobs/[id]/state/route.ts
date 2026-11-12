@@ -34,6 +34,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     testable,
     payloads: (files.qa?.payloads ?? []).map((p) => ({ fileName: p.fileName, description: p.description })),
     ownerEmailSet: keyStatus(process.env).OWNER_TEST_EMAIL,
+    testSheetSet: keyStatus(process.env).TEST_SHEET_ID,
     job: { id: job.id, stage: job.stage, status: job.status, cost_usd: job.cost_usd, cost_cap_usd: job.cost_cap_usd, title: job.title },
     running: isRunning(id),
     gate: flow.gate,

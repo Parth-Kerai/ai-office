@@ -25,6 +25,7 @@ export default function SettingsPage() {
         }}
         n8nBaseUrl={status.N8N_BASE_URL}
         ownerEmailSet={status.OWNER_TEST_EMAIL}
+        testSheetSet={status.TEST_SHEET_ID}
         models={MODELS}
       />
     </div>

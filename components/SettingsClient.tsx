@@ -22,11 +22,13 @@ export function SettingsClient({
   keys,
   n8nBaseUrl,
   ownerEmailSet,
+  testSheetSet,
   models,
 }: {
   keys: Record<KeyName, boolean>;
   n8nBaseUrl: string;
   ownerEmailSet: boolean;
+  testSheetSet: boolean;
   models: Record<string, string>;
 }) {
   const [testing, setTesting] = useState(false);
@@ -130,7 +132,7 @@ export function SettingsClient({
         {n8nResult && <ResultLine r={n8nResult} />}
       </section>
 
-      <ExamplesSection ownerEmailSet={ownerEmailSet} />
+      <ExamplesSection ownerEmailSet={ownerEmailSet} testSheetSet={testSheetSet} />
 
       <section className="rounded-2xl border border-line bg-panel p-5">
         <h2 className="mb-2 font-semibold">Models</h2>

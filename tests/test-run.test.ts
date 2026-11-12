@@ -134,6 +134,7 @@ describe("pass/fail from an n8n execution", () => {
 
 function fakeN8n(opts: { live?: (wf: N8nWorkflow) => N8nWorkflow; executions?: N8nExecution[] } = {}) {
   const created: N8nWorkflowInput[] = [];
+  const deleted: string[] = [];
   const store = new Map<string, N8nWorkflow>();
   const client = {
     baseUrl: "https://n8n.example.test",
@@ -150,10 +151,17 @@ function fakeN8n(opts: { live?: (wf: N8nWorkflow) => N8nWorkflow; executions?: N
       return opts.live ? opts.live(structuredClone(wf)) : wf;
     },
     async listWorkflows() { return { data: [...store.values()] }; },
+    async listCredentials() { return []; },
+    async deleteTestWorkflow(id: string) {
+      if (!store.has(id)) return false;
+      store.delete(id);
+      deleted.push(id);
+      return true;
+    },
     async listExecutions() { return { data: opts.executions ?? [] }; },
     async getExecution(id: string) { return (opts.executions ?? []).find((e) => e.id === id)!; },
   } as unknown as N8nClient;
-  return { client, created, store };
+  return { client, created, store, deleted };
 }
 
 function builtJob(db: DB, workflow: unknown = SAMPLE_WORKFLOW, errorWorkflow: unknown = null) {
