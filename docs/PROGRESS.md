@@ -77,14 +77,35 @@ The full original spec (all phases, agents, quality rules) is summarised in CLAU
 - Not yet tested live: the request-changes path (Sam routing), the 3-round QA stop, an agent question, and a full job started from the browser. These are covered by the fake-model tests and are plain HTTP on top of the tested orchestrator.
 - Limits: Rosa reads the JSON and does not run it (Phase 4 adds the test run in n8n). The node catalog covers 56 common nodes. Chatting with an agent cannot change their files.
 
+## Owner's answers (2026-11-12, after Phase 3)
+- Prices set in `config/pricing.ts`: AUD; Starter workflow A$750, AI workflow A$1,500, AI agent system A$3,500; care plan A$250/month; 50% upfront, 50% on delivery; the client pays n8n hosting and AI API usage (always listed by code). The tier descriptions are my wording of the three names; the owner can edit them.
+- Demo clients removed from the database; the app no longer seeds demo data.
+- Voice confirmed working in Chrome.
+- The owner ran a real job (Dental Wu) to "done" through the Phase 3 pipeline.
+
+## Phase 4: Rosa's validator, n8n client, Push, Import example, test run (done, 2026-11-12)
+- `npm run n8n:openapi` downloads the public API description from the owner's n8n (`knowledge/n8n-openapi.yml`, gitignored). The client's field whitelists come from it: POST /workflows accepts only name, nodes, connections, settings (+ a few we don't use), and nodes/settings reject unknown fields.
+- `lib/n8n-client.ts`: list/get/create workflows, list/get executions. 20 s timeout. GETs retry with backoff on 429, 5xx and network errors. Creates are never retried (no duplicates). Errors are in plain English. There is NO activate/publish/update/delete function. `pushAndVerify` creates, reads back, compares node names, and errors if n8n reports the workflow active.
+- `lib/validator.ts` (Rosa's code checks, run before her LLM review): valid JSON, catalog node types and versions, unique names, connections, trigger, no secrets, expression references (`$('Name')`, `$node["Name"]`), no unconnected nodes, sticky notes, error handling, and an Error Trigger in the error workflow. If a check fails, the build goes back to Kai with no LLM call. The report is appended to test-plan.md.
+- Push to my n8n (`lib/n8n-jobs.ts`, button in Kai's panel and the done bar): refuses a build that fails the validator; pushes the error workflow first and sets it as the main workflow's `errorWorkflow`; strips placeholder credentials (the owner picks real ones in n8n); stores the links on the job.
+- Import my example (Settings → Kai's examples): lists the owner's workflows (archived hidden), saves a sanitised copy to `knowledge/examples/` (gitignored; credential ids removed, secret-looking values replaced with REDACTED), and adds new node types to the catalog. Kai's input includes up to 2 real nodes per planned type from the examples.
+- Test run (Rosa's panel; rules from CLAUDE.md enforced in `lib/test-run.ts`):
+  - n8n's public API cannot start a workflow (its test-runs endpoints are for the evaluation feature). So the app uploads an inactive "[TEST]" copy, the owner clicks Execute workflow in n8n, and the app sends the payload to `/webhook-test/<path>` and reads the execution. Manual trigger: the owner runs it and the app reads the result.
+  - Only Webhook/Manual-trigger workflows are testable. In the test copy: emails (Gmail send, Send Email) go to OWNER_TEST_EMAIL with cc/bcc removed; Gmail replies, messaging nodes (Slack, Telegram, WhatsApp, Twilio, Discord, Google Chat, Mandrill, SendGrid), non-GET HTTP requests and extra triggers are disabled; webhook auth is off and the path is random; no credentials; no error workflow.
+  - Before every send, the live [TEST] workflow is re-read and refused if anything could reach someone else.
+  - Pass/fail per test from the execution (a node error under continue-on-fail counts as a fail); results saved to test-results.md and the job log.
+- `OWNER_TEST_EMAIL` added to `.env.example` and (empty) to `.env`; Settings shows set/not set.
+- Tests: 135 passing (n8n client with fake fetch, validator, test-copy rules, pass/fail, push, import). Typecheck and build clean.
+- Verified live, read-only: list workflows, get a workflow, and an import dry run against the owner's n8n.
+- NOT verified live: creating a workflow in n8n (push and the [TEST] copy), the `/webhook-test/` call, and the execution-data shape (the workflow checked had no executions). These follow the instance's API description and are tested against a fake n8n. The first real push is the live test.
+
 ## Conversation notes
 - User asked whether the system will produce fully working, sellable automations for any problem. Answer given: it produces a real, validated package, but limited to what n8n can automate. Expect the user to connect credentials and test before delivery. Simple/medium flows work after small fixes; complex ones are a strong starting point.
 - Phase 4 "test run" step: approved 2026-11-12 (rules in CLAUDE.md).
 
 ## Open questions for the user
-1. Prices for `config/pricing.ts`: currency, three setup-fee tiers, monthly care plan. Until set, proposals say "to be confirmed".
-2. Remove the two Phase 1 demo clients (Bright Smile Dental, Sunrise Bakery) from the database? They can't be run.
-3. Voice: confirm it works with the real microphone (which error code shows, if any).
+1. Add your email as OWNER_TEST_EMAIL in `.env` (needed for test runs).
+2. First real "Push to my n8n" and a test run: report any error text.
 
-## Next: Phase 4
-Rosa's validator (extend `lib/workflow-checks.ts`), the n8n client, "Push to my n8n" (never activate), "Import my example" (grow the catalog), plus the approved test-run step (rules in CLAUDE.md).
+## Next: Phase 5
+Job package export ("Download package" zip), proposal PDF, README with setup and daily-use steps.

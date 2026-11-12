@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { KeyCheckResult, KeyName } from "@/lib/key-checks";
+import { ExamplesSection } from "./ExamplesSection";
 
 const KEY_INFO: Record<KeyName, { label: string; required: boolean; where: string }> = {
   ANTHROPIC_API_KEY: { label: "Anthropic API key", required: true, where: "console.anthropic.com > API Keys" },
@@ -20,10 +21,12 @@ function ResultLine({ r }: { r: KeyCheckResult }) {
 export function SettingsClient({
   keys,
   n8nBaseUrl,
+  ownerEmailSet,
   models,
 }: {
   keys: Record<KeyName, boolean>;
   n8nBaseUrl: string;
+  ownerEmailSet: boolean;
   models: Record<string, string>;
 }) {
   const [testing, setTesting] = useState(false);
@@ -126,6 +129,8 @@ export function SettingsClient({
         </div>
         {n8nResult && <ResultLine r={n8nResult} />}
       </section>
+
+      <ExamplesSection ownerEmailSet={ownerEmailSet} />
 
       <section className="rounded-2xl border border-line bg-panel p-5">
         <h2 className="mb-2 font-semibold">Models</h2>

@@ -337,6 +337,14 @@ export interface JobFlowState {
   questionsAsked: Record<string, number>;
   /** Last failure, shown with a Resume button. */
   error: null | { agentId: string; message: string };
+  /** Set after "Push to my n8n". The workflows are always created inactive. */
+  n8n?: { workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string };
+  /** Set after the [TEST] copy is uploaded; holds per-test pass/fail. */
+  testRun?: {
+    workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; httpMethod: string;
+    changes: string[]; createdAt: string;
+    results: Record<string, { status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; failedNode: string | null; nodesRun: string[]; at: string }>;
+  };
 }
 
 export const EMPTY_FLOW: JobFlowState = { qaLoops: 0, rosaPending: false, gate: null, question: null, notes: {}, questionsAsked: {}, error: null };

@@ -24,6 +24,7 @@ export default function SettingsPage() {
           OPENAI_API_KEY: status.OPENAI_API_KEY,
         }}
         n8nBaseUrl={status.N8N_BASE_URL}
+        ownerEmailSet={status.OWNER_TEST_EMAIL}
         models={MODELS}
       />
     </div>

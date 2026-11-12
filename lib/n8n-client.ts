@@ -1,0 +1,205 @@
+import { cleanValue, n8nBaseUrl } from "./key-checks";
+
+/**
+ * Client for the n8n public API ({N8N_BASE_URL}/api/v1, header X-N8N-API-KEY).
+ * Endpoints and accepted fields were taken from the owner's instance
+ * (knowledge/n8n-openapi.yml, `npm run n8n:openapi`).
+ *
+ * On purpose there is NO publish/activate function here: the app can create
+ * and read workflows and read executions, nothing else.
+ */
+
+export class N8nError extends Error {
+  constructor(
+    message: string,
+    public status?: number,
+  ) {
+    super(message);
+  }
+}
+
+/** Fields the API accepts on a node (additionalProperties: false). */
+const NODE_FIELDS = [
+  "id", "name", "webhookId", "disabled", "notesInFlow", "notes", "type", "typeVersion", "executeOnce", "alwaysOutputData",
+  "retryOnFail", "maxTries", "waitBetweenTries", "continueOnFail", "onError", "position", "parameters", "credentials",
+] as const;
+
+/** Workflow settings the API accepts (additionalProperties: false). */
+const SETTINGS_FIELDS = [
+  "saveExecutionProgress", "saveManualExecutions", "saveDataErrorExecution", "saveDataSuccessExecution", "executionTimeout",
+  "errorWorkflow", "timezone", "executionOrder", "callerPolicy", "callerIds", "timeSavedPerExecution", "availableInMCP",
+] as const;
+
+export interface N8nWorkflowInput {
+  name: string;
+  nodes: Array<Record<string, unknown>>;
+  connections: Record<string, unknown>;
+  settings?: Record<string, unknown>;
+}
+
+export interface N8nWorkflow extends N8nWorkflowInput {
+  id: string;
+  active?: boolean;
+}
+
+export interface N8nExecution {
+  id: string;
+  finished?: boolean;
+  mode?: string;
+  status?: string;
+  startedAt?: string;
+  stoppedAt?: string;
+  workflowId?: string;
+  data?: {
+    resultData?: {
+      error?: { message?: string; description?: string; node?: { name?: string } };
+      lastNodeExecuted?: string;
+      runData?: Record<string, Array<{ executionStatus?: string; error?: { message?: string; description?: string } }>>;
+    };
+  };
+}
+
+const pick = (obj: Record<string, unknown>, keys: readonly string[]) =>
+  Object.fromEntries(Object.entries(obj).filter(([k, v]) => keys.includes(k) && v !== undefined));
+
+/**
+ * The exact body for POST /workflows: only fields the API accepts. Anything
+ * else (id, active, tags, pinData, meta, unknown node fields) is dropped, so
+ * a workflow can never be created active.
+ */
+export function toCreateBody(wf: N8nWorkflowInput, opts: { stripCredentials?: boolean } = {}): N8nWorkflowInput {
+  return {
+    name: wf.name,
+    nodes: wf.nodes.map((n) => {
+      const node = pick(n, NODE_FIELDS);
+      if (opts.stripCredentials) delete node.credentials;
+      return node;
+    }),
+    connections: wf.connections,
+    settings: pick(wf.settings ?? {}, SETTINGS_FIELDS),
+  };
+}
+
+export interface N8nClientOptions {
+  baseUrl: string;
+  apiKey: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  /** Extra attempts for safe (GET) requests. */
+  retries?: number;
+  /** Test hook: wait between retries. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export function createN8nClient(o: N8nClientOptions) {
+  const base = o.baseUrl.replace(/\/+$/, "");
+  const doFetch = o.fetchImpl ?? fetch;
+  const timeoutMs = o.timeoutMs ?? 20_000;
+  const retries = o.retries ?? 2;
+  const sleep = o.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+
+  function explain(status: number, body: string): string {
+    let detail = "";
+    try {
+      detail = (JSON.parse(body) as { message?: string }).message ?? "";
+    } catch {
+      detail = body.slice(0, 200);
+    }
+    if (status === 401 || status === 403) return `n8n rejected the API key (HTTP ${status}). Create a new key in n8n: Settings → n8n API. ${detail}`.trim();
+    if (status === 404) return `n8n could not find that (HTTP 404). ${detail}`.trim();
+    if (status === 400) return `n8n rejected the request (HTTP 400): ${detail || "invalid data"}`;
+    if (status === 429) return "n8n is rate-limiting requests (HTTP 429). Wait a minute and try again.";
+    return `n8n returned HTTP ${status}. ${detail}`.trim();
+  }
+
+  async function request<T>(method: "GET" | "POST", path: string, opts: { query?: Record<string, string | number | undefined>; body?: unknown } = {}): Promise<T> {
+    const url = new URL(`${base}/api/v1${path}`);
+    for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
+    // Only GETs are retried: repeating a create could make duplicate workflows.
+    const attempts = method === "GET" ? retries + 1 : 1;
+    let last: N8nError = new N8nError("n8n request failed.");
+
+    for (let i = 0; i < attempts; i++) {
+      if (i > 0) await sleep(500 * 2 ** (i - 1));
+      let res: Response;
+      try {
+        res = await doFetch(url, {
+          method,
+          headers: { "X-N8N-API-KEY": o.apiKey, accept: "application/json", ...(opts.body ? { "content-type": "application/json" } : {}) },
+          body: opts.body ? JSON.stringify(opts.body) : undefined,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (err) {
+        const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+        last = new N8nError(timedOut ? `n8n did not answer within ${Math.round(timeoutMs / 1000)} seconds.` : `Could not reach n8n at ${base}. Check N8N_BASE_URL and your internet connection.`);
+        continue;
+      }
+      const text = await res.text();
+      if (res.ok) {
+        try {
+          return (text ? JSON.parse(text) : {}) as T;
+        } catch {
+          throw new N8nError("n8n sent a reply that is not JSON.", res.status);
+        }
+      }
+      last = new N8nError(explain(res.status, text), res.status);
+      if (res.status !== 429 && res.status < 500) break; // retrying won't help
+    }
+    throw last;
+  }
+
+  return {
+    baseUrl: base,
+
+    /** Link that opens the workflow in the n8n editor. */
+    workflowUrl: (id: string) => `${base}/workflow/${encodeURIComponent(id)}`,
+
+    listWorkflows(q: { limit?: number; cursor?: string; name?: string } = {}) {
+      return request<{ data: N8nWorkflow[]; nextCursor?: string | null }>("GET", "/workflows", {
+        query: { limit: q.limit ?? 50, cursor: q.cursor, name: q.name, excludePinnedData: "true" },
+      });
+    },
+
+    getWorkflow(id: string) {
+      return request<N8nWorkflow>("GET", `/workflows/${encodeURIComponent(id)}`);
+    },
+
+    /** Creates the workflow (always inactive: the API has no "active" field on create). */
+    createWorkflow(wf: N8nWorkflowInput, opts: { stripCredentials?: boolean } = {}) {
+      return request<N8nWorkflow>("POST", "/workflows", { body: toCreateBody(wf, opts) });
+    },
+
+    listExecutions(q: { workflowId: string; limit?: number; includeData?: boolean }) {
+      return request<{ data: N8nExecution[]; nextCursor?: string | null }>("GET", "/executions", {
+        query: { workflowId: q.workflowId, limit: q.limit ?? 5, includeData: q.includeData ? "true" : "false" },
+      });
+    },
+
+    getExecution(id: string) {
+      return request<N8nExecution>("GET", `/executions/${encodeURIComponent(id)}`, { query: { includeData: "true" } });
+    },
+  };
+}
+
+export type N8nClient = ReturnType<typeof createN8nClient>;
+
+/** Client from .env. Throws a plain-English error if the key is missing. */
+export function n8nFromEnv(env: Record<string, string | undefined> = process.env): N8nClient {
+  const apiKey = cleanValue(env.N8N_API_KEY);
+  if (!apiKey) throw new N8nError("N8N_API_KEY is not set. Add it to .env (see Settings).");
+  return createN8nClient({ baseUrl: n8nBaseUrl(env), apiKey });
+}
+
+/**
+ * Create, then read back to confirm it saved with every node. Never activates.
+ */
+export async function pushAndVerify(client: N8nClient, wf: N8nWorkflowInput, opts: { stripCredentials?: boolean } = {}) {
+  const created = await client.createWorkflow(wf, opts);
+  if (!created?.id) throw new N8nError("n8n did not return an id for the new workflow.");
+  const saved = await client.getWorkflow(created.id);
+  const want = wf.nodes.map((n) => String(n.name)).sort();
+  const got = (saved.nodes ?? []).map((n) => String(n.name)).sort();
+  const verified = saved.name === wf.name && JSON.stringify(want) === JSON.stringify(got);
+  if (saved.active === true) throw new N8nError("n8n reports the new workflow as active. This should never happen; deactivate it in n8n.");
+  return { id: created.id, url: client.workflowUrl(created.id), verified, nodeCount: got.length };
+}

@@ -1,0 +1,146 @@
+import { randomBytes } from "node:crypto";
+import { loadJobFiles } from "./agents/team";
+import { addEvent, getFlow, setFlow, type DB, type JobFlowState } from "./db";
+import { cleanValue } from "./key-checks";
+import { loadCatalog } from "./knowledge";
+import { N8nError, pushAndVerify, type N8nClient, type N8nWorkflowInput } from "./n8n-client";
+import { writeJobFile } from "./project-files";
+import { TestRunError, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, unsafeNodes, type TestResult } from "./test-run";
+import { validateWorkflows } from "./validator";
+
+export { N8nError, TestRunError };
+
+function patch(db: DB, jobId: string, fn: (f: JobFlowState) => void): JobFlowState {
+  const f = getFlow(db, jobId);
+  fn(f);
+  setFlow(db, jobId, f);
+  return f;
+}
+
+function validatedBuild(db: DB, jobId: string) {
+  const files = loadJobFiles(db, jobId);
+  if (!files.build) throw new N8nError("Kai hasn't built a workflow for this job yet.");
+  const report = validateWorkflows({ workflow: files.build.workflow, errorWorkflow: files.build.errorWorkflow }, loadCatalog());
+  if (!report.ok) {
+    const failed = report.checks.filter((c) => !c.passed).map((c) => c.label).join("; ");
+    throw new N8nError(`The workflow fails the automatic checks, so it was not sent to n8n: ${failed}`);
+  }
+  return files;
+}
+
+/**
+ * "Push to my n8n": creates the validated workflow(s), reads them back to
+ * confirm, and returns the links. Never activates anything.
+ */
+export async function pushJobToN8n(db: DB, jobId: string, client: N8nClient) {
+  const files = validatedBuild(db, jobId);
+  const build = files.build!;
+
+  // Credentials are placeholders: they are not attached; the owner picks real ones in n8n.
+  let error: { id: string; url: string; verified: boolean } | null = null;
+  if (build.errorWorkflow) error = await pushAndVerify(client, build.errorWorkflow as N8nWorkflowInput, { stripCredentials: true });
+
+  const main = structuredClone(build.workflow) as N8nWorkflowInput;
+  if (error) main.settings = { ...(main.settings ?? {}), errorWorkflow: error.id };
+  const pushed = await pushAndVerify(client, main, { stripCredentials: true });
+
+  const state = {
+    workflowId: pushed.id, url: pushed.url, errorWorkflowId: error?.id ?? null, errorUrl: error?.url ?? null,
+    verified: pushed.verified && (error?.verified ?? true), pushedAt: new Date().toISOString(),
+  };
+  patch(db, jobId, (f) => { f.n8n = state; });
+  addEvent(db, jobId, "kai", "push", `Pushed to n8n (inactive): ${pushed.url}${error ? ` + error workflow ${error.url}` : ""}`);
+  return { ...state, credentialsToConnect: build.credentialPlaceholders };
+}
+
+export function ownerTestEmail(env: Record<string, string | undefined> = process.env): string {
+  const email = cleanValue(env.OWNER_TEST_EMAIL);
+  if (!email) throw new TestRunError("OWNER_TEST_EMAIL is not set. Add your own email to .env (notepad .env), then restart the app. Test emails only ever go to that address.");
+  return email;
+}
+
+/** Uploads the safe [TEST] copy (inactive) for this job's workflow. */
+export async function createTestCopy(db: DB, jobId: string, client: N8nClient, ownerEmail: string) {
+  const files = validatedBuild(db, jobId);
+  const copy = makeTestCopy(files.build!.workflow as N8nWorkflowInput, ownerEmail, randomBytes(6).toString("hex"));
+  const pushed = await pushAndVerify(client, copy.workflow);
+  const testRun: NonNullable<JobFlowState["testRun"]> = {
+    workflowId: pushed.id, url: pushed.url, trigger: copy.trigger, webhookPath: copy.webhookPath, httpMethod: copy.httpMethod,
+    changes: copy.changes, createdAt: new Date().toISOString(), results: {},
+  };
+  patch(db, jobId, (f) => { f.testRun = testRun; });
+  addEvent(db, jobId, "rosa", "test", `Uploaded the [TEST] copy to n8n (inactive): ${pushed.url}`);
+  return testRun;
+}
+
+function saveResult(db: DB, jobId: string, result: TestResult): TestResult {
+  const flow = patch(db, jobId, (f) => {
+    if (f.testRun) f.testRun.results[result.test] = result;
+  });
+  addEvent(db, jobId, "rosa", result.status === "pass" ? "test_pass" : "test_fail", `Test "${result.test}": ${result.status.toUpperCase()}. ${result.message}`);
+  const files = loadJobFiles(db, jobId);
+  const rows = Object.entries(flow.testRun?.results ?? {});
+  const md = [
+    "# Test results (run in n8n)",
+    "",
+    `Test workflow: ${flow.testRun?.url ?? ""}`,
+    "",
+    "| Test | Result | Details | Execution |",
+    "| --- | --- | --- | --- |",
+    ...rows.map(([name, r]) => `| ${name} | ${r.status === "pass" ? "✅ PASS" : r.status === "fail" ? "❌ FAIL" : "⏳ not run"} | ${r.message.replace(/\|/g, "\\|").replace(/\n/g, " ")} | ${r.executionId ?? "-"} |`),
+    "",
+    "## Safety changes in the test copy",
+    ...(flow.testRun?.changes.length ? flow.testRun.changes.map((c) => `- ${c}`) : ["- None needed."]),
+    "",
+  ].join("\n");
+  try {
+    writeJobFile(files.clientSlug, jobId, "test-results.md", md);
+  } catch {
+    /* results stay in the database */
+  }
+  return result;
+}
+
+/**
+ * Runs one test. Webhook trigger: sends the named sample payload to the test
+ * address, then reads the execution. Manual trigger: reads the newest run the
+ * owner started in n8n. Refuses if the live test workflow could reach anyone
+ * but the owner.
+ */
+export async function runTest(
+  db: DB,
+  jobId: string,
+  client: N8nClient,
+  ownerEmail: string,
+  test: string,
+  deps: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; tries?: number } = {},
+): Promise<TestResult> {
+  const flow = getFlow(db, jobId);
+  const tr = flow.testRun;
+  if (!tr) throw new TestRunError("Upload the [TEST] copy first.");
+
+  const live = await client.getWorkflow(tr.workflowId);
+  const unsafe = unsafeNodes(live, ownerEmail);
+  if (unsafe.length) {
+    throw new TestRunError(`Test not sent, because the [TEST] workflow in n8n could reach someone other than you:\n- ${unsafe.join("\n- ")}\nFix this in n8n, or upload a fresh [TEST] copy.`);
+  }
+
+  const now = new Date().toISOString();
+  if (tr.trigger === "webhook") {
+    const payloads = loadJobFiles(db, jobId).qa?.payloads ?? [];
+    const payload = payloads.find((p) => p.fileName === test);
+    if (!payload) throw new TestRunError(`No sample payload named "${test}".`);
+    const sent = await sendToTestWebhook(client.baseUrl, tr.webhookPath!, tr.httpMethod, payload.payload, deps.fetchImpl);
+    if (!sent.ok) return saveResult(db, jobId, { test, status: "not_run", message: sent.message, executionId: null, failedNode: null, nodesRun: [], at: now });
+  }
+
+  const since = tr.trigger === "webhook" ? now : new Date(Date.now() - 10 * 60_000).toISOString();
+  const ex = await latestExecutionSince(client, tr.workflowId, since, { sleep: deps.sleep, tries: deps.tries });
+  if (!ex) {
+    const message = tr.trigger === "webhook"
+      ? "n8n received the payload, but no finished execution was found yet. Press Check result in a few seconds."
+      : 'No run found in the last 10 minutes. Open the [TEST] workflow in n8n, click "Execute workflow", then press Check result.';
+    return saveResult(db, jobId, { test, status: "not_run", message, executionId: null, failedNode: null, nodesRun: [], at: now });
+  }
+  return saveResult(db, jobId, judgeExecution(test, ex, now));
+}

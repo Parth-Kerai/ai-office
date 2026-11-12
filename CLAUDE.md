@@ -23,8 +23,8 @@ Local web app for an AI automation agency. The owner describes a client's busine
 - Every agent returns structured output validated by Zod. On a parse failure, retry once with the error message, then surface it to the user.
 - Retries with backoff for API errors, a timeout on every external call, and a per-job cost cap (default $2) that pauses the job.
 - Workflows never contain hardcoded secrets: credential placeholders and n8n expressions only. Every workflow gets error handling and sticky notes.
-- Never activate a workflow in n8n automatically.
-- Phase 4 test run (Rosa): only test workflows that start with a Webhook or Manual trigger; send sample payloads to the uploaded workflow and read the n8n execution results. Never send real emails/messages to real customers during tests: every recipient is the owner's own email. Never publish automatically. Show pass/fail per test.
+- Never activate a workflow in n8n automatically. `lib/n8n-client.ts` must not gain activate/publish/update/delete functions. Its accepted fields come from the owner's instance (`npm run n8n:openapi`).
+- Test run (Rosa, `lib/test-run.ts`): only test workflows that start with a Webhook or Manual trigger; send sample payloads to the uploaded workflow and read the n8n execution results. Never send real emails/messages to real customers during tests: every recipient is the owner's own email. Never publish automatically. Show pass/fail per test.
 - Secrets only from `.env`. Never print, log, commit, or send key values anywhere (including to the UI — Settings shows set/not set only). Bind to 127.0.0.1. No telemetry.
 - Unit tests for the validator, the orchestrator state machine and the n8n client. Run `npm test` after each phase.
 - Ask the user before any command that deletes files, changes system settings, or installs something globally.

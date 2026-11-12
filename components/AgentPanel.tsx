@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AGENT_BY_ID, type AgentDef, type AgentId, type AgentStatus } from "@/config/agents";
 import { Character } from "./Character";
 import { Markdown } from "./Markdown";
+import { PushPanel, TestRunPanel } from "./N8nPanels";
 import { StatusBubble } from "./StatusBubble";
 import type { JobLive } from "./TeamBar";
 import type { AgentRunRow } from "./types";
@@ -261,6 +262,17 @@ export function AgentPanel({
       {tab !== "chat" && (
         <div className="flex-1 overflow-y-auto p-4">
           {tab === "output" && isSam && (live ? <JobLog live={live} /> : <p className="text-sm text-muted">Select a job to see its log.</p>)}
+
+          {tab === "output" && jobId && live && agent.id === "kai" && (
+            <div className="mb-3">
+              <PushPanel jobId={jobId} live={live} onChanged={onChanged} />
+            </div>
+          )}
+          {tab === "output" && jobId && live && agent.id === "rosa" && (
+            <div className="mb-3">
+              <TestRunPanel jobId={jobId} live={live} onChanged={onChanged} />
+            </div>
+          )}
 
           {tab === "output" &&
             !isSam &&

@@ -64,7 +64,7 @@ export const SAMPLE_WORKFLOW = {
   nodes: [
     node("New Order Email", "n8n-nodes-base.gmailTrigger", 1.4, 0),
     node("Parse Order", "n8n-nodes-base.code", 2, 220, { jsCode: "return items;" }),
-    node("Append Order", "n8n-nodes-base.googleSheets", 4.7, 440, { resource: "sheet", operation: "append" }),
+    { ...node("Append Order", "n8n-nodes-base.googleSheets", 4.7, 440, { resource: "sheet", operation: "append" }), onError: "continueRegularOutput", retryOnFail: true, maxTries: 3 },
     node("Kitchen Alert", "n8n-nodes-base.telegram", 1.2, 660, { text: "={{ $json.items }}" }),
     node("Note", "n8n-nodes-base.stickyNote", 1, 0, { content: "## Orders\nNew order emails land in the sheet." }),
   ],

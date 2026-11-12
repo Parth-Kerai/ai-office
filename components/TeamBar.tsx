@@ -15,6 +15,15 @@ export interface JobLive {
   events: Array<{ id: number; agent_id: string; type: string; message: string; created_at: string }>;
   costs: Array<{ agent_id: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number }>;
   folder: string;
+  hasBuild: boolean;
+  n8n: null | { workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string };
+  testRun: null | {
+    workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; changes: string[]; createdAt: string;
+    results: Record<string, { status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; failedNode: string | null; nodesRun: string[]; at: string }>;
+  };
+  testable: { ok: true; trigger: "webhook" | "manual" } | { ok: false; reason: string };
+  payloads: Array<{ fileName: string; description: string }>;
+  ownerEmailSet: boolean;
 }
 
 async function post(url: string, body?: unknown) {
@@ -201,9 +210,17 @@ export function TeamBar({
         <code className="max-w-full truncate rounded bg-paper px-1.5 py-0.5 text-xs" title={live.folder}>
           {live.folder}
         </code>
-        <button type="button" className={`ml-auto ${btn}`} onClick={() => onOpenAgent("sam")}>
-          Job log &amp; costs
-        </button>
+        <span className="ml-auto flex flex-wrap gap-2">
+          <button type="button" className={btn} onClick={() => onOpenAgent("kai")}>
+            {live.n8n ? "Pushed to n8n ✓" : "Push to my n8n"}
+          </button>
+          <button type="button" className={btn} onClick={() => onOpenAgent("rosa")}>
+            Test run
+          </button>
+          <button type="button" className={btn} onClick={() => onOpenAgent("sam")}>
+            Job log &amp; costs
+          </button>
+        </span>
       </div>
     );
   } else if (isPipelineStage(job.stage)) {

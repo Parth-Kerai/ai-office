@@ -7,7 +7,9 @@ import {
   type DB, type JobFlowState,
 } from "./db";
 import { MAX_QA_LOOPS, TransitionError, canSpend, isPipelineStage, transition, type JobEvent } from "./job-state";
+import { loadCatalog } from "./knowledge";
 import { writeJobFile } from "./project-files";
+import { validateWorkflows } from "./validator";
 import { qaPassed } from "./schemas/team";
 
 /** Questions one agent may ask the owner per job, so a job can't stall on questions. */
@@ -185,8 +187,20 @@ export async function runPipeline(db: DB, jobId: string, streamer: ModelStreamer
           patchFlow(db, jobId, (f) => { f.rosaPending = true; });
           continue; // re-check cap/status before Rosa
         }
-        const q = await run("rosa", `Reviewing the workflow (round ${round})`, (d) => FINALIZE.rosa(loadJobFiles(db, jobId), d, round), { qaRound: round });
-        if (!settle(db, jobId, "rosa", q)) { stopNote = "Stopped at QA."; break; }
+        // Rosa's deterministic checks run in code first; her LLM review only runs if they pass.
+        const validation = validateWorkflows({ workflow: files.build!.workflow, errorWorkflow: files.build!.errorWorkflow }, loadCatalog());
+        if (!validation.ok) {
+          const fin = FINALIZE.rosaAutoFail(files, round, validation);
+          insertRun(db, {
+            job_id: jobId, agent_id: "rosa", status: "done", summary: fin.summary, output_md: fin.md,
+            output_json: JSON.stringify(fin.json, null, 2), finished_at: new Date().toISOString(),
+          });
+          addEvent(db, jobId, "rosa", "done", fin.summary);
+          pub({ type: "agent", agentId: "rosa", status: "done", message: `Rosa: ${fin.summary}` });
+        } else {
+          const q = await run("rosa", `Reviewing the workflow (round ${round})`, (d) => FINALIZE.rosa(loadJobFiles(db, jobId), d, round, validation), { qaRound: round });
+          if (!settle(db, jobId, "rosa", q)) { stopNote = "Stopped at QA."; break; }
+        }
         patchFlow(db, jobId, (f) => { f.rosaPending = false; });
         const qa = loadJobFiles(db, jobId).qa!;
         if (qaPassed(qa)) {

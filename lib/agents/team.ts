@@ -1,5 +1,6 @@
 import { PRICING_CONFIG } from "../../config/pricing";
 import { getClient, getFlow, getJob, latestOutput, type DB } from "../db";
+import { exampleNodesFor } from "../examples";
 import { catalogSummary, nodeTypeDocs } from "../knowledge";
 import { removeJobFile, writeJobFile } from "../project-files";
 import {
@@ -10,6 +11,7 @@ import {
   ArchitectureSchema, BuildSchema, DocsSchema, ProposalSchema, QaSchema, RequirementsSchema, RouteSchema, SecuritySchema, qaPassed,
   type Architecture, type Build, type Docs, type Proposal, type Qa, type Requirements, type Route, type Security,
 } from "../schemas/team";
+import { renderValidationMd, type ValidationReport } from "../validator";
 import type { AgentSpec, Finalized } from "./runner";
 
 // ---------- specs ----------
@@ -136,6 +138,7 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
         text("Acceptance criteria (from requirements.json)", f.requirements!.userStories.map((s) => `${s.id}:\n${s.acceptanceCriteria.map((c) => `- ${c}`).join("\n")}`).join("\n")),
         text("Node catalog (type and typeVersion to use)", catalogSummary()),
         paramDocs(types),
+        ((ex) => ex && text("Real nodes from the owner's own workflows (copy their parameter style where it fits)", ex))(exampleNodesFor(types)),
         fixes,
         notes,
       );
@@ -150,6 +153,7 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
         file("workflow.json", b.workflow),
         b.errorWorkflow ? file("error-workflow.json", b.errorWorkflow) : "",
         text("Kai is not sure about", b.uncertain.length ? b.uncertain.map((u) => `- ${u}`).join("\n") : "(nothing listed)"),
+        text("Automatic checks", "All structural checks already passed in code (valid JSON, catalog node types, unique names, connections, trigger, no secrets, expression references, no unconnected nodes, sticky notes, error handling). Review the logic."),
         paramDocs(usedTypes(b)),
         notes,
       );
@@ -235,13 +239,27 @@ export const FINALIZE = {
     writeJobFile(f.clientSlug, f.jobId, "build-notes.md", md);
     return { summary: b.summary, md, json: b };
   },
-  rosa(f: JobFiles, q: Qa, round: number): Finalized {
-    const md = renderTestPlanMd(q, round);
+  rosa(f: JobFiles, q: Qa, round: number, validation?: ValidationReport): Finalized {
+    const md = renderTestPlanMd(q, round) + (validation ? `\n${renderValidationMd(validation)}` : "");
     writeJobFile(f.clientSlug, f.jobId, "test-plan.md", md);
     removeJobFile(f.clientSlug, f.jobId, "test-payloads");
     for (const p of q.payloads) writeJobFile(f.clientSlug, f.jobId, `test-payloads/${p.fileName}`, json(p.payload));
     const bad = q.issues.filter((i) => i.severity !== "minor").length;
     return { summary: qaPassed(q) ? `QA round ${round} passed. ${q.summary}` : `QA round ${round} failed: ${bad} issue${bad > 1 ? "s" : ""} sent back to Kai.`, md, json: q };
+  },
+  /** The code validator failed: no LLM review; its findings go straight back to Kai. */
+  rosaAutoFail(f: JobFiles, round: number, validation: ValidationReport): Finalized {
+    const issues = validation.checks
+      .filter((c) => !c.passed)
+      .flatMap((c) => c.details.map((d) => ({ severity: "blocker" as const, nodeName: null, problem: d, fix: `Fix so that this check passes: ${c.label}.` })));
+    const q: Qa = { summary: "Automatic checks failed, so the review stopped before the logic check.", criteria: [], issues, testCases: [], payloads: [] } as unknown as Qa;
+    const md = `# Test plan
+
+**QA review ${round}: FAILED automatic checks (sent back to Kai)**
+
+` + renderValidationMd(validation);
+    writeJobFile(f.clientSlug, f.jobId, "test-plan.md", md);
+    return { summary: `QA round ${round} failed the automatic checks: ${issues.length} problem${issues.length > 1 ? "s" : ""} sent back to Kai.`, md, json: q };
   },
   omar(f: JobFiles, s: Security): Finalized {
     const md = renderSecurityMd(s);

@@ -31,7 +31,9 @@ export interface WfIssue {
     | "bad_connection"
     | "no_trigger"
     | "possible_secret"
-    | "no_sticky_note";
+    | "no_sticky_note"
+    | "bad_expression_ref"
+    | "orphan_node";
   node?: string;
   message: string;
 }
@@ -49,7 +51,7 @@ const SECRET_PATTERNS: RegExp[] = [
 ];
 const SECRET_KEY = /(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)$/i;
 
-function scanSecrets(value: unknown, path: string, hits: string[]): void {
+export function scanSecrets(value: unknown, path: string, hits: string[]): void {
   if (typeof value === "string") {
     if (SECRET_PATTERNS.some((p) => p.test(value))) hits.push(path);
     return;
@@ -100,6 +102,38 @@ export function checkWorkflow(wf: Wf, catalog: CatalogNode[], opts: { requireSti
         }
       }
     }
+  }
+
+  // Expressions that point at a node by name: $('Name') or $node["Name"].
+  const REF = /\$\(\s*(['"`])(.+?)\1\s*\)|\$node\[\s*(['"`])(.+?)\3\s*\]/g;
+  const collectRefs = (value: unknown, out: Set<string>): void => {
+    if (typeof value === "string") {
+      for (const m of value.matchAll(REF)) out.add(m[2] ?? m[4]);
+    } else if (Array.isArray(value)) value.forEach((v) => collectRefs(v, out));
+    else if (value && typeof value === "object") Object.values(value).forEach((v) => collectRefs(v, out));
+  };
+  for (const n of wf.nodes) {
+    const refs = new Set<string>();
+    collectRefs(n.parameters ?? {}, refs);
+    for (const r of refs) {
+      if (!names.has(r)) {
+        issues.push({ code: "bad_expression_ref", node: n.name, message: `Node "${n.name}" has an expression that refers to a node named "${r}", which does not exist.` });
+      }
+    }
+  }
+
+  // Nodes nothing leads to (sticky notes, triggers and AI sub-nodes are fine).
+  const targets = new Set<string>();
+  const subNodes = new Set<string>();
+  for (const [from, outputs] of Object.entries(wf.connections ?? {})) {
+    for (const [kind, branches] of Object.entries(outputs ?? {})) {
+      if (kind !== "main") subNodes.add(from);
+      for (const branch of branches ?? []) for (const link of branch ?? []) targets.add(link.node);
+    }
+  }
+  for (const n of wf.nodes) {
+    if (n.type === "n8n-nodes-base.stickyNote" || byType.get(n.type)?.isTrigger || subNodes.has(n.name) || n.disabled === true) continue;
+    if (!targets.has(n.name)) issues.push({ code: "orphan_node", node: n.name, message: `Node "${n.name}" is not connected: nothing leads to it.` });
   }
 
   if (!wf.nodes.some((n) => byType.get(n.type)?.isTrigger)) {

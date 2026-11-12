@@ -32,6 +32,7 @@ export function keyStatus(env: Env = process.env) {
     N8N_API_KEY: cleanValue(env.N8N_API_KEY).length > 0,
     OPENAI_API_KEY: cleanValue(env.OPENAI_API_KEY).length > 0,
     N8N_BASE_URL: n8nBaseUrl(env),
+    OWNER_TEST_EMAIL: cleanValue(env.OWNER_TEST_EMAIL).length > 0,
   };
 }
 

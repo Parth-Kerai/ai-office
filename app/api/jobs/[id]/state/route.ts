@@ -1,4 +1,8 @@
+import { loadJobFiles } from "@/lib/agents/team";
 import { costByAgent, getClient, getDb, getFlow, getJob, listEvents } from "@/lib/db";
+import { keyStatus } from "@/lib/key-checks";
+import type { N8nWorkflowInput } from "@/lib/n8n-client";
+import { TestRunError, testTrigger } from "@/lib/test-run";
 import { isRunning } from "@/lib/orchestrator";
 import { projectsRoot } from "@/lib/project-files";
 import path from "node:path";
@@ -13,7 +17,23 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   if (!job) return Response.json({ error: "Job not found" }, { status: 404 });
   const flow = getFlow(db, id);
   const client = getClient(db, job.client_id)!;
+  // What the n8n buttons need: is there a build, can it be test-run, which payloads exist.
+  const files = loadJobFiles(db, id);
+  let testable: { ok: true; trigger: "webhook" | "manual" } | { ok: false; reason: string } = { ok: false, reason: "Kai hasn't built a workflow yet." };
+  if (files.build) {
+    try {
+      testable = { ok: true, trigger: testTrigger(files.build.workflow as N8nWorkflowInput).kind };
+    } catch (err) {
+      testable = { ok: false, reason: err instanceof TestRunError ? err.message : "This workflow can't be test-run." };
+    }
+  }
   return Response.json({
+    hasBuild: files.build !== null,
+    n8n: flow.n8n ?? null,
+    testRun: flow.testRun ?? null,
+    testable,
+    payloads: (files.qa?.payloads ?? []).map((p) => ({ fileName: p.fileName, description: p.description })),
+    ownerEmailSet: keyStatus(process.env).OWNER_TEST_EMAIL,
     job: { id: job.id, stage: job.stage, status: job.status, cost_usd: job.cost_usd, cost_cap_usd: job.cost_cap_usd, title: job.title },
     running: isRunning(id),
     gate: flow.gate,

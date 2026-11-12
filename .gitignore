@@ -8,3 +8,8 @@ node_modules
 .next
 next-env.d.ts
 *.tsbuildinfo
+
+# Imported example workflows can hold client data
+/knowledge/examples/*.json
+# Downloaded API description (npm run n8n:openapi)
+/knowledge/n8n-openapi.yml
