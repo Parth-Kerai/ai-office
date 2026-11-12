@@ -8,6 +8,7 @@
     "smoke:maya": "tsx scripts/smoke-maya.ts",
     "smoke:pipeline": "tsx scripts/smoke-pipeline.ts",
     "n8n:openapi": "tsx scripts/n8n-openapi.ts",
+    "e2e:dental": "tsx scripts/e2e-dental.ts",
     "dev": "cross-env NEXT_TELEMETRY_DISABLED=1 next dev -H 127.0.0.1 -p 3000",
     "build": "cross-env NEXT_TELEMETRY_DISABLED=1 next build",
     "start": "cross-env NEXT_TELEMETRY_DISABLED=1 next start -H 127.0.0.1 -p 3000",

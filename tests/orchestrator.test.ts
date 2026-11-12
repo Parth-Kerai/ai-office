@@ -371,3 +371,24 @@ describe("direct chat with an agent", () => {
     expect(m.requests).toHaveLength(0);
   });
 });
+
+describe("long summaries", () => {
+  it("accepts a summary over 300 characters without a retry, and clips it for the status line", async () => {
+    const { clipSummary } = await import("@/lib/schemas/team");
+    const long = "Requirements for the order workflow. " + "It covers every edge case in the brief in detail. ".repeat(9);
+    expect(long.length).toBeGreaterThan(400);
+
+    const db = openDb(":memory:");
+    const { job } = approvedJob(db);
+    const m = fakeModel({ ...happy(), submit_requirements: [out("submit_requirements", { ...SAMPLE_REQUIREMENTS, summary: long })] });
+    await runPipeline(db, job.id, m.streamer);
+
+    expect(m.requests.filter((r) => r.tool === "submit_requirements")).toHaveLength(1); // no costly redo
+    const shown = listRuns(db, job.id).find((r) => r.agent_id === "arjun")!.summary!;
+    expect(shown.length).toBeLessThanOrEqual(300);
+    expect(shown.endsWith("…")).toBe(true);
+    expect(clipSummary("Short one.")).toBe("Short one.");
+    expect(clipSummary("x".repeat(500)).length).toBeLessThanOrEqual(300);
+    expect(clipSummary("x".repeat(500)).endsWith("…")).toBe(true);
+  });
+});

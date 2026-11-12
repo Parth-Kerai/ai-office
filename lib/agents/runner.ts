@@ -5,7 +5,7 @@ import { AGENT_BY_ID, type AgentId, type JobStage } from "../../config/agents";
 import { MODELS, costUsd } from "../../config/models";
 import { addEvent, getJob, insertRun, recordUsage, updateJob, updateRun, type DB } from "../db";
 import { canSpend, isOverCap, transition, type JobState, type JobStatus } from "../job-state";
-import { AskOwnerSchema } from "../schemas/team";
+import { AskOwnerSchema, clipSummary } from "../schemas/team";
 import { formatZodError, toolInputSchema } from "../schemas/maya";
 import { describeApiError, type ContentBlockParam, type FinalMessage, type MessageParam, type ModelStreamer, type ToolDef } from "./llm";
 import { replayableContent } from "./maya";
@@ -188,7 +188,7 @@ export async function runAgent<T>(opts: {
       }
       if (good?.kind === "output") {
         const fin = opts.finalize(good.data);
-        end("done", fin.summary, { output_md: fin.md, output_json: JSON.stringify(fin.json, null, 2) });
+        end("done", clipSummary(fin.summary), { output_md: fin.md, output_json: JSON.stringify(fin.json, null, 2) });
         return { kind: "output", data: good.data, runId };
       }
 

@@ -5,7 +5,20 @@ import { checkWorkflow, type Wf } from "../workflow-checks";
 
 const str = (min = 1) => z.string().trim().min(min);
 const list = (min = 0) => z.array(str()).min(min);
-const summary = str(10).max(300).describe("One or two sentences for the status line: what you produced.");
+/**
+ * No hard length limit: a summary that runs long is shortened for display
+ * (clipSummary) instead of failing validation, which would make the agent
+ * redo its whole output (a $0.45 retry for Lena in the Phase 6 run).
+ */
+const summary = str(10).describe("One or two sentences (under 300 characters) for the status line: what you produced.");
+
+/** Shortens a status-line summary at a word boundary. */
+export function clipSummary(text: string, max = 300): string {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max - 1);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max - 40)).trimEnd()}…`;
+}
 
 // ---------- shared: any agent may ask the owner instead of submitting ----------
 

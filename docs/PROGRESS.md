@@ -139,6 +139,16 @@ The owner inspected execution 52 of the [TEST] Dental Wu workflow and reported t
 - Verified live: a 3-page proposal PDF for Dental Wu made through the app (6 s) and read back; the package zip downloaded (24 files); Redo proposal run against the real API on an in-memory copy of the job ($0.03; Leo chose Starter workflow, A$750). The owner's real Dental Wu proposal was NOT redone: it still names the old "Standard" tier and shows "to be confirmed" until they click Redo proposal.
 - Known: the `test-payloads/*.json` files of jobs made before the payload fix are still wrapped in "body" (the app unwraps them when sending).
 
+## Phase 6: end-to-end test (done, 2026-11-13)
+- `npm run e2e:dental` (`scripts/e2e-dental.ts`) drives the running app over the same HTTP endpoints as the browser, with the spec's sample brief. It plays the owner: answers Maya from a fixed fact sheet, approves the brief and the architecture, answers agent questions with "use your best judgment", and stops without deciding if QA gets stuck, the cap is hit or an agent fails.
+- Result: job "Bright Smile Dental" (2cb90f1e-7c4a-41b1-8a80-4905f97a922c) reached done in 628 s. Maya needed one round of 3 questions. QA passed in round 1; the code validator passed. No agent asked a question.
+- Workflow: 21 nodes (17 + 4 sticky notes), two triggers in one workflow: a webhook path (normalise and validate, duplicate check, save to sheet, confirmation, mark sent, receptionist alerts) and a 15-minute schedule path (find reminders due 24 h ahead in Australia/Sydney, send once, mark sent). Plus a separate 3-node Error Trigger workflow. Kai's first node reads the webhook data tolerantly; Rosa's 8 payloads are unwrapped.
+- Package: 24 files incl. proposal.pdf (Starter workflow A$750, care plan A$250/month, agency header). Omar: 2 items to fix (execution history keeps patient notes; the webhook secret must stay server-side).
+- Pushed to n8n, inactive, read back and matching: main mZI5M5BZy2g9hdz1, error workflow whbg0LPZJjjTpxQw. The owner also uploaded a [TEST] copy during the run (HEljagY8Pn101QZ8).
+- Cost: $1.70 of the $2.00 cap (Lena $0.87, Kai $0.34, Rosa $0.19, Priya $0.13, Omar $0.08, Arjun $0.03, Leo $0.03, Maya $0.03).
+- Finding fixed: Lena's first output was rejected only because its summary exceeded 300 characters, so she regenerated the whole architecture (about $0.45). Summaries no longer have a hard limit; long ones are clipped for display (`clipSummary`).
+- Not done in this phase: no test was run in n8n for this job (the owner clicks Execute for that), and the reminder path can't be test-run by the app (it starts from a schedule, not the webhook).
+
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
 - It does not typecheck yet. Finish it on that branch **after Phase 6**. Until then, `main` uses the 2D office.
@@ -149,5 +159,5 @@ The owner inspected execution 52 of the [TEST] Dental Wu workflow and reported t
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
 
-## Next: Phase 6
-End-to-end test with the sample brief from the spec (dental clinic: website form → Google Sheets, confirmation email, 24-hour reminder). Show the full package and push the workflow to n8n. After Phase 6: finish the 3D office on branch `3d-office`.
+## Next
+All phases in the spec (S, 1-6) are done. Next by the owner's plan: finish the 3D office redesign on branch `3d-office`.
