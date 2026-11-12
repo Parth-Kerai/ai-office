@@ -204,4 +204,6 @@ Follow-up asked for by the owner (SPEC.md, agent 10, "Follow-up").
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
 
 ## Next
+Waiting for the owner (asked 2026-11-14): (1) go-ahead for the live trial of Hana's Approve / Roll back on a throwaway `[TEST] Hana check` workflow; (2) whether to add a "Start redesign job" button for handoffs to Lena and Kai.
+
 All phases in the spec (S, 1-6) and Hana are done. Open: one live trial of Hana's Approve / Roll back on a throwaway `[TEST]` workflow (needs the owner's go-ahead). Next by the owner's plan: finish the 3D office redesign on branch `3d-office`.
