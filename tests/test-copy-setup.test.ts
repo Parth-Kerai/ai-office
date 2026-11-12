@@ -2,19 +2,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createClient, createJob, getFlow, insertRun, listEvents, openDb, type DB } from "@/lib/db";
-import { toCreateBody, type N8nClient, type N8nCredential, type N8nWorkflow, type N8nWorkflowInput } from "@/lib/n8n-client";
-import { createTestCopy, runTest, testSheet } from "@/lib/n8n-jobs";
-import { SETUP_PREFIX, TestRunError, expectedSheetColumns, makeTestCopy, unsafeNodes } from "@/lib/test-run";
+import { createClient, createJob, getFlow, insertRun, listEvents, openDb, setFlow, type DB } from "@/lib/db";
+import { toCreateBody, type N8nClient, type N8nCredential, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "@/lib/n8n-client";
+import { createTestCopy, runTest, testSheet, testTabName } from "@/lib/n8n-jobs";
+import { SETUP, SETUP_PREFIX, TestRunError, buildExpectations, expectedSheetColumns, judgeExecution, makeTestCopy, unsafeNodes } from "@/lib/test-run";
 import { SAMPLE_BRIEF, SAMPLE_BUILD, SAMPLE_QA_PASS } from "./fixtures";
 
 const ME = "owner@example.com";
-const SHEET = { id: "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abc", tab: "Sheet1" };
+const SHEET = { id: "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abc", tab: "TEST dental-wu 048f" };
 const CREDS: N8nCredential[] = [
   { id: "c-sheets", name: "Google Sheets account", type: "googleSheetsOAuth2Api" },
   { id: "c-gmail", name: "Spot Gmail", type: "gmailOAuth2" },
   { id: "c-tg", name: "Telegram account", type: "telegramApi" },
 ];
+const COLUMNS = ["Request ID", "Name", "Email", "Status", "Email Status"];
 
 let tmp: string;
 beforeAll(() => {
@@ -62,19 +63,39 @@ const WF: N8nWorkflowInput = {
   },
   settings: { executionOrder: "v1" },
 };
+const OWN_SHEETS = ["Find Recent Rows by Email", "Append Request Row", "Mark Email Sent"];
 
 const node = (wf: N8nWorkflowInput, name: string) => wf.nodes.find((x) => x.name === name) as Record<string, any>;
+const helpers = (wf: N8nWorkflowInput) => wf.nodes.filter((x) => String(x.name).startsWith(SETUP_PREFIX));
 const ready = () => makeTestCopy(WF, ME, "abc", { sheet: SHEET, credentials: CREDS });
+const condition = (wf: N8nWorkflowInput, name: string) => node(wf, name).parameters.conditions.conditions[0].leftValue as string;
 
-describe("[TEST] copy: test sheet", () => {
-  it("points every Google Sheets node at the test sheet and tab", () => {
-    const { workflow } = ready();
-    for (const name of ["Find Recent Rows by Email", "Append Request Row", "Mark Email Sent"]) {
+describe("[TEST] copy: each job has its own tab in the test sheet", () => {
+  it("names the tab after the client and job, so two jobs never share a header", () => {
+    expect(testTabName("bright-smile-dental", "2cb90f1e-7c4a-41b1-8a80-4905f97a922c")).toBe("TEST bright-smile-dental 2cb9");
+    expect(testTabName("bright-smile-dental", "9a110f1e-7c4a-41b1-8a80-4905f97a922c")).not.toBe(testTabName("bright-smile-dental", "2cb90f1e-7c4a-41b1-8a80-4905f97a922c"));
+    expect(testTabName("dental-wu", "048fba51-4e19-4ccb-907c-e89792f11ec8")).toBe("TEST dental-wu 048f");
+    expect(testTabName("x".repeat(200), "048fba51-4e19-4ccb-907c-e89792f11ec8").length).toBeLessThanOrEqual(100); // Google's tab-name limit
+  });
+
+  it("reads the sheet ID from .env and works out the job's tab", () => {
+    const db = openDb(":memory:");
+    const client = createClient(db, "Bright Smile Dental");
+    const job = createJob(db, client.id, "Appointments");
+    expect(testSheet(db, job.id, {})).toBeUndefined();
+    expect(testSheet(db, job.id, { TEST_SHEET_ID: ` ${SHEET.id} ` })).toEqual({ id: SHEET.id, tab: `TEST bright-smile-dental ${job.id.slice(0, 4)}` });
+    expect(testSheet(db, "no-such-job", { TEST_SHEET_ID: SHEET.id })).toBeUndefined();
+  });
+
+  it("points every Google Sheets node of the workflow at that tab", () => {
+    const { workflow, changes } = ready();
+    for (const name of OWN_SHEETS) {
       expect(node(workflow, name).parameters.documentId, name).toEqual({ __rl: true, mode: "id", value: SHEET.id });
-      expect(node(workflow, name).parameters.sheetName, name).toEqual({ __rl: true, mode: "name", value: "Sheet1" });
+      expect(node(workflow, name).parameters.sheetName, name).toEqual({ __rl: true, mode: "name", value: SHEET.tab });
     }
     expect(JSON.stringify(workflow)).not.toContain("REPLACE_WITH_SHEET_ID");
     expect(JSON.stringify(workflow)).not.toContain("REPLACE_WITH_TAB_NAME");
+    expect(changes.join("\n")).toContain(`This job has its own tab in the test sheet: "${SHEET.tab}"`);
   });
 
   it("keeps column mappings, 'column to match on', filters and values exactly as Kai built them", () => {
@@ -86,29 +107,19 @@ describe("[TEST] copy: test sheet", () => {
     expect(node(workflow, "Find Recent Rows by Email").onError).toBe("continueRegularOutput");
   });
 
-  it("uses the tab from settings and rejects a malformed sheet ID", () => {
-    const { workflow } = makeTestCopy(WF, ME, "abc", { sheet: { id: SHEET.id, tab: "Test tab" }, credentials: CREDS });
-    expect(node(workflow, "Append Request Row").parameters.sheetName.value).toBe("Test tab");
-    expect(() => makeTestCopy(WF, ME, "abc", { sheet: { id: "https://docs.google.com/x", tab: "Sheet1" } })).toThrow(TestRunError);
-    expect(testSheet({})).toBeUndefined();
-    expect(testSheet({ TEST_SHEET_ID: ` ${SHEET.id} ` })).toEqual({ id: SHEET.id, tab: "Sheet1" });
-    expect(testSheet({ TEST_SHEET_ID: SHEET.id, TEST_SHEET_TAB: "Leads" })).toEqual({ id: SHEET.id, tab: "Leads" });
-  });
-
-  it("without a test sheet, leaves the nodes alone and says what to do by hand", () => {
+  it("rejects a malformed sheet ID; without a test sheet it leaves the nodes alone and says what to do", () => {
+    expect(() => makeTestCopy(WF, ME, "abc", { sheet: { id: "https://docs.google.com/x", tab: "T" } })).toThrow(TestRunError);
     const { workflow, todo } = makeTestCopy(WF, ME, "abc", { credentials: CREDS });
     expect(node(workflow, "Append Request Row").parameters.documentId.value).toBe("REPLACE_WITH_SHEET_ID");
     expect(todo.join(" ")).toMatch(/TEST_SHEET_ID/);
-    expect(workflow.nodes.some((x) => String(x.name).startsWith(SETUP_PREFIX))).toBe(false);
+    expect(helpers(workflow)).toHaveLength(0);
   });
 });
 
 describe("[TEST] copy: existing credentials", () => {
   it("attaches the owner's credentials by node type and name, with their real ids", () => {
     const { workflow, changes, todo } = ready();
-    for (const name of ["Find Recent Rows by Email", "Append Request Row", "Mark Email Sent"]) {
-      expect(node(workflow, name).credentials, name).toEqual({ googleSheetsOAuth2Api: { id: "c-sheets", name: "Google Sheets account" } });
-    }
+    for (const name of OWN_SHEETS) expect(node(workflow, name).credentials, name).toEqual({ googleSheetsOAuth2Api: { id: "c-sheets", name: "Google Sheets account" } });
     expect(node(workflow, "Send Confirmation").credentials).toEqual({ gmailOAuth2: { id: "c-gmail", name: "Spot Gmail" } });
     expect(node(workflow, "Website Form Webhook")).not.toHaveProperty("credentials");
     expect(JSON.stringify(workflow)).not.toContain("REPLACE_ME");
@@ -124,9 +135,10 @@ describe("[TEST] copy: existing credentials", () => {
     ];
     const { workflow, todo } = makeTestCopy(WF, ME, "abc", { sheet: SHEET, credentials: wrong });
     expect(workflow.nodes.every((x) => !("credentials" in x))).toBe(true);
+    expect(helpers(workflow)).toHaveLength(0);
     expect(todo.join("\n")).toMatch(/no credential named "Google Sheets account"/);
     expect(todo.join("\n")).toMatch(/no credential named "Spot Gmail"/);
-    expect(todo.join("\n")).toMatch(/Add this header row to the test sheet yourself/);
+    expect(todo.join("\n")).toContain(`Create a tab named "${SHEET.tab}" in the test sheet and add this header row yourself`);
   });
 
   it("leaves a node alone when Kai built it for a different kind of credential", () => {
@@ -138,102 +150,111 @@ describe("[TEST] copy: existing credentials", () => {
   });
 
   it("the emails still go only to the owner", () => {
-    const { workflow } = ready();
-    expect(node(workflow, "Send Confirmation").parameters.sendTo).toBe(ME);
+    expect(node(ready().workflow, "Send Confirmation").parameters.sendTo).toBe(ME);
   });
 });
 
-describe("[TEST] copy: test-sheet helper nodes", () => {
-  const H = (name: string) => `${SETUP_PREFIX} ${name}`;
+describe("[TEST] copy: helper nodes that prepare the job's tab", () => {
+  const onTab = { resource: "sheet", authentication: "oAuth2", documentId: { __rl: true, mode: "id", value: SHEET.id }, sheetName: { __rl: true, mode: "name", value: SHEET.tab } };
+  const cred = { googleSheetsOAuth2Api: { id: "c-sheets", name: "Google Sheets account" } };
 
   it("works out the columns the workflow expects, in Kai's mapping order", () => {
-    expect(expectedSheetColumns(WF)).toEqual(["Request ID", "Name", "Email", "Status", "Email Status"]);
+    expect(expectedSheetColumns(WF)).toEqual(COLUMNS);
   });
 
   it("uses only Google Sheets, IF and Set nodes (n8n blocks Google credentials in HTTP Request nodes)", () => {
-    const helpers = ready().workflow.nodes.filter((x) => String(x.name).startsWith(SETUP_PREFIX));
-    expect(helpers.map((x) => x.name)).toEqual([H("Clear old rows?"), H("Clear old rows"), H("Read header row"), H("Header row empty?"), H("Header columns"), H("Add header row")]);
-    expect(new Set(helpers.map((x) => x.type))).toEqual(new Set(["n8n-nodes-base.if", "n8n-nodes-base.googleSheets", "n8n-nodes-base.set"]));
+    const h = helpers(ready().workflow);
+    expect(h.map((x) => x.name)).toEqual([
+      SETUP.createTab, SETUP.readHeader, SETUP.headerCorrect, SETUP.clearAsked, SETUP.clearRows, SETUP.resetAsked, SETUP.clearTab, SETUP.headerColumns, SETUP.writeHeader,
+    ]);
+    expect(new Set(h.map((x) => x.type))).toEqual(new Set(["n8n-nodes-base.if", "n8n-nodes-base.googleSheets", "n8n-nodes-base.set"]));
     expect(JSON.stringify(ready().workflow)).not.toContain("httpRequest");
-    expect(JSON.stringify(ready().workflow)).not.toContain("sheets.googleapis.com");
+    expect(JSON.stringify(ready().workflow)).not.toContain("googleapis.com");
   });
 
-  it("reads row 1 with the Google Sheets node and adds the header only if it is empty", () => {
-    const { workflow, changes } = ready();
-    const onTestSheet = { resource: "sheet", authentication: "oAuth2", documentId: { __rl: true, mode: "id", value: SHEET.id }, sheetName: { __rl: true, mode: "name", value: "Sheet1" } };
-    const cred = { googleSheetsOAuth2Api: { id: "c-sheets", name: "Google Sheets account" } };
-
-    const read = node(workflow, H("Read header row"));
-    expect(read).toMatchObject({ type: "n8n-nodes-base.googleSheets", typeVersion: 4.7, credentials: cred, alwaysOutputData: true, onError: "continueRegularOutput" });
-    expect(read.parameters).toMatchObject({ ...onTestSheet, operation: "read", options: { dataLocationOnSheet: { values: { rangeDefinition: "specifyRange", headerRow: 1, firstDataRow: 1 } } } });
-
-    const empty = node(workflow, H("Header row empty?"));
-    expect(empty.type).toBe("n8n-nodes-base.if");
-    expect(empty.parameters.conditions.conditions[0]).toMatchObject({ leftValue: "={{ Object.keys($json).length === 0 }}", operator: { type: "boolean", operation: "true" } });
-
-    const cols = node(workflow, H("Header columns"));
-    expect(cols.type).toBe("n8n-nodes-base.set");
-    expect(JSON.parse(cols.parameters.jsonOutput)).toEqual({ "Request ID": "", Name: "", Email: "", Status: "", "Email Status": "" });
-
-    const add = node(workflow, H("Add header row"));
-    expect(add).toMatchObject({ type: "n8n-nodes-base.googleSheets", credentials: cred, onError: "continueRegularOutput" });
-    expect(add.parameters).toMatchObject({ ...onTestSheet, operation: "append", columns: { mappingMode: "autoMapInputData" }, options: { handlingExtraData: "insertInNewColumn" } });
-    expect(changes.join("\n")).toMatch(/add the header row \(Request ID, Name, Email, Status, Email Status\) if row 1 of the test sheet is empty/);
+  it("creates the job's tab with the Google Sheets node, tolerating 'already exists'", () => {
+    const create = node(ready().workflow, SETUP.createTab);
+    expect(create).toMatchObject({ type: "n8n-nodes-base.googleSheets", typeVersion: 4.7, credentials: cred, onError: "continueRegularOutput", alwaysOutputData: true, executeOnce: true });
+    expect(create.parameters).toMatchObject({ resource: "sheet", operation: "create", title: SHEET.tab, documentId: { __rl: true, mode: "id", value: SHEET.id } });
   });
 
-  it("clears old rows but keeps the header, only when the app asks for it", () => {
-    const { workflow, changes } = ready();
-    const ask = node(workflow, H("Clear old rows?"));
-    expect(ask.parameters.conditions.conditions[0].leftValue).toBe("={{ !!$json.query && $json.query.aiOfficeClear === '1' }}");
-    const clear = node(workflow, H("Clear old rows"));
-    expect(clear.parameters).toMatchObject({ operation: "clear", clear: "wholeSheet", keepFirstRow: true, documentId: { value: SHEET.id }, sheetName: { value: "Sheet1" } });
-    expect(clear).toMatchObject({ onError: "continueRegularOutput", alwaysOutputData: true });
-    expect(changes.join("\n")).toMatch(/clear old test rows \(the header stays\) before a happy-path run/);
+  it("reads row 1 of the tab and compares it with the exact columns the workflow expects", () => {
+    const { workflow } = ready();
+    const read = node(workflow, SETUP.readHeader);
+    expect(read).toMatchObject({ credentials: cred, alwaysOutputData: true, onError: "continueRegularOutput", executeOnce: true });
+    expect(read.parameters).toMatchObject({ ...onTab, operation: "read", options: { dataLocationOnSheet: { values: { rangeDefinition: "specifyRange", headerRow: 1, firstDataRow: 1 } } } });
+    expect(condition(workflow, SETUP.headerCorrect)).toBe(
+      `={{ Object.keys($json).filter((k) => k !== 'row_number').join('|~|') === "Request ID|~|Name|~|Email|~|Status|~|Email Status" }}`,
+    );
+  });
+
+  it("when the header is right: clears old rows but keeps the header, only if the app asks (happy path)", () => {
+    const { workflow } = ready();
+    expect(condition(workflow, SETUP.clearAsked)).toBe(`={{ $("Website Form Webhook").first().json.query?.aiOfficeClear === '1' }}`);
+    const clear = node(workflow, SETUP.clearRows);
+    expect(clear.parameters).toMatchObject({ ...onTab, operation: "clear", clear: "wholeSheet", keepFirstRow: true });
+    expect(clear).toMatchObject({ onError: "continueRegularOutput", executeOnce: true });
+  });
+
+  it("when row 1 is empty, or wrong on a happy-path run: clears the tab and writes the exact header", () => {
+    const { workflow } = ready();
+    expect(condition(workflow, SETUP.resetAsked)).toBe(
+      `={{ Object.keys($json).filter((k) => k !== 'row_number').length === 0 || $("Website Form Webhook").first().json.query?.aiOfficeClear === '1' }}`,
+    );
+    expect(node(workflow, SETUP.clearTab).parameters).toMatchObject({ ...onTab, operation: "clear", clear: "wholeSheet", keepFirstRow: false });
+    expect(JSON.parse(node(workflow, SETUP.headerColumns).parameters.jsonOutput)).toEqual({ "Request ID": "", Name: "", Email: "", Status: "", "Email Status": "" });
+    expect(Object.keys(JSON.parse(node(workflow, SETUP.headerColumns).parameters.jsonOutput))).toEqual(COLUMNS); // order matters
+    const write = node(workflow, SETUP.writeHeader);
+    expect(write).toMatchObject({ credentials: cred, onError: "continueRegularOutput", executeOnce: true });
+    expect(write.parameters).toMatchObject({ ...onTab, operation: "append", columns: { mappingMode: "autoMapInputData" }, options: { handlingExtraData: "insertInNewColumn" } });
   });
 
   it("wires the helpers as their own branch from the trigger, above the workflow, leaving its data path alone", () => {
     const { workflow } = ready();
     const c = workflow.connections as Record<string, any>;
     const to = (from: string, branch = 0) => (c[from].main[branch] ?? []).map((x: any) => x.node);
-    expect(to("Website Form Webhook")).toEqual([H("Clear old rows?"), "Find Recent Rows by Email"]);
-    expect(to(H("Clear old rows?"), 0)).toEqual([H("Clear old rows")]); // yes
-    expect(to(H("Clear old rows?"), 1)).toEqual([H("Read header row")]); // no
-    expect(to(H("Clear old rows"))).toEqual([H("Read header row")]);
-    expect(to(H("Read header row"))).toEqual([H("Header row empty?")]);
-    expect(to(H("Header row empty?"), 0)).toEqual([H("Header columns")]);
-    expect(to(H("Header row empty?"), 1)).toEqual([]);
-    expect(to(H("Header columns"))).toEqual([H("Add header row")]);
+    expect(to("Website Form Webhook")).toEqual([SETUP.createTab, "Find Recent Rows by Email"]);
+    expect(to(SETUP.createTab)).toEqual([SETUP.readHeader]);
+    expect(to(SETUP.readHeader)).toEqual([SETUP.headerCorrect]);
+    expect(to(SETUP.headerCorrect, 0)).toEqual([SETUP.clearAsked]); // header is right
+    expect(to(SETUP.headerCorrect, 1)).toEqual([SETUP.resetAsked]); // header is empty or wrong
+    expect(to(SETUP.clearAsked, 0)).toEqual([SETUP.clearRows]);
+    expect(to(SETUP.clearAsked, 1)).toEqual([]);
+    expect(to(SETUP.resetAsked, 0)).toEqual([SETUP.clearTab]);
+    expect(to(SETUP.resetAsked, 1)).toEqual([]); // wrong header on another test: left alone and reported
+    expect(to(SETUP.clearTab)).toEqual([SETUP.headerColumns]);
+    expect(to(SETUP.headerColumns)).toEqual([SETUP.writeHeader]);
     expect(c["Find Recent Rows by Email"]).toEqual(WF.connections["Find Recent Rows by Email"]);
 
     // Topmost on the canvas, so n8n (execution order v1) finishes this branch first.
     const ys = workflow.nodes.filter((x) => !String(x.name).startsWith(SETUP_PREFIX)).map((x) => (x.position as number[])[1]);
-    for (const h of workflow.nodes.filter((x) => String(x.name).startsWith(SETUP_PREFIX))) expect((h.position as number[])[1]).toBeLessThan(Math.min(...ys));
+    for (const h of helpers(workflow)) expect((h.position as number[])[1]).toBeLessThan(Math.min(...ys));
     expect(workflow.settings).toMatchObject({ executionOrder: "v1" });
     expect(new Set(workflow.nodes.map((x) => x.name)).size).toBe(workflow.nodes.length);
   });
 
-  it("with auto-mapped columns: still clears, but asks the owner to add the header", () => {
+  it("with auto-mapped columns: creates the tab and clears on request, but asks the owner to add the header", () => {
     const wf: N8nWorkflowInput = {
       ...WF,
       nodes: [WF.nodes[0], n("Append", "n8n-nodes-base.googleSheets", { operation: "append", columns: { mappingMode: "autoMapInputData", value: {} } }, sheetsCred)],
       connections: { "Website Form Webhook": { main: [[{ node: "Append", type: "main", index: 0 }]] } },
     };
     const { workflow, todo } = makeTestCopy(wf, ME, "abc", { sheet: SHEET, credentials: CREDS });
-    expect(workflow.nodes.filter((x) => String(x.name).startsWith(SETUP_PREFIX)).map((x) => x.name)).toEqual([H("Clear old rows?"), H("Clear old rows")]);
-    expect((workflow.connections as any)[H("Clear old rows?")].main).toEqual([[{ node: H("Clear old rows"), type: "main", index: 0 }], []]);
-    expect(todo.join(" ")).toMatch(/Add the header row to the test sheet yourself/);
+    expect(helpers(workflow).map((x) => x.name)).toEqual([SETUP.createTab, SETUP.clearAsked, SETUP.clearRows]);
+    expect(todo.join(" ")).toContain(`Add the header row to the tab "${SHEET.tab}" yourself`);
   });
 
-  it("a Manual-trigger workflow gets the header helpers but no clearing (nothing is posted to it)", () => {
+  it("a Manual-trigger workflow gets the tab and header helpers; clearing is never requested", () => {
     const wf: N8nWorkflowInput = {
       ...WF,
       nodes: [n("Go", "n8n-nodes-base.manualTrigger"), WF.nodes[2]],
       connections: { Go: { main: [[{ node: "Append Request Row", type: "main", index: 0 }]] } },
     };
     const { workflow } = makeTestCopy(wf, ME, "abc", { sheet: SHEET, credentials: CREDS });
-    const names = workflow.nodes.map((x) => String(x.name)).filter((x) => x.startsWith(SETUP_PREFIX));
-    expect(names).toEqual([H("Read header row"), H("Header row empty?"), H("Header columns"), H("Add header row")]);
-    expect((workflow.connections as any).Go.main[0][0].node).toBe(H("Read header row"));
+    expect(helpers(workflow)).toHaveLength(9);
+    expect((workflow.connections as any).Go.main[0][0].node).toBe(SETUP.createTab);
+    expect(condition(workflow, SETUP.clearAsked)).toBe("={{ false }}");
+    expect(condition(workflow, SETUP.resetAsked)).toBe("={{ Object.keys($json).filter((k) => k !== 'row_number').length === 0 || false }}");
   });
 
   it("adds no helper nodes when the workflow has no Google Sheets node", () => {
@@ -247,19 +268,113 @@ describe("[TEST] copy: live safety re-check with a test sheet", () => {
     expect(unsafeNodes(ready().workflow, ME, { sheet: SHEET })).toEqual([]);
   });
 
-  it("refuses a Sheets node pointed back at another spreadsheet, helper or not", () => {
+  it("refuses a Sheets node on another spreadsheet or on another job's tab, helper or not", () => {
     const wf = ready().workflow;
     node(wf, "Append Request Row").parameters.documentId = rl("1ClientRealSheet000000000000000000000000000", "id");
     expect(unsafeNodes(wf, ME, { sheet: SHEET }).join(" ")).toMatch(/"Append Request Row" points at a spreadsheet that is not your test sheet/);
+
     const wf2 = ready().workflow;
-    node(wf2, `${SETUP_PREFIX} Clear old rows`).parameters.documentId = rl("1ClientRealSheet000000000000000000000000000", "id");
-    expect(unsafeNodes(wf2, ME, { sheet: SHEET }).join(" ")).toMatch(/Clear old rows" points at a spreadsheet that is not your test sheet/);
+    node(wf2, "Mark Email Sent").parameters.sheetName = rl("TEST other-client 1234", "name");
+    expect(unsafeNodes(wf2, ME, { sheet: SHEET }).join(" ")).toMatch(/"Mark Email Sent" points at the tab "TEST other-client 1234", not this job's test tab/);
+
+    const wf3 = ready().workflow;
+    node(wf3, SETUP.clearTab).parameters.sheetName = rl("Sheet1", "name");
+    expect(unsafeNodes(wf3, ME, { sheet: SHEET }).join(" ")).toMatch(/Clear whole tab" points at the tab "Sheet1"/);
+
+    const wf4 = ready().workflow;
+    node(wf4, SETUP.createTab).parameters.title = "Something else";
+    expect(unsafeNodes(wf4, ME, { sheet: SHEET }).join(" ")).toMatch(/would create a tab that is not this job's test tab/);
   });
 
   it("refuses every write HTTP call, whatever it is named", () => {
     const wf = ready().workflow;
     wf.nodes.push(n(`${SETUP_PREFIX} Sneaky`, "n8n-nodes-base.httpRequest", { method: "POST", url: `https://sheets.googleapis.com/v4/spreadsheets/${SHEET.id}/values/A1` }));
     expect(unsafeNodes(wf, ME, { sheet: SHEET }).join(" ")).toMatch(/Sneaky.*HTTP POST/);
+  });
+});
+
+describe("Rosa reports a test sheet header mismatch", () => {
+  const out = (...json: object[]) => [{ executionStatus: "success", data: { main: [json.map((j) => ({ json: j }))] } }];
+  const exec = (runData: object, extra: object = {}, status = "success"): N8nExecution =>
+    ({ id: "58", status, data: { resultData: { runData, ...extra } } }) as N8nExecution;
+  const header = (cols: string[]) => Object.fromEntries([["row_number", "row_number"], ...cols.map((c) => [c, c])]);
+  const expectFor = (test: string) => buildExpectations(WF, test, { name: "Test Patient", email: "t@example.com" }, [{ kind: "happy_path", payloadFile: "happy-path.json" }], SHEET);
+  const DENTAL_WU = ["Request ID", "Submitted At", "Name", "Phone", "Email", "Status", "Email Status", "Notes"];
+
+  it("every test knows the expected header and the job's tab", () => {
+    expect(expectFor("missing-phone.json")).toMatchObject({ happyPath: false, sheetColumns: COLUMNS, sheetTab: SHEET.tab });
+    expect(expectFor("happy-path.json")).toMatchObject({ happyPath: true, sheetColumns: COLUMNS, sheetTab: SHEET.tab });
+    expect(buildExpectations(WF, "happy-path.json", {}, [])).not.toHaveProperty("sheetColumns"); // no test sheet configured
+  });
+
+  it("the exact failure from Phase 6: old header in the tab, n8n says 'Column names were updated'", () => {
+    const ex = exec(
+      {
+        "Website Form Webhook": out({ body: {} }),
+        [SETUP.createTab]: out({}),
+        [SETUP.readHeader]: out(header(DENTAL_WU), { row_number: 2, "Request ID": "53" }),
+        [SETUP.headerCorrect]: [{ data: { main: [[], [{ json: header(DENTAL_WU) }]] } }],
+        [SETUP.resetAsked]: [{ data: { main: [[], [{ json: header(DENTAL_WU) }]] } }],
+        "Append Request Row": [{ executionStatus: "error", error: { message: "Column names were updated after the node's setup" } }],
+      },
+      { lastNodeExecuted: "Append Request Row", error: { message: "Column names were updated after the node's setup", node: { name: "Append Request Row" } } },
+      "error",
+    );
+    const r = judgeExecution("missing-phone.json", ex, "now", expectFor("missing-phone.json"));
+    expect(r).toMatchObject({ status: "fail", failedNode: "Append Request Row" });
+    expect(r.message).toBe(
+      `Test sheet header mismatch in the tab "${SHEET.tab}". ` +
+        "Expected columns: Request ID, Name, Email, Status, Email Status. " +
+        "Actual columns: Request ID, Submitted At, Name, Phone, Email, Status, Email Status, Notes. " +
+        'Run the happy-path test to reset the tab, or correct row 1 yourself. (Stopped at "Append Request Row".)',
+    );
+  });
+
+  it("reports a mismatch even when no node errored (a wrong header would silently misplace data)", () => {
+    const ex = exec({ "Website Form Webhook": out({}), [SETUP.readHeader]: out(header(["Name", "Email"])), "Append Request Row": out({ Name: "x" }) });
+    const r = judgeExecution("missing-phone.json", ex, "now", expectFor("missing-phone.json"));
+    expect(r.status).toBe("fail");
+    expect(r.message).toContain("Test sheet header mismatch");
+    expect(r.message).toContain("Actual columns: Name, Email.");
+  });
+
+  it("order matters: the same columns in a different order are a mismatch", () => {
+    const ex = exec({ [SETUP.readHeader]: out(header([...COLUMNS].reverse())), "Append Request Row": out({}) });
+    expect(judgeExecution("missing-phone.json", ex, "now", expectFor("missing-phone.json")).message).toContain("Test sheet header mismatch");
+  });
+
+  it("no mismatch when the header is right, or when the happy-path run rewrote it", () => {
+    const right = exec({ [SETUP.createTab]: out({}), [SETUP.readHeader]: out(header(COLUMNS)), "Append Request Row": out({ Name: "x" }) });
+    expect(judgeExecution("missing-phone.json", right, "now", expectFor("missing-phone.json")).status).toBe("pass");
+
+    const reset = exec({
+      [SETUP.readHeader]: out(header(DENTAL_WU)),
+      [SETUP.clearTab]: out({}),
+      [SETUP.headerColumns]: out({}),
+      [SETUP.writeHeader]: out({}),
+      "Append Request Row": out({ Name: "Test Patient", Email: "t@example.com" }),
+      "Send Confirmation": out({ id: "m1" }),
+    });
+    const r = judgeExecution("happy-path.json", reset, "now", expectFor("happy-path.json"));
+    expect(r.status).toBe("pass");
+    expect(r.message).not.toContain("mismatch");
+  });
+
+  it("an empty tab or an unreadable header is not called a mismatch on its own", () => {
+    const empty = exec({ [SETUP.readHeader]: out({}), [SETUP.writeHeader]: out({}), "Append Request Row": out({}) });
+    expect(judgeExecution("missing-phone.json", empty, "now", expectFor("missing-phone.json")).status).toBe("pass");
+    const unreadable = exec({ [SETUP.readHeader]: out({ error: "Sheet not found" }), "Append Request Row": out({}) });
+    const r = judgeExecution("missing-phone.json", unreadable, "now", expectFor("missing-phone.json"));
+    expect(r.status).toBe("pass");
+    expect(r.message).toMatch(/helper ".*Read header row" failed \(Sheet not found\)/);
+  });
+
+  it("'tab already exists' from the create step is expected and never mentioned", () => {
+    const ex = exec({ [SETUP.createTab]: out({ error: "A sheet with the name already exists" }), [SETUP.readHeader]: out(header(COLUMNS)), "Append Request Row": out({}) });
+    const r = judgeExecution("missing-phone.json", ex, "now", expectFor("missing-phone.json"));
+    expect(r.status).toBe("pass");
+    expect(r.message).not.toMatch(/helper|already exists/);
+    expect(r.nodesRun).toEqual(["Append Request Row"]);
   });
 });
 
@@ -294,8 +409,8 @@ function fakeN8n(credentials: N8nCredential[] = CREDS) {
   return { client, store, log };
 }
 
-function builtJob(db: DB) {
-  const client = createClient(db, "Dental Wu");
+function builtJob(db: DB, clientName = "Dental Wu") {
+  const client = createClient(db, clientName);
   const job = createJob(db, client.id, "Appointment form");
   const done = (agent: string, out: unknown) => insertRun(db, { job_id: job.id, agent_id: agent, status: "done", output_json: JSON.stringify(out), finished_at: new Date().toISOString() });
   done("maya", SAMPLE_BRIEF);
@@ -307,20 +422,43 @@ function builtJob(db: DB) {
 }
 
 describe("uploading a fresh [TEST] copy", () => {
-  it("reads credentials, uploads a ready-to-run copy, and stores what was done", async () => {
+  it("uses the job's own tab by default, attaches credentials, and stores what was done", async () => {
     const db = openDb(":memory:");
-    const job = builtJob(db);
+    const job = builtJob(db, "Bright Smile Dental");
     const f = fakeN8n();
-    const tr = await createTestCopy(db, job.id, f.client, ME, SHEET);
+    process.env.TEST_SHEET_ID = SHEET.id;
+    try {
+      const tr = await createTestCopy(db, job.id, f.client, ME);
+      const tab = `TEST bright-smile-dental ${job.id.slice(0, 4)}`;
+      expect(f.log).toEqual(["listCredentials", "create wf1"]);
+      const saved = f.store.get("wf1")!;
+      expect(saved.name).toBe("[TEST] Dental Wu: Appointment form");
+      for (const name of OWN_SHEETS) expect(node(saved, name).parameters.sheetName.value, name).toBe(tab);
+      expect(node(saved, SETUP.createTab).parameters.title).toBe(tab);
+      expect(node(saved, "Append Request Row")).toMatchObject({ credentials: { googleSheetsOAuth2Api: { id: "c-sheets", name: "Google Sheets account" } } });
+      expect(helpers(saved)).toHaveLength(9);
+      expect(tr.todo).toEqual([]);
+      expect(getFlow(db, job.id).testRun).toMatchObject({ workflowId: "wf1", todo: [] });
+    } finally {
+      delete process.env.TEST_SHEET_ID;
+    }
+  });
 
-    expect(f.log).toEqual(["listCredentials", "create wf1"]);
-    const saved = f.store.get("wf1")!;
-    expect(saved.name).toBe("[TEST] Dental Wu: Appointment form");
-    expect(node(saved, "Append Request Row")).toMatchObject({ credentials: { googleSheetsOAuth2Api: { id: "c-sheets", name: "Google Sheets account" } } });
-    expect(node(saved, "Append Request Row").parameters.documentId.value).toBe(SHEET.id);
-    expect(saved.nodes.filter((x) => String(x.name).startsWith(SETUP_PREFIX))).toHaveLength(6);
-    expect(tr.todo).toEqual([]);
-    expect(getFlow(db, job.id).testRun).toMatchObject({ workflowId: "wf1", todo: [] });
+  it("two jobs get two different tabs", async () => {
+    const db = openDb(":memory:");
+    const a = builtJob(db, "Clinic A");
+    const b = builtJob(db, "Clinic B");
+    const f = fakeN8n();
+    process.env.TEST_SHEET_ID = SHEET.id;
+    try {
+      await createTestCopy(db, a.id, f.client, ME);
+      await createTestCopy(db, b.id, f.client, ME);
+      const tabs = ["wf1", "wf2"].map((id) => node(f.store.get(id)!, "Append Request Row").parameters.sheetName.value);
+      expect(tabs[0]).toBe(`TEST clinic-a ${a.id.slice(0, 4)}`);
+      expect(tabs[1]).toBe(`TEST clinic-b ${b.id.slice(0, 4)}`);
+    } finally {
+      delete process.env.TEST_SHEET_ID;
+    }
   });
 
   it("deletes the job's previous [TEST] copy first and clears old results", async () => {
@@ -330,7 +468,6 @@ describe("uploading a fresh [TEST] copy", () => {
     await createTestCopy(db, job.id, f.client, ME, SHEET);
     const flow = getFlow(db, job.id);
     flow.testRun!.results["happy-path.json"] = { status: "pass", message: "old", executionId: "1", failedNode: null, nodesRun: [], at: "x" };
-    const { setFlow } = await import("@/lib/db");
     setFlow(db, job.id, flow);
 
     const tr = await createTestCopy(db, job.id, f.client, ME, SHEET);
@@ -356,7 +493,7 @@ describe("uploading a fresh [TEST] copy", () => {
     expect(tr.todo!.join("\n")).toMatch(/Pick a credential by hand/);
   });
 
-  it("re-checks the live copy against the test sheet before sending a payload", async () => {
+  it("re-checks the live copy against the test sheet and tab before sending a payload", async () => {
     const db = openDb(":memory:");
     const job = builtJob(db);
     const f = fakeN8n();

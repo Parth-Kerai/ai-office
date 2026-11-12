@@ -69,8 +69,7 @@ node --version
    | `N8N_BASE_URL=` | Your n8n address, for example `https://yourname.app.n8n.cloud` |
    | `N8N_API_KEY=` | In n8n: Settings → n8n API → Create an API key |
    | `OWNER_TEST_EMAIL=` | Your own email. Test runs only ever send email to this address. |
-   | `TEST_SHEET_ID=` | The long code in the address of a Google Sheet you keep for tests |
-   | `TEST_SHEET_TAB=` | The tab name in that sheet (default `Sheet1`) |
+   | `TEST_SHEET_ID=` | The long code in the address of a Google Sheet you keep for tests. Each job gets its own tab in it, created for you. |
    | `OPENAI_API_KEY=` | Optional. Not used yet. |
 
 4. Check the keys work (values are never printed):
@@ -106,7 +105,7 @@ Changes to `.env` are picked up while the app runs. After changing a file in `co
 6. **Build and checks.** Kai builds the workflow and Rosa reviews it, up to three rounds. Then Omar reviews security, and Priya and Leo write the documents and the proposal. If Kai and Rosa can't agree, you choose: deliver as is, or give Kai guidance.
 7. **Answer questions.** If a character shows "waiting for you", the bottom bar shows their question. Type your answer there.
 8. **Push to n8n.** When the job is done, click **Push to my n8n**. The workflow is uploaded switched off, and you get a link. The app never switches a workflow on.
-9. **Test it.** Click **Test run**, then **Upload [TEST] copy**. Open the link, click **Execute workflow** in n8n, then press **Send** next to a test in the app. You get PASS or FAIL for each test. Repeat "Execute workflow" then "Send" for each one.
+9. **Test it.** Click **Test run**, then **Upload [TEST] copy**. Open the link, click **Execute workflow** in n8n, then press **Send** next to a test in the app. You get PASS or FAIL for each test. Repeat "Execute workflow" then "Send" for each one. Run **happy-path first**: it prepares the job's tab in your test sheet (named like `TEST bright-smile-dental 2cb9`) with the right header and clears old test rows.
 10. **Deliver.** Click **Download package** for a zip of everything, and **Proposal PDF** → **Export as PDF** for the proposal.
 
 Click any character at any time to read their latest work, see their history, or chat with them about the job. Chat answers questions; to change their work, use **Request changes** at an approval step. Click **Sam** for the job log and the cost per agent.
@@ -143,7 +142,7 @@ n8n hosting and any apps the workflow uses are separate.
 - It deletes only its own test copies: workflows whose name starts with `[TEST]`.
 - Kai may only use node types listed in `knowledge\n8n-node-catalog.json`, which comes from your own n8n.
 - Workflows contain no passwords or tokens, only credential placeholders.
-- Test runs: only workflows that start with a Webhook or Manual trigger; every email goes to your own address; messaging nodes are switched off; Google Sheets nodes use only your test sheet. The app re-checks this in n8n before every test.
+- Test runs: only workflows that start with a Webhook or Manual trigger; every email goes to your own address; messaging nodes are switched off; Google Sheets nodes use only that job's own tab in your test sheet. The app re-checks this in n8n before every test.
 
 ## When something goes wrong
 
@@ -155,6 +154,7 @@ n8n hosting and any apps the workflow uses are separate.
 | An agent "hit a problem" | Read the message, then click **Try again**. |
 | Keys rejected | Run `npm run check:keys`. It says which key failed and how to fix it. |
 | The mic shows a red message | The message says what to do. The code in brackets, such as `(not-allowed)`, names the problem. |
+| Test says "Test sheet header mismatch" | The job's tab has different columns than the workflow expects. Run the happy-path test: it resets the tab. |
 | Test says "n8n isn't listening" | In n8n, click **Execute workflow** on the [TEST] workflow, then press **Send** again within about two minutes. |
 | "Export as PDF" fails | The app uses Microsoft Edge or Google Chrome to make the PDF. Click **Preview**, then press `Ctrl+P` and choose "Save as PDF". |
 | Push to n8n fails with "additional properties" | Your n8n version changed. Run `npm run n8n:openapi` and tell the developer. |

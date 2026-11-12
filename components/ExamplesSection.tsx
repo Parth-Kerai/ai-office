@@ -113,8 +113,8 @@ export function ExamplesSection({ ownerEmailSet, testSheetSet }: { ownerEmailSet
         </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
           <p className="text-sm text-muted">
-            Test copies read and write only your test spreadsheet, set as <code className="rounded bg-paper px-1">TEST_SHEET_ID</code> (tab:{" "}
-            <code className="rounded bg-paper px-1">TEST_SHEET_TAB</code>, default Sheet1). Credentials attached by name are listed in{" "}
+            Test copies read and write only your test spreadsheet, set as <code className="rounded bg-paper px-1">TEST_SHEET_ID</code>. Each job gets its
+            own tab there, created for you. Credentials attached by name are listed in{" "}
             <code className="rounded bg-paper px-1">config/test-run.ts</code>.
           </p>
           <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${testSheetSet ? "bg-emerald-50 text-emerald-700" : "bg-paper text-muted"}`}>

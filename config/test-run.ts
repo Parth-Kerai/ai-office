@@ -11,5 +11,5 @@ export const TEST_CREDENTIALS: Array<{ nodeTypes: string[]; credentialType: stri
   { nodeTypes: ["n8n-nodes-base.gmail"], credentialType: "gmailOAuth2", name: "Spot Gmail" },
 ];
 
-/** Tab used in the test sheet when TEST_SHEET_TAB is not set in .env. */
-export const DEFAULT_TEST_SHEET_TAB = "Sheet1";
+// Each job gets its own tab in the test sheet (TEST_SHEET_ID in .env), named
+// "TEST <client> <first 4 characters of the job id>". The app creates it.

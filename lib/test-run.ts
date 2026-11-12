@@ -207,15 +207,17 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   // Test-sheet housekeeping: helper nodes on their own branch from the trigger.
   const sheetCred = (opts.credentials ?? []).find((c) => c.type === SHEETS_CRED && TEST_CREDENTIALS.some((r) => r.credentialType === SHEETS_CRED && r.name === c.name));
   if (opts.sheet && sheetNodes.length) {
+    const usable = columns.length > 0 && columns.every((c) => !c.includes("{{") && !c.includes("}}"));
     if (!sheetCred) {
-      todo.push(`Add this header row to the test sheet yourself (no Google Sheets credential to do it with): ${columns.join(", ") || "the columns the workflow uses"}.`);
+      todo.push(`Create a tab named "${opts.sheet.tab}" in the test sheet and add this header row yourself (no Google Sheets credential to do it with): ${columns.join(", ") || "the columns the workflow uses"}.`);
     } else {
-      addSheetSetup(copy, trigger, kind, opts.sheet, columns, sheetCred);
-      if (kind === "webhook") changes.push(`Added helper nodes ("${SETUP_PREFIX} …") that clear old test rows (the header stays) before a happy-path run.`);
-      if (columns.length) {
-        changes.push(`Added helper nodes ("${SETUP_PREFIX} …") that add the header row (${columns.join(", ")}) if row 1 of the test sheet is empty. They run before the rest of the workflow.`);
+      addSheetSetup(copy, trigger, kind, opts.sheet, usable ? columns : [], sheetCred);
+      changes.push(`This job has its own tab in the test sheet: "${opts.sheet.tab}". Helper nodes ("${SETUP_PREFIX} …") create it if it is missing.`);
+      if (usable) {
+        changes.push(`The helpers write this header row into the tab when it is empty${kind === "webhook" ? ", or wrong at the start of a happy-path run" : ""}: ${columns.join(", ")}.`);
+        if (kind === "webhook") changes.push("Before a happy-path run the helpers clear old test rows and keep the header.");
       } else {
-        todo.push("Add the header row to the test sheet yourself: the workflow maps columns automatically, so the app can't tell which columns it expects.");
+        todo.push(`Add the header row to the tab "${opts.sheet.tab}" yourself: the app can't tell which columns this workflow expects.`);
       }
     }
   }
@@ -227,28 +229,44 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   return { workflow: copy, trigger: kind, webhookPath, httpMethod, changes, todo };
 }
 
+/** Names of the helper nodes (also used when judging a run). */
+export const SETUP = {
+  createTab: `${SETUP_PREFIX} Create test tab`,
+  readHeader: `${SETUP_PREFIX} Read header row`,
+  headerCorrect: `${SETUP_PREFIX} Header correct?`,
+  clearAsked: `${SETUP_PREFIX} Clear old rows?`,
+  clearRows: `${SETUP_PREFIX} Clear old rows`,
+  resetAsked: `${SETUP_PREFIX} Reset tab?`,
+  clearTab: `${SETUP_PREFIX} Clear whole tab`,
+  headerColumns: `${SETUP_PREFIX} Header columns`,
+  writeHeader: `${SETUP_PREFIX} Write header row`,
+} as const;
+
 /**
  * Adds the housekeeping branch, built only from Google Sheets, IF and Set
  * nodes (n8n blocks Google credentials inside HTTP Request nodes):
  *
- *   trigger → Clear old rows? ─yes→ Clear old rows ─┐
- *                             └no──────────────────→ Read header row → Header row empty? ─yes→ Header columns → Add header row
+ *   trigger → Create test tab → Read header row → Header correct?
+ *     yes → Clear old rows? ─yes→ Clear old rows (header kept)
+ *     no  → Reset tab?      ─yes→ Clear whole tab → Header columns → Write header row
+ *
+ * "Clear old rows?" is yes when the app asked for it (happy-path run).
+ * "Reset tab?" is yes when row 1 is empty, or when the header is wrong and
+ * the app asked for a clean start. A wrong header on any other run is left
+ * alone and reported as a header mismatch.
  *
  * The branch hangs off the trigger and sits above every other node: with
- * execution order v1, n8n finishes the topmost branch first, so the sheet is
+ * execution order v1, n8n finishes the topmost branch first, so the tab is
  * ready before the workflow's own Sheets nodes run. The workflow's own data
- * path is untouched. Every helper continues on error.
+ * path is untouched. Every Sheets helper continues on error.
  */
 function addSheetSetup(copy: N8nWorkflowInput, trigger: Node, kind: "webhook" | "manual", sheet: TestSheet, columns: string[], cred: N8nCredential): void {
   const nodes = copy.nodes as Node[];
   const [tx, ty] = trigger.position ?? [0, 0];
-  const top = Math.min(ty, ...nodes.map((n) => n.position?.[1] ?? 0)) - 320;
+  const top = Math.min(ty, ...nodes.map((n) => n.position?.[1] ?? 0)) - 480;
   const credentials = { [SHEETS_CRED]: { id: cred.id, name: cred.name } };
-  const onSheet = {
-    resource: "sheet", authentication: "oAuth2",
-    documentId: { __rl: true, mode: "id", value: sheet.id },
-    sheetName: { __rl: true, mode: "name", value: sheet.tab },
-  };
+  const doc = { __rl: true, mode: "id", value: sheet.id };
+  const onTab = { resource: "sheet", authentication: "oAuth2", documentId: doc, sheetName: { __rl: true, mode: "name", value: sheet.tab } };
   const isTrue = (id: string, expression: string) => ({
     conditions: {
       options: { caseSensitive: true, leftValue: "", typeValidation: "strict", version: 2 },
@@ -257,63 +275,63 @@ function addSheetSetup(copy: N8nWorkflowInput, trigger: Node, kind: "webhook" | 
     },
     options: {},
   });
-  const name = (s: string) => `${SETUP_PREFIX} ${s}`;
-  const link = (to: string) => [{ node: name(to), type: "main", index: 0 }];
+  const sheetsNode = (id: string, name: string, x: number, y: number, parameters: Record<string, unknown>, extra: Record<string, unknown> = {}): Node => ({
+    id, name, type: SHEETS, typeVersion: 4.7, position: [tx + x, top + y], credentials, parameters, onError: "continueRegularOutput", alwaysOutputData: true, ...extra,
+  });
+  const ifNode = (id: string, name: string, x: number, y: number, expression: string): Node => ({
+    id, name, type: "n8n-nodes-base.if", typeVersion: 2.4, position: [tx + x, top + y], parameters: isTrue(id, expression),
+  });
+  const to = (name: string) => [{ node: name, type: "main", index: 0 }];
   const conns = copy.connections as Record<string, { main?: Array<Array<{ node: string; type: string; index: number }>> }>;
-  const withHeader = columns.length > 0;
-  const first = kind === "webhook" ? "Clear old rows?" : withHeader ? "Read header row" : null;
-  if (!first) return;
-  let x = tx;
-  const at = (): [number, number] => [(x += 220), top];
 
-  if (kind === "webhook") {
-    nodes.push(
-      {
-        id: "test-setup-clear-q", name: name("Clear old rows?"), type: "n8n-nodes-base.if", typeVersion: 2.4, position: at(),
-        // The app adds ?aiOfficeClear=1 to the test call for a happy-path run only.
-        parameters: isTrue("test-setup-clear", `={{ !!$json.query && $json.query.${CLEAR_PARAM} === '1' }}`),
-      },
-      {
-        id: "test-setup-clear", name: name("Clear old rows"), type: SHEETS, typeVersion: 4.7, position: at(), credentials,
-        parameters: { ...onSheet, operation: "clear", clear: "wholeSheet", keepFirstRow: true },
-        onError: "continueRegularOutput", alwaysOutputData: true,
-      },
-    );
-    conns[name("Clear old rows?")] = { main: [link("Clear old rows"), withHeader ? link("Read header row") : []] };
-    if (withHeader) conns[name("Clear old rows")] = { main: [link("Read header row")] };
-  }
+  // The app adds ?aiOfficeClear=1 to the test call for a happy-path run only.
+  const asked = kind === "webhook" ? `$(${JSON.stringify(trigger.name)}).first().json.query?.${CLEAR_PARAM} === '1'` : "false";
+  const headerKeys = "Object.keys($json).filter((k) => k !== 'row_number')";
+  const SEP = "|~|";
+  // "Read header row" returns every row in the tab; the steps after it must still run only once.
+  const once = { executeOnce: true };
 
-  if (withHeader) {
+  nodes.push(sheetsNode("test-setup-create", SETUP.createTab, 220, 0, { resource: "sheet", operation: "create", authentication: "oAuth2", documentId: doc, title: sheet.tab, options: {} }, { executeOnce: true }));
+
+  if (columns.length === 0) {
+    // Columns unknown: only make sure the tab exists and clear old rows when asked.
+    if (kind === "webhook") {
+      nodes.push(
+        ifNode("test-setup-clear-q", SETUP.clearAsked, 440, 0, `={{ ${asked} }}`),
+        sheetsNode("test-setup-clear", SETUP.clearRows, 660, 0, { ...onTab, operation: "clear", clear: "wholeSheet", keepFirstRow: true }, once),
+      );
+      conns[SETUP.createTab] = { main: [to(SETUP.clearAsked)] };
+      conns[SETUP.clearAsked] = { main: [to(SETUP.clearRows), []] };
+    }
+  } else {
     nodes.push(
+      // Row 1 read as data: its keys are the tab's real column names; nothing comes back when row 1 is empty.
+      sheetsNode("test-setup-read", SETUP.readHeader, 440, 0, { ...onTab, operation: "read", options: { dataLocationOnSheet: { values: { rangeDefinition: "specifyRange", headerRow: 1, firstDataRow: 1 } } } }, { executeOnce: true }),
+      ifNode("test-setup-correct-q", SETUP.headerCorrect, 660, 0, `={{ ${headerKeys}.join('${SEP}') === ${JSON.stringify(columns.join(SEP))} }}`),
+      ifNode("test-setup-clear-q", SETUP.clearAsked, 880, -100, `={{ ${asked} }}`),
+      sheetsNode("test-setup-clear", SETUP.clearRows, 1100, -100, { ...onTab, operation: "clear", clear: "wholeSheet", keepFirstRow: true }, once),
+      ifNode("test-setup-reset-q", SETUP.resetAsked, 880, 100, `={{ ${headerKeys}.length === 0 || ${asked} }}`),
+      sheetsNode("test-setup-clear-tab", SETUP.clearTab, 1100, 100, { ...onTab, operation: "clear", clear: "wholeSheet", keepFirstRow: false }, once),
       {
-        id: "test-setup-read", name: name("Read header row"), type: SHEETS, typeVersion: 4.7, position: at(), credentials,
-        // Row 1 read as data: nothing comes back only when row 1 is empty.
-        parameters: { ...onSheet, operation: "read", options: { dataLocationOnSheet: { values: { rangeDefinition: "specifyRange", headerRow: 1, firstDataRow: 1 } } } },
-        onError: "continueRegularOutput", alwaysOutputData: true, executeOnce: true,
-      },
-      {
-        id: "test-setup-empty-q", name: name("Header row empty?"), type: "n8n-nodes-base.if", typeVersion: 2.4, position: at(),
-        parameters: isTrue("test-setup-empty", "={{ Object.keys($json).length === 0 }}"),
-      },
-      {
-        id: "test-setup-cols", name: name("Header columns"), type: "n8n-nodes-base.set", typeVersion: 3.4, position: at(),
+        id: "test-setup-cols", name: SETUP.headerColumns, type: "n8n-nodes-base.set", typeVersion: 3.4, position: [tx + 1320, top + 100],
         // One item whose keys are the column names (blank values).
         parameters: { mode: "raw", jsonOutput: JSON.stringify(Object.fromEntries(columns.map((c) => [c, ""]))), options: {} },
+        executeOnce: true,
       },
-      {
-        id: "test-setup-write", name: name("Add header row"), type: SHEETS, typeVersion: 4.7, position: at(), credentials,
-        // On an empty sheet, appending with automatic mapping writes the item's keys as the header row.
-        parameters: { ...onSheet, operation: "append", columns: { mappingMode: "autoMapInputData", value: {}, matchingColumns: [], schema: [] }, options: { handlingExtraData: "insertInNewColumn" } },
-        onError: "continueRegularOutput",
-      },
+      // On an empty tab, appending with automatic mapping writes the item's keys as the header row.
+      sheetsNode("test-setup-write", SETUP.writeHeader, 1540, 100, { ...onTab, operation: "append", columns: { mappingMode: "autoMapInputData", value: {}, matchingColumns: [], schema: [] }, options: { handlingExtraData: "insertInNewColumn" } }, { alwaysOutputData: false, ...once }),
     );
-    conns[name("Read header row")] = { main: [link("Header row empty?")] };
-    conns[name("Header row empty?")] = { main: [link("Header columns"), []] };
-    conns[name("Header columns")] = { main: [link("Add header row")] };
+    conns[SETUP.createTab] = { main: [to(SETUP.readHeader)] };
+    conns[SETUP.readHeader] = { main: [to(SETUP.headerCorrect)] };
+    conns[SETUP.headerCorrect] = { main: [to(SETUP.clearAsked), to(SETUP.resetAsked)] };
+    conns[SETUP.clearAsked] = { main: [to(SETUP.clearRows), []] };
+    conns[SETUP.resetAsked] = { main: [to(SETUP.clearTab), []] };
+    conns[SETUP.clearTab] = { main: [to(SETUP.headerColumns)] };
+    conns[SETUP.headerColumns] = { main: [to(SETUP.writeHeader)] };
   }
 
   const out = ((conns[trigger.name] ??= {}).main ??= [[]]);
-  (out[0] ??= []).unshift({ node: name(first), type: "main", index: 0 });
+  (out[0] ??= []).unshift({ node: SETUP.createTab, type: "main", index: 0 });
 }
 
 /**
@@ -338,6 +356,13 @@ export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string, opts: { 
       const doc = n.parameters?.documentId as { value?: unknown } | string | undefined;
       const id = typeof doc === "string" ? doc : String(doc?.value ?? "");
       if (id !== opts.sheet.id) problems.push(`"${n.name}" points at a spreadsheet that is not your test sheet.`);
+      else if (n.parameters?.operation !== "create") {
+        const tab = n.parameters?.sheetName as { value?: unknown } | string | undefined;
+        const name = typeof tab === "string" ? tab : String(tab?.value ?? "");
+        if (name !== opts.sheet.tab) problems.push(`"${n.name}" points at the tab "${name}", not this job's test tab "${opts.sheet.tab}".`);
+      } else if (String(n.parameters?.title ?? "") !== opts.sheet.tab) {
+        problems.push(`"${n.name}" would create a tab that is not this job's test tab.`);
+      }
     }
   }
   if (live.name && !live.name.startsWith("[TEST]")) problems.push("The workflow's name no longer starts with [TEST].");
@@ -374,6 +399,9 @@ export interface TestExpectations {
   rowNodes: string[];
   /** Contact details sent in the payload that the new row must contain. */
   rowValues: Array<{ field: string; value: string }>;
+  /** The header the workflow's Sheets nodes expect, and the tab it is checked against (when a test sheet is set). */
+  sheetColumns?: string[];
+  sheetTab?: string;
 }
 
 const CONTACT_FIELD = /name|phone|mobile|tel|email/i;
@@ -395,11 +423,13 @@ export function buildExpectations(
   test: string,
   payload: unknown,
   testCases: Array<{ kind: string; payloadFile: string | null; mustRunNodes?: string[] }> = [],
+  sheet?: TestSheet,
 ): TestExpectations {
   const mine = testCases.filter((t) => t.payloadFile === test);
   const happyCase = mine.find((t) => t.kind === "happy_path");
   const happyPath = !!happyCase || (mine.length === 0 && /happy/i.test(test));
-  if (!happyPath) return { happyPath, mustRun: [], rowNodes: [], rowValues: [] };
+  const header = sheet ? { sheetColumns: expectedSheetColumns(original), sheetTab: sheet.tab } : {};
+  if (!happyPath) return { happyPath, mustRun: [], rowNodes: [], rowValues: [], ...header };
 
   const nodes = original.nodes as Node[];
   const named = (happyCase?.mustRunNodes ?? []).filter((n) => nodes.some((x) => x.name === n));
@@ -411,6 +441,7 @@ export function buildExpectations(
     mustRun: named.length ? named : customerEmails,
     rowNodes: nodes.filter((n) => n.disabled !== true && appendsRow(n)).map((n) => n.name),
     rowValues: contactValues(webhookRequest(payload).body),
+    ...header,
   };
 }
 
@@ -447,19 +478,43 @@ export function judgeExecution(test: string, ex: N8nExecution, now = new Date().
     return undefined;
   };
   const errors = Object.entries(runData)
+    // "Create test tab" fails on every run after the first (the tab exists): that is expected.
+    .filter(([name]) => name !== SETUP.createTab)
     .map(([name, runs]) => ({ name, error: runs.find((r) => r.error)?.error ?? continuedError(runs) }))
     .filter((x) => x.error);
   // A node that failed but continued (onError) still counts as a failure of the test.
   const nodeError = errors.find((x) => !x.name.startsWith(SETUP_PREFIX));
   const setupError = errors.find((x) => x.name.startsWith(SETUP_PREFIX));
   const setupNote = setupError
-    ? ` Note: the test-sheet helper "${setupError.name}" failed (${setupError.error?.message ?? "error"}). Check the test sheet's header row and old rows yourself.`
+    ? ` Note: the test-sheet helper "${setupError.name}" failed (${setupError.error?.message ?? "error"}). Check the job's tab in the test sheet yourself.`
     : "";
   const base = { test, executionId: ex.id ?? null, nodesRun, at: now };
   const last = result?.lastNodeExecuted && !result.lastNodeExecuted.startsWith(SETUP_PREFIX) ? result.lastNodeExecuted : nodesRun.at(-1);
 
   if (ex.status === "running" || ex.status === "new" || ex.status === "waiting") {
     return { ...base, status: "not_run", message: `The run has not finished yet (status: ${ex.status}). Check again in a moment.`, failedNode: null };
+  }
+
+  // Test sheet header mismatch: say exactly that, with both column lists, instead of a generic failure.
+  const firstJson = (node: string) => (runData[node] ?? []).flatMap((run) => (run.data?.main ?? []).flatMap((branch) => branch ?? []))[0]?.json;
+  if (expect?.sheetColumns?.length) {
+    const read = firstJson(SETUP.readHeader);
+    const readFailed = !!read && Object.keys(read).length === 1 && typeof read.error === "string";
+    const actual = read && !readFailed ? Object.keys(read).filter((k) => k !== "row_number") : null;
+    const headerRewritten = !!runData[SETUP.writeHeader] && !errors.some((e) => e.name === SETUP.writeHeader || e.name === SETUP.clearTab);
+    const wrong = actual !== null && actual.length > 0 && actual.join("|~|") !== expect.sheetColumns.join("|~|");
+    const n8nSaysSo = /column names were updated/i.test(`${result?.error?.message ?? ""} ${nodeError?.error?.message ?? ""}`);
+    if ((wrong && !headerRewritten) || n8nSaysSo) {
+      const failedNode = result?.error?.node?.name ?? nodeError?.name ?? null;
+      return {
+        ...base, status: "fail", failedNode,
+        message:
+          `Test sheet header mismatch${expect.sheetTab ? ` in the tab "${expect.sheetTab}"` : ""}. ` +
+          `Expected columns: ${expect.sheetColumns.join(", ")}. ` +
+          `Actual columns: ${actual === null ? "could not be read" : actual.length ? actual.join(", ") : "(row 1 is empty)"}. ` +
+          `Run the happy-path test to reset the tab, or correct row 1 yourself.${failedNode ? ` (Stopped at "${failedNode}".)` : ""}`,
+      };
+    }
   }
   if (ex.status !== "success" || nodeError) {
     const failedNode = result?.error?.node?.name ?? nodeError?.name ?? result?.lastNodeExecuted ?? null;

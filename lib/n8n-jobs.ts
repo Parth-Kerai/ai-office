@@ -1,9 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { loadJobFiles } from "./agents/team";
-import { addEvent, getFlow, setFlow, type DB, type JobFlowState } from "./db";
+import { addEvent, getClient, getFlow, getJob, setFlow, type DB, type JobFlowState } from "./db";
 import { cleanValue } from "./key-checks";
 import { loadCatalog } from "./knowledge";
-import { DEFAULT_TEST_SHEET_TAB } from "../config/test-run";
 import { N8nError, pushAndVerify, type N8nClient, type N8nCredential, type N8nWorkflowInput } from "./n8n-client";
 import { writeJobFile } from "./project-files";
 import {
@@ -63,11 +62,17 @@ export function ownerTestEmail(env: Record<string, string | undefined> = process
   return email;
 }
 
-/** The owner's test spreadsheet from .env, or undefined if TEST_SHEET_ID is not set. */
-export function testSheet(env: Record<string, string | undefined> = process.env): TestSheet | undefined {
+/** "TEST bright-smile-dental 2cb9": one tab per job, so jobs never share a header row. */
+export function testTabName(clientSlug: string, jobId: string): string {
+  return `TEST ${clientSlug.slice(0, 60)} ${jobId.slice(0, 4)}`;
+}
+
+/** The owner's test spreadsheet (TEST_SHEET_ID in .env) and this job's own tab in it. Undefined if not set. */
+export function testSheet(db: DB, jobId: string, env: Record<string, string | undefined> = process.env): TestSheet | undefined {
   const id = cleanValue(env.TEST_SHEET_ID);
-  if (!id) return undefined;
-  return { id, tab: cleanValue(env.TEST_SHEET_TAB) || DEFAULT_TEST_SHEET_TAB };
+  const job = getJob(db, jobId);
+  if (!id || !job) return undefined;
+  return { id, tab: testTabName(getClient(db, job.client_id)!.slug, jobId) };
 }
 
 /**
@@ -80,7 +85,7 @@ export async function createTestCopy(
   jobId: string,
   client: N8nClient,
   ownerEmail: string,
-  sheet: TestSheet | undefined = testSheet(),
+  sheet: TestSheet | undefined = testSheet(db, jobId),
 ) {
   const files = validatedBuild(db, jobId);
   const notes: string[] = [];
@@ -162,7 +167,8 @@ export async function runTest(
   if (!tr) throw new TestRunError("Upload the [TEST] copy first.");
 
   const live = await client.getWorkflow(tr.workflowId);
-  const unsafe = unsafeNodes(live, ownerEmail, { sheet: deps.sheet === undefined ? testSheet() : (deps.sheet ?? undefined) });
+  const sheet = deps.sheet === undefined ? testSheet(db, jobId) : (deps.sheet ?? undefined);
+  const unsafe = unsafeNodes(live, ownerEmail, { sheet });
   if (unsafe.length) {
     throw new TestRunError(`Test not sent, because the [TEST] workflow in n8n could reach someone other than you:\n- ${unsafe.join("\n- ")}\nFix this in n8n, or upload a fresh [TEST] copy.`);
   }
@@ -174,7 +180,7 @@ export async function runTest(
     const payload = (files.qa?.payloads ?? []).find((p) => p.fileName === test);
     if (!payload) throw new TestRunError(`No sample payload named "${test}".`);
     // What a pass requires is worked out from the workflow Kai built (not the test copy).
-    expect = buildExpectations(files.build!.workflow as N8nWorkflowInput, test, payload.payload, files.qa?.testCases ?? []);
+    expect = buildExpectations(files.build!.workflow as N8nWorkflowInput, test, payload.payload, files.qa?.testCases ?? [], sheet);
     // Happy path starts from a clean test sheet, so the duplicate check can't interfere.
     const sent = await sendToTestWebhook(client.baseUrl, tr.webhookPath!, tr.httpMethod, payload.payload, deps.fetchImpl, expect.happyPath ? { [CLEAR_PARAM]: "1" } : {});
     if (!sent.ok) return saveResult(db, jobId, { test, status: "not_run", message: sent.message, executionId: null, failedNode: null, nodesRun: [], at: now });
