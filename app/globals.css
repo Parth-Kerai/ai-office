@@ -49,6 +49,66 @@ body {
   .think-dot, .waiting-pulse, .breathe { animation: none; }
 }
 
+/* ---------- 3D office: washi paper backdrop, ink bubbles, brush-stroke name plates ---------- */
+.office3d {
+  background:
+    radial-gradient(38% 46% at 12% 14%, rgb(242 163 184 / 0.28), transparent 70%),
+    radial-gradient(34% 40% at 90% 18%, rgb(143 174 93 / 0.24), transparent 70%),
+    radial-gradient(40% 44% at 84% 92%, rgb(59 74 138 / 0.16), transparent 70%),
+    radial-gradient(30% 36% at 10% 90%, rgb(217 169 56 / 0.2), transparent 70%),
+    linear-gradient(180deg, #fbf5e9, #f1e8d6);
+}
+
+.office3d-label { position: absolute; left: 0; top: 0; visibility: hidden; will-change: transform; }
+
+.ink-bubble { font-size: max(10px, 0.95cqw); border-radius: 9999px; white-space: nowrap; }
+.ink-bubble-idle { box-shadow: 0 0 10px 2px rgb(255 240 205 / 0.75); }
+.ink-bubble-thinking { box-shadow: 0 0 12px 3px rgb(59 74 138 / 0.4); }
+.ink-bubble-waiting { box-shadow: 0 0 14px 4px rgb(217 169 56 / 0.6); }
+.ink-bubble-done { box-shadow: 0 0 12px 3px rgb(111 160 85 / 0.55); }
+.ink-bubble-error { box-shadow: 0 0 12px 3px rgb(214 69 69 / 0.5); }
+
+.ink-plate {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.3em 1.3em 0.2em;
+  font-size: max(10px, 1.05cqw);
+  line-height: 1.15;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: 8px;
+  outline: none;
+  transition: transform 0.15s ease;
+}
+.ink-plate:hover, .ink-plate-selected { transform: scale(1.08); }
+.ink-plate:focus-visible { box-shadow: 0 0 0 2px var(--color-accent); }
+.ink-plate-stroke {
+  position: absolute;
+  inset: -0.1em -0.2em auto;
+  width: calc(100% + 0.4em);
+  height: 1.75em;
+  filter: drop-shadow(0 1px 1.5px rgb(42 42 51 / 0.3));
+}
+.ink-plate-name {
+  position: relative;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #fff;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.45);
+}
+.ink-plate-role {
+  position: relative;
+  margin-top: 0.42em;
+  padding: 0.05em 0.55em;
+  font-size: 0.78em;
+  color: #4a4033;
+  background: rgb(255 250 238 / 0.9);
+  border-radius: 3px;
+  box-shadow: 0 1px 2px rgb(42 42 51 / 0.15);
+}
+
 /* ---------- rendered markdown in the agent panel ---------- */
 .md { font-size: 0.875rem; line-height: 1.6; }
 .md h1 { font-size: 1.15rem; font-weight: 650; margin: 0.25rem 0 0.75rem; }

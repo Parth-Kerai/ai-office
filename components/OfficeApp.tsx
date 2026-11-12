@@ -7,7 +7,7 @@ import { deriveStatuses } from "@/lib/agent-status";
 import { isMayaStage } from "@/lib/job-state";
 import { AgentPanel } from "./AgentPanel";
 import { ChatBar } from "./ChatBar";
-import { OfficeFloor } from "./OfficeFloor";
+import { OfficeView } from "./OfficeView";
 import { Sidebar } from "./Sidebar";
 import { TeamBar, type JobLive } from "./TeamBar";
 import { TopBar } from "./TopBar";
@@ -111,7 +111,7 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
         {/* the office */}
         <main className="min-w-0 flex-1 overflow-auto p-3 sm:p-5">
           <div className="mx-auto max-w-[1200px]">
-            <OfficeFloor
+            <OfficeView
               statuses={statuses}
               selected={selectedAgent}
               onSelect={(id) => setSelectedAgent((cur) => (cur === id ? null : id))}
