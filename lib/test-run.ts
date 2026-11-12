@@ -43,6 +43,12 @@ const MESSAGING_NODES = new Set([
 /** AI model steps only read and answer; they are safe to run with a real login. */
 const AI_PREFIX = "@n8n/n8n-nodes-langchain.";
 /** Steps that act on the real world even without a login. */
+/** The non-"main" connection type a step is plugged into another step with (e.g. "ai_languageModel"), or null. */
+function aiConnectionOf(wf: N8nWorkflowInput, name: string): string | null {
+  const outs = (wf.connections ?? {})[name] as Record<string, unknown> | undefined;
+  return Object.keys(outs ?? {}).find((type) => type !== "main") ?? null;
+}
+
 const RISKY_WITHOUT_LOGIN = new Set(["n8n-nodes-base.executeWorkflow", "n8n-nodes-base.executeCommand", "n8n-nodes-base.ssh", "n8n-nodes-base.ftp"]);
 
 type Node = Record<string, unknown> & {
@@ -217,10 +223,16 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
       continue;
     }
     // A real workflow's other steps would act on real systems with real logins.
-    if (opts.liveWorkflow && ((keepsOwn && !n.type.startsWith(AI_PREFIX)) || RISKY_WITHOUT_LOGIN.has(n.type))) {
+    // The chat model of an AI step is the one exception: it only answers. Its memory, tools and
+    // stores are plugged in through other connection types and could read or write real data.
+    const aiPart = keepsOwn && n.type.startsWith(AI_PREFIX) ? aiConnectionOf(copy, n.name) : null;
+    const safeAi = keepsOwn && n.type.startsWith(AI_PREFIX) && (aiPart === null || aiPart === "ai_languageModel");
+    if (opts.liveWorkflow && ((keepsOwn && !safeAi) || RISKY_WITHOUT_LOGIN.has(n.type))) {
       n.disabled = true;
       switchedOff.push(n.name);
-      changes.push(`"${n.name}": switched off for the test (it uses a real login and could change real data).`);
+      changes.push(aiPart && n.type.startsWith(AI_PREFIX)
+        ? `"${n.name}": switched off for the test (it is an AI step's memory, tool or data store, and uses a real login).`
+        : `"${n.name}": switched off for the test (it uses a real login and could change real data).`);
     }
   }
 

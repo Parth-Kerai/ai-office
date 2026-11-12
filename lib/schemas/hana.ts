@@ -43,11 +43,15 @@ export const DiagnosisSchema = z
       .max(10),
     howToCheck: str(5).describe("How the owner can tell it worked."),
     prevention: z.string().nullable(),
+    needsRedesign: z.boolean().default(false).describe("true when no setting change can fix it: the workflow needs steps added, removed or rearranged, or a different approach. It is then handed to the architect and the builder."),
+    redesignBrief: z.string().nullable().default(null).describe("When needsRedesign is true: what has to change in the design, in 1-3 plain sentences. Otherwise null."),
   })
   .superRefine((d, ctx) => {
     if (d.canAutoFix && d.changes.length === 0) ctx.addIssue({ code: "custom", path: ["changes"], message: "canAutoFix is true but there are no changes." });
     if (!d.canAutoFix && d.changes.length > 0) ctx.addIssue({ code: "custom", path: ["changes"], message: "canAutoFix is false, so changes must be empty." });
     if (!d.canAutoFix && !d.whyNotAutoFix?.trim()) ctx.addIssue({ code: "custom", path: ["whyNotAutoFix"], message: "Say why you can't fix it yourself." });
+    if (d.needsRedesign && d.canAutoFix) ctx.addIssue({ code: "custom", path: ["needsRedesign"], message: "A redesign is not a parameter change. Set canAutoFix to false when needsRedesign is true." });
+    if (d.needsRedesign && !d.redesignBrief?.trim()) ctx.addIssue({ code: "custom", path: ["redesignBrief"], message: "Say what has to change in the design." });
     if (d.canAutoFix && NEVER_AUTO_FIX.has(d.causeCategory)) {
       ctx.addIssue({ code: "custom", path: ["canAutoFix"], message: `A "${d.causeCategory}" problem is never fixed by editing the workflow. Set canAutoFix to false and teach the owner.` });
     }

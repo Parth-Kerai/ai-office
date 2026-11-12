@@ -300,7 +300,7 @@ export async function approveFix(db: DB, issueId: string, client: N8nClient): Pr
 
   const next: FixState = { ...fix, status: "applied", backupId, wasLive, appliedAt: new Date().toISOString() };
   const lesson = addLesson(db, {
-    signature: lessonSignature(issue), problem: issue.message, cause: diagnosis.cause, fix: diagnosis.fixSummary, how_fixed: "fixed_by_hana", workflow_name: issue.workflow_name,
+    signature: lessonSignature(issue), workflow_id: issue.workflow_id, problem: issue.message, cause: diagnosis.cause, fix: diagnosis.fixSummary, how_fixed: "fixed_by_hana", workflow_name: issue.workflow_name,
   });
   updateIssue(db, issueId, { fix_json: JSON.stringify(next), status: "resolved", resolved_how: "fixed_by_hana", lesson_id: lesson.id });
   return next;
@@ -341,7 +341,7 @@ export async function recheckIssue(db: DB, issueId: string, client: N8nClient): 
     const lesson = issue.lesson_id
       ? null
       : addLesson(db, {
-          signature: lessonSignature(issue), problem: issue.message, workflow_name: issue.workflow_name, how_fixed: "taught",
+          signature: lessonSignature(issue), workflow_id: issue.workflow_id, problem: issue.message, workflow_name: issue.workflow_name, how_fixed: "taught",
           cause: diagnosis?.cause ?? "Not diagnosed.", fix: diagnosis?.fixSummary ?? "Fixed by hand in n8n.",
         });
     updateIssue(db, issueId, { status: "resolved", resolved_how: "taught", ...(lesson ? { lesson_id: lesson.id } : {}) });

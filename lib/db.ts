@@ -148,7 +148,40 @@ export function migrate(db: DB): void {
       workflow_json TEXT NOT NULL,
       created_at    TEXT NOT NULL
     );
+
+    -- Work Hana passes to another agent (Lena/Kai: redesign, Omar: saved logins, Priya: guides)
+    CREATE TABLE IF NOT EXISTS hana_handoffs (
+      id            TEXT PRIMARY KEY,
+      issue_id      TEXT NOT NULL,
+      to_agent      TEXT NOT NULL,
+      kind          TEXT NOT NULL,           -- redesign | rebuild | credential_review | update_guides
+      title         TEXT NOT NULL,
+      note          TEXT NOT NULL,
+      client_id     TEXT,
+      client_name   TEXT,
+      job_id        TEXT,
+      workflow_name TEXT NOT NULL,
+      status        TEXT NOT NULL DEFAULT 'open',  -- open | done
+      created_at    TEXT NOT NULL,
+      done_at       TEXT,
+      UNIQUE (issue_id, to_agent, kind)
+    );
+    CREATE INDEX IF NOT EXISTS idx_hana_handoffs_agent ON hana_handoffs(to_agent, status);
   `);
+  // Hana for many clients: what kind of build the problem is in, and tagged lessons.
+  const issueCols = (db.prepare("PRAGMA table_info(hana_issues)").all() as { name: string }[]).map((c) => c.name);
+  if (!issueCols.includes("context_json")) db.exec("ALTER TABLE hana_issues ADD COLUMN context_json TEXT");
+  const lessonCols = (db.prepare("PRAGMA table_info(hana_lessons)").all() as { name: string }[]).map((c) => c.name);
+  if (!lessonCols.includes("error_type")) {
+    db.exec(`
+      ALTER TABLE hana_lessons ADD COLUMN error_type TEXT;
+      ALTER TABLE hana_lessons ADD COLUMN node_type TEXT;
+      ALTER TABLE hana_lessons ADD COLUMN client_name TEXT;
+      UPDATE hana_lessons SET error_type = substr(signature, 1, instr(signature, '|') - 1),
+                              node_type = NULLIF(substr(signature, instr(signature, '|') + 1), '-');
+      CREATE INDEX IF NOT EXISTS idx_hana_lessons_error ON hana_lessons(error_type);
+    `);
+  }
 }
 
 const globalForDb = globalThis as unknown as { __aiOfficeDb?: DB };

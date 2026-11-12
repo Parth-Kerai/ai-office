@@ -30,13 +30,14 @@ function fmtTime(iso: string) {
   return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-/** Sam's summary of what Hana is watching: open problems in the owner's live workflows. */
+/** Sam's summary of what Hana is watching: open problems per client, and who has been handed work. */
 function HanaSummary({ hana, onOpen }: { hana: HanaOverview; onOpen: () => void }) {
   const n = hana.open.length;
+  const groups = hana.clients.filter((c) => c.open > 0 || c.handoffs > 0);
   return (
     <section className={`rounded-xl border px-3 py-2 text-sm ${hana.light === "red" ? "border-red-200 bg-red-50" : hana.light === "amber" ? "border-amber-300 bg-amber-50" : "border-emerald-200 bg-emerald-50"}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold">Your n8n workflows (Hana)</span>
+        <span className="font-semibold">Workflows running in n8n (Hana)</span>
         <span>
           {n === 0 ? "No open problems." : `${n} open problem${n === 1 ? "" : "s"}: ${hana.counts.red} failure${hana.counts.red === 1 ? "" : "s"}, ${hana.counts.amber} warning${hana.counts.amber === 1 ? "" : "s"}.`}
         </span>
@@ -44,18 +45,66 @@ function HanaSummary({ hana, onOpen }: { hana: HanaOverview; onOpen: () => void 
           Open Hana
         </button>
       </div>
-      {n > 0 && (
-        <ul className="mt-1.5 space-y-0.5 text-xs">
-          {hana.open.slice(0, 5).map((i) => (
-            <li key={i.id}>
-              <span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle ${i.severity === "red" ? "bg-bad" : "bg-warn"}`} />
-              <span className="font-medium">{i.workflowName}</span>
-              {i.node ? ` · ${i.node}` : ""}: {i.message}
-            </li>
-          ))}
-          {n > 5 && <li className="text-muted">…and {n - 5} more.</li>}
-        </ul>
-      )}
+      <p className="mt-0.5 text-xs text-muted">
+        Watching {hana.watching.officeWorkflows} workflow{hana.watching.officeWorkflows === 1 ? "" : "s"} built here for {hana.watching.clients} client{hana.watching.clients === 1 ? "" : "s"}, plus the others in your n8n.
+      </p>
+      {groups.map((g) => (
+        <div key={g.id ?? "other"} className="mt-2 border-t border-black/10 pt-1.5 text-xs">
+          <p className="font-semibold">
+            {g.name}: {g.open} open{g.red ? ` (${g.red} failure${g.red === 1 ? "" : "s"})` : ""}
+            {g.handoffs ? ` · ${g.handoffs} task${g.handoffs === 1 ? "" : "s"} handed on` : ""}
+          </p>
+          <ul className="mt-0.5 space-y-0.5">
+            {hana.open
+              .filter((i) => (i.client?.id ?? null) === g.id)
+              .slice(0, 4)
+              .map((i) => (
+                <li key={i.id}>
+                  <span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle ${i.severity === "red" ? "bg-bad" : "bg-warn"}`} />
+                  <span className="font-medium">{i.workflowName}</span>
+                  {i.job ? <span className="text-muted"> ({i.job.title})</span> : null}
+                  {i.node ? ` · ${i.node}` : ""}: {i.message}
+                  {i.handoffs.some((h) => h.status === "open") ? <span className="text-muted"> → {[...new Set(i.handoffs.filter((h) => h.status === "open").map((h) => AGENT_BY_ID[h.to as AgentId]?.name ?? h.to))].join(", ")}</span> : null}
+                </li>
+              ))}
+            {g.open > 4 && <li className="text-muted">…and {g.open - 4} more.</li>}
+          </ul>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** Work Hana passed to this agent from problems in workflows that are already running. */
+function HanaTasks({ tasks, jobId, onChanged }: { tasks: HanaOverview["handoffs"]; jobId: string | null; onChanged: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const done = async (id: string) => {
+    setBusy(id);
+    try {
+      await fetch(`/api/hana/handoffs/${id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ done: true }) });
+    } finally {
+      setBusy(null);
+      onChanged();
+    }
+  };
+  return (
+    <section className="mb-4 rounded-xl border border-accent/30 bg-accent-soft px-3 py-2 text-sm">
+      <p className="font-semibold">From Hana: {tasks.length} task{tasks.length === 1 ? "" : "s"}</p>
+      <ul className="mt-1 space-y-2">
+        {tasks.map((t) => (
+          <li key={t.id} className="rounded-lg border border-line bg-panel px-2.5 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium">{t.title}</span>
+              <span className="rounded bg-paper px-1.5 py-0.5 text-muted">{t.clientName ?? "not built by the office"}</span>
+              {t.jobId && t.jobId === jobId && <span className="rounded bg-paper px-1.5 py-0.5 text-muted">this job</span>}
+              <button type="button" disabled={busy !== null} onClick={() => done(t.id)} className="ml-auto rounded-lg border border-line px-2 py-0.5 hover:bg-black/[0.03] disabled:opacity-40">
+                {busy === t.id ? "Saving…" : "Mark done"}
+              </button>
+            </div>
+            <p className="mt-1 whitespace-pre-line">{t.note}</p>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -240,6 +289,7 @@ export function AgentPanel({
   live,
   hana,
   onOpenHana,
+  onHanaChanged,
   onChanged,
   onClose,
 }: {
@@ -251,6 +301,7 @@ export function AgentPanel({
   /** Hana's overview, for Sam's summary. */
   hana?: HanaOverview | null;
   onOpenHana?: () => void;
+  onHanaChanged?: () => void;
   onChanged: () => void;
   onClose: () => void;
 }) {
@@ -298,6 +349,9 @@ export function AgentPanel({
 
       {tab !== "chat" && (
         <div className="flex-1 overflow-y-auto p-4">
+          {tab === "output" && hana && hana.handoffs.some((h) => h.to === agent.id) && (
+            <HanaTasks tasks={hana.handoffs.filter((h) => h.to === agent.id)} jobId={jobId} onChanged={onHanaChanged ?? (() => {})} />
+          )}
           {tab === "output" && isSam && hana && (
             <div className="mb-4">
               <HanaSummary hana={hana} onOpen={onOpenHana ?? (() => {})} />

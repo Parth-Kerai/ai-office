@@ -1,6 +1,8 @@
 import type { DB } from "../db";
 import { N8nError, isLive, type N8nClient, type N8nExecution, type N8nWorkflow } from "../n8n-client";
+import { officeBuilds } from "./builds";
 import { detectIssues, isWatched, recheckOutcome } from "./detect";
+import { routeIssue } from "./handoffs";
 import { addLesson, lessonSignature, listIssues, updateIssue, upsertIssues, watchState } from "./store";
 
 /** How many API calls one check may spend on reading execution details. */
@@ -16,19 +18,22 @@ export interface CheckResult {
   created: number;
   reopened: number;
   recovered: number;
+  /** Workflows built by the office (linked to a client and job) that were found in n8n, and how many clients they belong to. */
+  officeWorkflows: number;
+  clients: number;
   error: string | null;
 }
 
-async function allWorkflows(client: N8nClient): Promise<N8nWorkflow[]> {
-  const out: N8nWorkflow[] = [];
+async function allWorkflows(client: N8nClient): Promise<{ list: N8nWorkflow[]; complete: boolean }> {
+  const list: N8nWorkflow[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < 10; page++) {
     const res = await client.listWorkflows({ limit: 100, cursor });
-    out.push(...res.data);
-    if (!res.nextCursor) break;
+    list.push(...res.data);
+    if (!res.nextCursor) return { list, complete: true };
     cursor = res.nextCursor;
   }
-  return out;
+  return { list, complete: false };
 }
 
 /**
@@ -36,11 +41,15 @@ async function allWorkflows(client: N8nClient): Promise<N8nWorkflow[]> {
  * never changes anything there. No AI is used, so a check costs nothing.
  */
 export async function runCheck(db: DB, client: N8nClient, now = new Date()): Promise<CheckResult> {
-  const result: CheckResult = { ok: false, checkedAt: now.toISOString(), workflows: 0, liveWorkflows: 0, created: 0, reopened: 0, recovered: 0, error: null };
+  const result: CheckResult = { ok: false, checkedAt: now.toISOString(), workflows: 0, liveWorkflows: 0, created: 0, reopened: 0, recovered: 0, officeWorkflows: 0, clients: 0, error: null };
   if (watchState.checking) return { ...result, error: "A check is already running." };
   watchState.checking = true;
   try {
-    const workflows = (await allWorkflows(client)).filter(isWatched);
+    const everything = await allWorkflows(client);
+    const workflows = everything.list.filter(isWatched);
+    const builds = officeBuilds(db);
+    result.officeWorkflows = workflows.filter((w) => builds.has(w.id)).length;
+    result.clients = new Set(workflows.flatMap((w) => (builds.has(w.id) ? [builds.get(w.id)!.clientId] : []))).size;
     const watchedIds = new Set(workflows.map((w) => w.id));
     const live = workflows.filter(isLive).slice(0, MAX_LIVE_WORKFLOWS);
     result.workflows = workflows.length;
@@ -56,7 +65,7 @@ export async function runCheck(db: DB, client: N8nClient, now = new Date()): Pro
       for (const e of data) if (!executions.has(e.id)) executions.set(e.id, e);
     }
 
-    const found = detectIssues({ workflows, executions: [...executions.values()], now });
+    const found = detectIssues({ workflows: everything.list, executions: [...executions.values()], now, listComplete: everything.complete });
     const stats = upsertIssues(db, found);
     result.created = stats.created;
     result.reopened = stats.reopened;
@@ -66,21 +75,25 @@ export async function runCheck(db: DB, client: N8nClient, now = new Date()): Pro
     for (const issue of listIssues(db, "open")) {
       if (stillThere.has(issue.fingerprint)) continue;
       const runs = [...executions.values()].filter((e) => e.workflowId === issue.workflow_id).sort((a, b) => String(b.startedAt ?? "").localeCompare(String(a.startedAt ?? "")));
-      const gone = issue.kind === "silent" || issue.kind === "no_output"
+      const gone = issue.kind === "broken_link"
+        ? everything.complete && watchedIds.has(issue.workflow_id)
+        : issue.kind === "silent" || issue.kind === "no_output"
         ? runs.length > 0 && watchedIds.has(issue.workflow_id)
         : recheckOutcome({ kind: issue.kind, lastSeen: issue.last_seen }, runs.filter((e) => e.mode !== "manual")).state === "fixed";
       if (!gone) continue;
       updateIssue(db, issue.id, { status: "resolved", resolved_how: "recovered" });
       result.recovered++;
-      if (!issue.lesson_id && issue.kind !== "no_output") {
+      if (!issue.lesson_id && issue.kind !== "no_output" && issue.kind !== "broken_link") {
         const lesson = addLesson(db, {
-          signature: lessonSignature(issue), problem: issue.message, workflow_name: issue.workflow_name, how_fixed: "recovered",
+          signature: lessonSignature(issue), workflow_id: issue.workflow_id, problem: issue.message, workflow_name: issue.workflow_name, how_fixed: "recovered",
           cause: issue.category === "external_service" || issue.category === "quota" ? "A temporary problem on the other app's side." : "Not diagnosed: it stopped happening before anyone looked.",
           fix: "Nothing was changed. A later run finished without the error.",
         });
         updateIssue(db, issue.id, { lesson_id: lesson.id });
       }
     }
+    // Pass work on to the right agent (saved logins -> Omar, ...) and close what is no longer needed.
+    for (const issue of listIssues(db)) routeIssue(db, issue.id, builds);
     result.ok = true;
     watchState.lastError = null;
   } catch (err) {

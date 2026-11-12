@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DB } from "../db";
+import { linkOf, officeBuilds } from "./builds";
 import type { DetectedIssue } from "./detect";
 
 /** Hana's database access: issues, lessons and backups. */
@@ -12,11 +13,17 @@ export interface IssueRow {
   status: "open" | "resolved" | "ignored"; resolved_how: string | null;
   diagnosis_json: string | null; fix_json: string | null; teach_json: string | null; lesson_id: string | null;
   cost_usd: number; cost_cap_usd: number; updated_at: string;
+  /** IssueContext as JSON: kind of build, AI agent part, sub-workflow, saved logins. */
+  context_json: string | null;
 }
 
 export interface LessonRow {
   id: string; signature: string; problem: string; cause: string; fix: string;
   how_fixed: "fixed_by_hana" | "taught" | "recovered"; workflow_name: string; created_at: string;
+  /** Tags: the kind of error and the kind of step. A lesson is reused for any client with the same tags. */
+  error_type: string | null; node_type: string | null;
+  /** The client whose workflow taught this lesson (null: not built by the office). */
+  client_name: string | null;
 }
 
 const now = () => new Date().toISOString();
@@ -36,10 +43,20 @@ export function upsertIssues(db: DB, found: DetectedIssue[]): { created: number;
     for (const f of found) {
       const prev = db.prepare("SELECT * FROM hana_issues WHERE fingerprint = ?").get(f.fingerprint) as IssueRow | undefined;
       if (!prev) {
+        // The same failed run, described more precisely than before (for example the chat model
+        // of an AI step instead of the step itself): update that card, keep its diagnosis and cost.
+        const sameRun = f.executionId
+          ? (db.prepare("SELECT * FROM hana_issues WHERE workflow_id = ? AND execution_id = ? AND kind = ?").get(f.workflowId, f.executionId, f.kind) as IssueRow | undefined)
+          : undefined;
+        if (sameRun) {
+          db.prepare("UPDATE hana_issues SET fingerprint = ?, severity = ?, category = ?, node = ?, node_type = ?, error_raw = ?, message = ?, workflow_name = ?, context_json = ?, updated_at = ? WHERE id = ?")
+            .run(f.fingerprint, f.severity, f.category, f.node, f.nodeType, f.errorRaw, f.message, f.workflowName, ctx(f), now(), sameRun.id);
+          continue;
+        }
         db.prepare(
-          `INSERT INTO hana_issues (id, fingerprint, workflow_id, workflow_name, kind, severity, category, node, node_type, error_raw, message, execution_id, first_seen, last_seen, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(randomUUID(), f.fingerprint, f.workflowId, f.workflowName, f.kind, f.severity, f.category, f.node, f.nodeType, f.errorRaw, f.message, f.executionId, f.at, f.at, now());
+          `INSERT INTO hana_issues (id, fingerprint, workflow_id, workflow_name, kind, severity, category, node, node_type, error_raw, message, execution_id, first_seen, last_seen, updated_at, context_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(randomUUID(), f.fingerprint, f.workflowId, f.workflowName, f.kind, f.severity, f.category, f.node, f.nodeType, f.errorRaw, f.message, f.executionId, f.at, f.at, now(), ctx(f));
         stats.created++;
         continue;
       }
@@ -47,15 +64,15 @@ export function upsertIssues(db: DB, found: DetectedIssue[]): { created: number;
       const sameRun = f.executionId !== null && f.executionId === prev.execution_id;
       // The same run seen on a later check is not a new occurrence.
       if (!newer || sameRun) {
-        if (prev.status === "open") db.prepare("UPDATE hana_issues SET severity = ?, message = ?, workflow_name = ?, updated_at = ? WHERE id = ?").run(f.severity, f.message, f.workflowName, now(), prev.id);
+        if (prev.status === "open") db.prepare("UPDATE hana_issues SET severity = ?, message = ?, workflow_name = ?, context_json = ?, updated_at = ? WHERE id = ?").run(f.severity, f.message, f.workflowName, ctx(f), now(), prev.id);
         continue;
       }
       const reopen = prev.status === "resolved";
       db.prepare(
-        `UPDATE hana_issues SET severity = ?, message = ?, workflow_name = ?, error_raw = ?, execution_id = ?, last_seen = ?, seen_count = seen_count + 1,
+        `UPDATE hana_issues SET severity = ?, message = ?, workflow_name = ?, context_json = ?, error_raw = ?, execution_id = ?, last_seen = ?, seen_count = seen_count + 1,
            status = CASE WHEN status = 'resolved' THEN 'open' ELSE status END,
            resolved_how = CASE WHEN status = 'resolved' THEN NULL ELSE resolved_how END, updated_at = ? WHERE id = ?`,
-      ).run(f.severity, f.message, f.workflowName, f.errorRaw, f.executionId, f.at, now(), prev.id);
+      ).run(f.severity, f.message, f.workflowName, ctx(f), f.errorRaw, f.executionId, f.at, now(), prev.id);
       if (reopen) stats.reopened++;
       else stats.updated++;
     }
@@ -63,6 +80,8 @@ export function upsertIssues(db: DB, found: DetectedIssue[]): { created: number;
   tx();
   return stats;
 }
+
+const ctx = (f: DetectedIssue) => (f.context ? JSON.stringify(f.context) : null);
 
 export function listIssues(db: DB, status?: IssueRow["status"]): IssueRow[] {
   const order = "ORDER BY CASE severity WHEN 'red' THEN 0 ELSE 1 END, last_seen DESC";
@@ -89,15 +108,44 @@ export function addCost(db: DB, id: string, usd: number): void {
 
 // ---------- lessons ----------
 
-export function addLesson(db: DB, l: Omit<LessonRow, "id" | "created_at">): LessonRow {
-  const row: LessonRow = { ...l, id: randomUUID(), created_at: now() };
-  db.prepare("INSERT INTO hana_lessons (id, signature, problem, cause, fix, how_fixed, workflow_name, created_at) VALUES (@id, @signature, @problem, @cause, @fix, @how_fixed, @workflow_name, @created_at)").run(row);
+type NewLesson = Pick<LessonRow, "signature" | "problem" | "cause" | "fix" | "how_fixed" | "workflow_name"> & {
+  /** The n8n workflow the lesson was learned on: used to record whose client it was. */
+  workflow_id?: string;
+  client_name?: string | null;
+};
+
+/**
+ * Saves a lesson, tagged by error type and step type (taken from the
+ * signature). Lessons are not tied to a client: the tags are what match.
+ */
+export function addLesson(db: DB, l: NewLesson): LessonRow {
+  const [errorType, nodeType] = l.signature.split("|");
+  const client = l.client_name !== undefined ? l.client_name : l.workflow_id ? (linkOf(officeBuilds(db), (db.prepare("SELECT workflow_id, context_json FROM hana_issues WHERE workflow_id = ? LIMIT 1").get(l.workflow_id) as { workflow_id: string; context_json: string | null } | undefined) ?? { workflow_id: l.workflow_id })?.clientName ?? null) : null;
+  const row: LessonRow = {
+    id: randomUUID(), signature: l.signature, problem: l.problem, cause: l.cause, fix: l.fix, how_fixed: l.how_fixed, workflow_name: l.workflow_name, created_at: now(),
+    error_type: errorType || null, node_type: nodeType && nodeType !== "-" ? nodeType : null, client_name: client,
+  };
+  db.prepare(
+    `INSERT INTO hana_lessons (id, signature, problem, cause, fix, how_fixed, workflow_name, created_at, error_type, node_type, client_name)
+     VALUES (@id, @signature, @problem, @cause, @fix, @how_fixed, @workflow_name, @created_at, @error_type, @node_type, @client_name)`,
+  ).run(row);
   return row;
 }
 
-/** Past lessons for a similar problem (same category and node type), newest first. */
+/** Past lessons with the same tags (error type and step type), from any client, newest first. */
 export function lessonsFor(db: DB, issue: { category: string; node_type: string | null }, limit = 3): LessonRow[] {
   return db.prepare("SELECT * FROM hana_lessons WHERE signature = ? ORDER BY created_at DESC LIMIT ?").all(lessonSignature(issue), limit) as LessonRow[];
+}
+
+/** Error types too vague for a lesson from a different kind of step to help. */
+const TOO_VAGUE = new Set(["unknown", "silent", "no_output"]);
+
+/** Lessons with the same error type on a different kind of step: weaker, but often still the answer. */
+export function relatedLessons(db: DB, issue: { category: string; node_type: string | null }, limit = 2): LessonRow[] {
+  if (TOO_VAGUE.has(issue.category)) return [];
+  return db
+    .prepare("SELECT * FROM hana_lessons WHERE error_type = ? AND signature <> ? AND how_fixed <> 'recovered' ORDER BY created_at DESC LIMIT ?")
+    .all(issue.category, lessonSignature(issue), limit) as LessonRow[];
 }
 
 export function countLessons(db: DB): number {

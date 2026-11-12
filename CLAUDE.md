@@ -47,7 +47,11 @@ How the code keeps them:
 - `approveFix` is the only code that changes a live workflow: it re-reads the workflow, refuses if its version changed since the fix was prepared, saves a backup (`hana_backups`), then calls `updateWorkflow` with `publishIfActive` true only when the workflow was already published. A switched-off workflow stays off. `rollbackFix` puts the backup back.
 - What the AI sees has personal details masked, no credential ids and no secret-looking values (`workflowForHana`, `executionForHana`).
 - Every solved issue becomes a lesson (`hana_lessons`); lessons for the same cause category and node type are shown first on a new issue and given to Hana when she diagnoses.
-- Tests: `tests/hana-detect.test.ts`, `tests/hana-fix.test.ts`. Verify any change to update/rollback on a throwaway `[TEST]` workflow, with the owner's go-ahead, never on a real one.
+- Many clients: every workflow the office pushed to n8n is linked to its client and job through the job's saved n8n ids (`officeBuilds` / `linkOf` in `lib/hana/builds.ts`; a sub-workflow or error workflow inherits the link of the workflow that depends on it). Other workflows in the owner's n8n are watched too and shown as "Not built by the office".
+- Kinds of build (`lib/hana/builds.ts`, pure): parts plugged into an AI step are found through non-`main` connections (never by a list of node names); sub-workflows through the Execute Workflow Trigger and Execute Sub-workflow nodes; error workflows through the Error Trigger and `settings.errorWorkflow`. In a test copy of a live workflow only the chat model of an AI step keeps its login; memory, tools and stores are switched off.
+- Handoffs (`lib/hana/handoffs.ts`, table `hana_handoffs`): written tasks, no AI cost, nothing changed in n8n. Saved-login problems -> Omar; `needsRedesign` in the diagnosis -> Lena and Kai; a fix on a client's workflow -> Priya (that client's guides). Hana never starts a rebuild herself: a redesign becomes a new job, which the owner starts.
+- Lessons are tagged by error type and node type and are never tied to a client; `client_name` only records where a lesson came from.
+- Tests: `tests/hana-detect.test.ts`, `tests/hana-fix.test.ts`, `tests/hana-multi.test.ts`. Verify any change to update/rollback on a throwaway `[TEST]` workflow, with the owner's go-ahead, never on a real one.
 
 ## Workflow with the user
 - Build in phases (S, 1–6). After each phase: run tests, start the app, tell the user exactly how to try it, commit to git (`Phase N: <summary>`, never `.env`), then wait for "next".

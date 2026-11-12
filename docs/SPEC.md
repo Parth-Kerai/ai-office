@@ -57,6 +57,7 @@ THE TEAM (each agent = a system prompt file in /agents/*.md + a Zod output schem
    - Safety: no live changes without the owner's explicit approval; never delete workflows or data; never activate a workflow automatically; respect the cost cap and show the cost of each fix; never expose API keys or credential secrets in the UI or logs.
    - Memory: each issue, cause and fix is saved as a lesson in SQLite; a similar issue shows the past lesson first.
    - UI: her own desk and panel with a status light (green all good, amber warning, red failure); Sam includes her open issues in his summary.
+   - Follow-up (2026-11-14): the office builds many different AI agents and automations for many clients. Hana watches ALL workflows the office has built, linked to their client and job, with filters by client and job. She handles every kind of build: simple automations, AI agent nodes (LLM, memory, tools), sub-workflows and error workflows. She hands redesigns to Lena and Kai, sends credential-related fixes to Omar, asks Priya to update that client's guides, and gives Sam open issues per client. Lessons are tagged by error type and node type, so a fix learned on one client's workflow is reused for any client.
 
 PIPELINE + HUMAN GATES
 - Maya -> (I approve the brief) -> Arjun -> Lena -> (I approve the architecture) -> Kai <-> Rosa loop -> Omar -> Priya + Leo in parallel -> job done.

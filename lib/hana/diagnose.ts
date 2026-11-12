@@ -8,7 +8,8 @@ import type { N8nClient, N8nExecution, N8nWorkflow } from "../n8n-client";
 import { DiagnosisSchema, TranslatedStepsSchema, type Diagnosis, type TeachStep } from "../schemas/hana";
 import { formatZodError, toolInputSchema } from "../schemas/maya";
 import { scanSecrets } from "../workflow-checks";
-import { addCost, getIssue, lessonsFor, updateIssue, type IssueRow, type LessonRow } from "./store";
+import { addCost, getIssue, lessonsFor, updateIssue, type IssueRow, type LessonRow, relatedLessons } from "./store";
+import type { IssueContext } from "./builds";
 
 export class HanaError extends Error {}
 
@@ -135,15 +136,33 @@ export function executionForHana(ex: N8nExecution | null, failingNode: string | 
   };
 }
 
+/** What kind of build the problem is in (AI step part, sub-workflow, error workflow). */
+function buildNotes(issue: IssueRow): string[] {
+  let ctx: IssueContext | null = null;
+  try {
+    ctx = issue.context_json ? (JSON.parse(issue.context_json) as IssueContext) : null;
+  } catch {
+    ctx = null;
+  }
+  if (!ctx) return [];
+  return [
+    ctx.role === "error_workflow" ? `Kind of workflow: an error workflow${ctx.guards?.length ? `, the error handler of: ${ctx.guards.join(", ")}` : ""}.` : "",
+    ctx.role === "sub_workflow" ? `Kind of workflow: a sub-workflow${ctx.calledBy?.length ? `, run by: ${ctx.calledBy.join(", ")}` : ""}.` : "",
+    ctx.ai ? `The failing step is the ${ctx.ai.part} plugged into the AI step "${ctx.ai.agent}".` : "",
+    ctx.subWorkflow ? `The failing step runs another workflow${ctx.subWorkflow.name ? ` ("${ctx.subWorkflow.name}")` : ""}, which is NOT included below.` : "",
+  ].filter(Boolean);
+}
+
 export function buildDiagnosisInput(issue: IssueRow, wf: N8nWorkflow, ex: N8nExecution | null, lessons: LessonRow[]): string {
   const block = (title: string, data: unknown) => `## ${title}\n\`\`\`json\n${JSON.stringify(data, null, 1)}\n\`\`\``;
   return [
     `Problem found in the workflow "${wf.name}" (${issue.kind}, seen ${issue.seen_count} time${issue.seen_count === 1 ? "" : "s"}, last at ${issue.last_seen}).`,
     `Failing step: ${issue.node ?? "(none recorded)"}${issue.node_type ? ` [${issue.node_type}]` : ""}`,
     `What Hana's quick check said: ${issue.message}`,
+    ...buildNotes(issue),
     issue.error_raw ? `Raw error from n8n: ${maskPersonal(issue.error_raw)}` : "",
     lessons.length
-      ? block("Lessons from similar problems solved before", lessons.map((l) => ({ workflow: l.workflow_name, problem: l.problem, cause: l.cause, fix: l.fix, how: l.how_fixed })))
+      ? block("Lessons from similar problems solved before", lessons.map((l) => ({ errorType: l.error_type, stepType: l.node_type, sameStepType: l.node_type === issue.node_type, problem: l.problem, cause: l.cause, fix: l.fix, how: l.how_fixed })))
       : "No past lessons match this problem.",
     block("What n8n recorded about the run", executionForHana(ex, issue.node)),
     block("workflow.json (secrets and credential ids removed)", workflowForHana(wf)),
@@ -177,7 +196,7 @@ export async function diagnoseIssue(db: DB, issueId: string, client: N8nClient, 
   const data = await askHana({
     db, issueId, streamer,
     system: agentRolePrompt("hana"),
-    input: buildDiagnosisInput(issue, wf, ex, lessonsFor(db, issue)),
+    input: buildDiagnosisInput(issue, wf, ex, [...lessonsFor(db, issue), ...relatedLessons(db, issue)]),
     schema: DiagnosisSchema, toolName: "submit_diagnosis", toolDescription: "Submit the diagnosis, the fix (if you can make it) and the step-by-step guide.",
     model: MODELS.worker, effort: "medium", maxTokens: 12_000,
   });

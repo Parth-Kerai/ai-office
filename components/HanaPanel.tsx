@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { AgentDef } from "@/config/agents";
+import { AGENT_BY_ID, type AgentDef, type AgentId } from "@/config/agents";
 import type { HanaOverview, IssueView } from "@/lib/hana/service";
 import { Character } from "./Character";
 import { VOICE_LANGUAGES } from "./ChatBar";
@@ -15,7 +15,10 @@ export const LIGHT: Record<Light, { dot: string; pill: string; label: string }> 
   red: { dot: "bg-bad", pill: "border-red-200 bg-red-50 text-red-700", label: "Failure" },
 };
 
-const KIND: Record<string, string> = { failed: "Failed run", node_error: "Step error", silent: "Not running", no_output: "No output" };
+const KIND: Record<string, string> = { failed: "Failed run", node_error: "Step error", silent: "Not running", no_output: "No output", broken_link: "Broken link" };
+const ROLE: Record<string, string> = { sub_workflow: "Sub-workflow", error_workflow: "Error workflow" };
+const HANDOFF: Record<string, string> = { redesign: "redesign", rebuild: "rebuild", credential_review: "saved-login review", update_guides: "update the guides" };
+const OTHER = "__other__";
 const btn = "rounded-lg border border-line bg-panel px-3 py-1.5 text-sm hover:bg-black/[0.03] disabled:opacity-40";
 const primary = "rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40";
 const danger = "rounded-lg bg-bad px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40";
@@ -35,7 +38,16 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
   const [checking, setChecking] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [clientFilter, setClientFilter] = useState("");
+  const [jobFilter, setJobFilter] = useState("");
   const light = overview?.light ?? "green";
+  // Filters: one client (or the workflows the office did not build), then one of that client's jobs.
+  const clientOptions = overview?.clients ?? [];
+  const jobOptions = clientOptions.find((c) => c.id === clientFilter)?.jobs ?? [];
+  const matches = (i: IssueView) =>
+    (!clientFilter || (clientFilter === OTHER ? !i.client : i.client?.id === clientFilter)) && (!jobFilter || i.job?.id === jobFilter);
+  const shownOpen = (overview?.open ?? []).filter(matches);
+  const shownClosed = (overview?.closed ?? []).filter(matches);
 
   async function checkNow() {
     setChecking(true);
@@ -44,7 +56,7 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
       const res = await fetch("/api/hana/check", { method: "POST" });
       const data = await res.json();
       const r = data.result;
-      setNote(r.ok ? `Checked ${r.workflows} workflows (${r.liveWorkflows} switched on): ${r.created} new problem${r.created === 1 ? "" : "s"}, ${r.recovered} recovered.` : `Check failed: ${r.error}`);
+      setNote(r.ok ? `Checked ${r.workflows} workflows (${r.liveWorkflows} switched on; ${r.officeWorkflows} built here for ${r.clients} client${r.clients === 1 ? "" : "s"}): ${r.created} new problem${r.created === 1 ? "" : "s"}, ${r.recovered} recovered.` : `Check failed: ${r.error}`);
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err));
     } finally {
@@ -81,23 +93,46 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
         </button>
       </div>
 
+      {overview && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs">
+          <label className="text-muted" htmlFor="hana-client">Client</label>
+          <select id="hana-client" value={clientFilter} onChange={(e) => { setClientFilter(e.target.value); setJobFilter(""); }} className="h-8 max-w-[170px] rounded-lg border border-line bg-panel px-2">
+            <option value="">All clients ({overview.open.length})</option>
+            {clientOptions.map((c) => (
+              <option key={c.id ?? OTHER} value={c.id ?? OTHER}>{c.name} ({c.open})</option>
+            ))}
+          </select>
+          <label className="text-muted" htmlFor="hana-job">Job</label>
+          <select id="hana-job" value={jobFilter} onChange={(e) => setJobFilter(e.target.value)} disabled={jobOptions.length === 0} className="h-8 max-w-[170px] rounded-lg border border-line bg-panel px-2 disabled:opacity-40">
+            <option value="">All jobs</option>
+            {jobOptions.map((j) => (
+              <option key={j.id} value={j.id}>{j.title} ({j.open})</option>
+            ))}
+          </select>
+          <span className="ml-auto text-muted">
+            {overview.watching.officeWorkflows} built here · {overview.watching.clients} client{overview.watching.clients === 1 ? "" : "s"}
+          </span>
+        </div>
+      )}
+
       <div className="flex-1 space-y-3 overflow-y-auto p-4">
         {note && <p className="rounded-lg bg-paper px-3 py-2 text-xs">{note}</p>}
         {overview?.lastError && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">The last check could not finish: {overview.lastError}</p>}
         {!overview && <p className="text-sm text-muted">Loading…</p>}
+        {overview && overview.open.length > 0 && shownOpen.length === 0 && <p className="text-sm text-muted">No open problems for this filter.</p>}
         {overview && overview.open.length === 0 && (
           <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm text-emerald-800">
             No open problems. Hana checks your workflows for failed runs, step errors, scheduled workflows that stopped running, and runs that do nothing.
           </p>
         )}
-        {overview?.open.map((issue) => (
+        {shownOpen.map((issue) => (
           <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} />
         ))}
-        {overview && overview.closed.length > 0 && (
+        {shownClosed.length > 0 && (
           <details className="text-sm">
-            <summary className="cursor-pointer text-muted">Closed problems ({overview.closed.length})</summary>
+            <summary className="cursor-pointer text-muted">Closed problems ({shownClosed.length})</summary>
             <ul className="mt-2 space-y-2">
-              {overview.closed.map((issue) => (
+              {shownClosed.map((issue) => (
                 <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} />
               ))}
             </ul>
@@ -145,7 +180,12 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
           <span className="flex flex-wrap items-center gap-x-2 text-sm">
             <span className="font-semibold">{issue.workflowName}</span>
             <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{KIND[issue.kind] ?? issue.kind}</span>
+            {issue.context?.ai && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">AI step</span>}
+            {issue.context && ROLE[issue.context.role] && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{ROLE[issue.context.role]}</span>}
             {closed && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{issue.resolvedHow === "fixed_by_hana" ? "fixed by Hana" : issue.resolvedHow === "taught" ? "fixed by you" : issue.resolvedHow ?? issue.status}</span>}
+          </span>
+          <span className="block text-xs text-muted">
+            {issue.client ? `${issue.client.name} · ${issue.job?.title}${issue.job?.part === "error_workflow" ? " (its error workflow)" : ""}` : "Not built by the office"}
           </span>
           {issue.node && <span className="block text-xs text-muted">Failing step: {issue.node}</span>}
           <span className="mt-0.5 block text-sm">{issue.message}</span>
@@ -163,7 +203,10 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
               <p className="font-semibold">Hana has seen a problem like this before</p>
               {issue.pastLessons.map((l, i) => (
                 <p key={i} className="mt-1">
-                  <span className="text-muted">{when(l.at)}, “{l.workflow}”:</span> {l.cause} <b>What fixed it:</b> {l.fix}
+                  <span className="text-muted">
+                    {when(l.at)}, {l.client ? `${l.client}, ` : ""}“{l.workflow}” ({l.match}):
+                  </span>{" "}
+                  {l.cause} <b>What fixed it:</b> {l.fix}
                 </p>
               ))}
             </div>
@@ -198,6 +241,31 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
               {mode === "fix" && <FixMode issue={issue} busy={busy} run={run} />}
               {mode === "teach" && <TeachMode issue={issue} busy={busy} run={run} setInfo={setInfo} />}
             </>
+          )}
+
+          {issue.handoffs.length > 0 && (
+            <div className="rounded-lg border border-line px-3 py-2 text-xs">
+              <p className="font-semibold">Handed to the team</p>
+              <ul className="mt-1 space-y-1">
+                {issue.handoffs.map((h) => (
+                  <li key={h.id}>
+                    <details>
+                      <summary className="cursor-pointer">
+                        {h.status === "done" ? "✓ " : "→ "}
+                        <span className="font-medium">{AGENT_BY_ID[h.to as AgentId]?.name ?? h.to}</span> ({AGENT_BY_ID[h.to as AgentId]?.role}): {HANDOFF[h.kind] ?? h.kind}
+                        {h.status === "done" ? " · done" : ""}
+                      </summary>
+                      <p className="mt-1 whitespace-pre-line text-muted">{h.note}</p>
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {d?.needsRedesign && (
+            <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              This needs a redesign, not a setting change: {d.redesignBrief} Hana has passed it to Lena and Kai. To have it rebuilt, start a new job for this client.
+            </p>
           )}
 
           {info && <p className="rounded-lg bg-paper px-3 py-2 text-xs">{info}</p>}

@@ -1,11 +1,12 @@
 import type { N8nExecution, N8nWorkflow } from "../n8n-client";
+import { attachedTo, buildGraph, calledWorkflowId, credentialsOfNode, partsOf, workflowRole, workflowsSharingCredentials, type IssueContext } from "./builds";
 
 /**
  * Hana's detection rules. Pure: given workflows and executions already read
  * from n8n, decide what is wrong. No network, no database, no AI.
  */
 
-export type IssueKind = "failed" | "node_error" | "silent" | "no_output";
+export type IssueKind = "failed" | "node_error" | "silent" | "no_output" | "broken_link";
 export type Severity = "red" | "amber";
 export type Category =
   | "credentials" | "quota" | "wrong_resource" | "bad_expression" | "field_mismatch"
@@ -26,6 +27,8 @@ export interface DetectedIssue {
   message: string;
   executionId: string | null;
   at: string;
+  /** Kind of build, AI agent part, sub-workflow, saved logins. */
+  context?: IssueContext;
 }
 
 /** The app's own test copies and archived workflows are not watched. */
@@ -175,17 +178,39 @@ const every = (ms: number) => (ms % 3_600_000 === 0 && ms >= 3_600_000 ? `${ms /
 // ---------- the detector ----------
 
 export interface DetectInput {
+  /** Every workflow in n8n. Test copies and archived ones are not watched, but are needed to tell "deleted" from "archived". */
   workflows: N8nWorkflow[];
   /** Executions with data, newest first (failed ones, plus the latest few per live workflow). */
   executions: N8nExecution[];
   now: Date;
+  /** false when the workflow list was cut short: "no longer exists" checks are skipped then. */
+  listComplete?: boolean;
 }
 
 const live = (wf: N8nWorkflow) => wf.activeVersionId != null || wf.active === true;
 /** Runs the owner started by hand in the editor are their own experiments, not production problems. */
 const production = (ex: N8nExecution) => ex.mode !== "manual";
 
-export function detectIssues({ workflows, executions, now }: DetectInput): DetectedIssue[] {
+const errText = (e: { message?: string; description?: string | null } | undefined) => [e?.message, e?.description].filter(Boolean).join(" — ");
+function nameList(names: string[]): string {
+  const shown = names.slice(0, 3).map((n) => `"${n}"`).join(", ");
+  return names.length > 3 ? `${shown} and ${names.length - 3} more` : shown;
+}
+
+/**
+ * n8n often reports an AI step's failure on the step itself, while the part
+ * that really failed (its chat model, memory or a tool) has its own error.
+ */
+function culprit(wf: N8nWorkflow, ex: N8nExecution, p: ExecutionProblem): { node: string | null; error: string } {
+  const runData = ex.data?.resultData?.runData ?? {};
+  for (const part of partsOf(wf, p.node)) {
+    const err = runData[part.name]?.find((r) => r.error)?.error;
+    if (err) return { node: part.name, error: errText(err) || p.error };
+  }
+  return { node: p.node, error: p.error };
+}
+
+export function detectIssues({ workflows, executions, now, listComplete = true }: DetectInput): DetectedIssue[] {
   const out = new Map<string, DetectedIssue>();
   const add = (i: DetectedIssue) => {
     const prev = out.get(i.fingerprint);
@@ -196,29 +221,100 @@ export function detectIssues({ workflows, executions, now }: DetectInput): Detec
     if (!ex.workflowId) continue;
     byWorkflow.set(ex.workflowId, [...(byWorkflow.get(ex.workflowId) ?? []), ex]);
   }
+  const watched = workflows.filter(isWatched);
+  const byId = new Map(workflows.map((w) => [w.id, w]));
+  const graph = buildGraph(watched);
 
-  for (const wf of workflows.filter(isWatched)) {
+  for (const wf of watched) {
     const runs = (byWorkflow.get(wf.id) ?? []).filter(production).sort((a, b) => String(b.startedAt ?? "").localeCompare(String(a.startedAt ?? "")));
-    const typeOf = (node: string | null) => String(wf.nodes?.find((n) => n.name === node)?.type ?? "") || null;
+    const nodeOf = (name: string | null) => wf.nodes?.find((n) => n.name === name);
+    const typeOf = (name: string | null) => String(nodeOf(name)?.type ?? "") || null;
+
+    // What kind of build this is, and who depends on it.
+    const role = workflowRole(wf);
+    const callers = graph.callers.get(wf.id) ?? [];
+    const guarded = graph.guards.get(wf.id) ?? [];
+    const inUse = live(wf) || callers.some(live) || guarded.some(live);
+    const base: IssueContext = {
+      role,
+      ...(callers.length || guarded.length ? { parents: [...callers, ...guarded].map((w) => w.id) } : {}),
+      ...(callers.length ? { calledBy: callers.map((w) => w.name) } : {}),
+      ...(guarded.length ? { guards: guarded.map((w) => w.name) } : {}),
+    };
+    const roleNote =
+      role === "error_workflow"
+        ? guarded.length
+          ? ` This is an error workflow: the alarm that tells you when ${nameList(guarded.map((w) => w.name))} fail${guarded.length === 1 ? "s" : ""}. While it is broken, those failures can go unnoticed.`
+          : " This is an error workflow (it runs when another workflow fails)."
+        : role === "sub_workflow"
+          ? callers.length
+            ? ` This is a sub-workflow, run by ${nameList(callers.map((w) => w.name))}.`
+            : " This is a sub-workflow (another workflow runs it)."
+          : "";
 
     // 1 + 2. Failed executions, and runs that "succeeded" although a step failed.
     for (const ex of runs) {
       const p = executionProblem(ex);
       if (!p) continue;
-      const { category, message } = plainError(p.error, p.node);
+      const c = culprit(wf, ex, p);
+      const { category, message } = plainError(c.error, c.node);
       const kind: IssueKind = p.fatal ? "failed" : "node_error";
+      const ai = attachedTo(wf, c.node);
+      const calls = nodeOf(c.node) ? calledWorkflowId(nodeOf(c.node) as Parameters<typeof calledWorkflowId>[0]) : null;
+      const creds = category === "credentials" ? credentialsOfNode(wf, c.node) : [];
+      const shared = creds.length ? workflowsSharingCredentials(watched, creds, wf.id) : [];
+      const context: IssueContext = {
+        ...base,
+        ...(ai ? { ai: { agent: ai.agent, part: ai.part } } : {}),
+        ...(calls ? { subWorkflow: { id: calls, name: byId.get(calls)?.name ?? null } } : {}),
+        ...(creds.length ? { credentials: creds.map(({ type, name }) => ({ type, name })) } : {}),
+        ...(shared.length ? { sharedWith: shared } : {}),
+      };
+      const notes =
+        (ai ? ` It is the ${ai.part} plugged into the AI step "${ai.agent}".` : "") +
+        (calls ? ` This step runs another workflow${byId.get(calls) ? ` ("${byId.get(calls)!.name}")` : ""}. The cause is usually inside that workflow: look for its own problem card.` : "") +
+        roleNote;
       add({
-        fingerprint: `${wf.id}|${kind}|${p.node ?? "-"}|${category}|${normalise(p.error)}`,
+        fingerprint: `${wf.id}|${kind}|${c.node ?? "-"}|${category}|${normalise(c.error)}`,
         workflowId: wf.id, workflowName: wf.name, kind,
-        severity: p.fatal && live(wf) ? "red" : "amber",
-        category, node: p.node, nodeType: typeOf(p.node), errorRaw: p.error.slice(0, 1500),
-        message: p.fatal ? message : `${message} The workflow carried on, so nothing looked wrong from outside.`,
+        severity: p.fatal && inUse ? "red" : "amber",
+        category, node: c.node, nodeType: typeOf(c.node), errorRaw: c.error.slice(0, 1500),
+        message: `${message}${notes}${p.fatal ? "" : " The workflow carried on, so nothing looked wrong from outside."}`,
         executionId: ex.id ?? null, at: ex.stoppedAt ?? ex.startedAt ?? now.toISOString(),
+        context,
       });
     }
     if (!live(wf)) continue;
 
-    // 3. Silent: a scheduled workflow that has stopped running.
+    // 3. Links to other workflows that are gone: nothing fails until the day it is needed.
+    if (listComplete) {
+      const gone = (id: string) => (!byId.has(id) ? "no longer exists in n8n" : byId.get(id)!.isArchived === true ? "was archived in n8n" : null);
+      const handler = (wf.settings as { errorWorkflow?: unknown } | undefined)?.errorWorkflow;
+      const why = typeof handler === "string" && handler.trim() ? gone(handler.trim()) : null;
+      if (why) {
+        add({
+          fingerprint: `${wf.id}|broken_link|error_workflow`,
+          workflowId: wf.id, workflowName: wf.name, kind: "broken_link", severity: "amber", category: "wrong_resource",
+          node: null, nodeType: null, errorRaw: null,
+          message: `This workflow's error workflow (the one that should warn you when it fails) ${why}. If this workflow fails, nobody is told.`,
+          executionId: null, at: now.toISOString(), context: base,
+        });
+      }
+      for (const n of wf.nodes ?? []) {
+        const id = calledWorkflowId(n as Parameters<typeof calledWorkflowId>[0]);
+        const missing = id ? gone(id) : null;
+        if (!missing) continue;
+        add({
+          fingerprint: `${wf.id}|broken_link|${String(n.name)}`,
+          workflowId: wf.id, workflowName: wf.name, kind: "broken_link", severity: "amber", category: "wrong_resource",
+          node: String(n.name), nodeType: String(n.type), errorRaw: null,
+          message: `The step "${String(n.name)}" runs another workflow that ${missing}. It will fail the next time it is reached.`,
+          executionId: null, at: now.toISOString(), context: base,
+        });
+      }
+    }
+
+    // 4. Silent: a scheduled workflow that has stopped running.
     const interval = expectedIntervalMs(wf);
     if (interval) {
       const window = Math.max(interval * 2, interval + 10 * 60_000);
@@ -232,12 +328,12 @@ export function detectIssues({ workflows, executions, now }: DetectInput): Detec
           severity: quietFor > interval * 6 ? "red" : "amber", category: "silent",
           node: null, nodeType: "n8n-nodes-base.scheduleTrigger", errorRaw: null,
           message: `This workflow is switched on and should run every ${every(interval)}, but ${lastRun ? `its last run was ${ago(quietFor)} ago` : `it has not run since it was last saved ${ago(quietFor)} ago`}.`,
-          executionId: runs[0]?.id ?? null, at: now.toISOString(),
+          executionId: runs[0]?.id ?? null, at: now.toISOString(), context: base,
         });
       }
     }
 
-    // 4. Runs that succeed but do nothing, several times in a row.
+    // 5. Runs that succeed but do nothing, several times in a row.
     const recent = runs.slice(0, 3);
     if (recent.length === 3 && recent.every((ex) => producedNothing(ex, wf))) {
       add({
@@ -245,7 +341,7 @@ export function detectIssues({ workflows, executions, now }: DetectInput): Detec
         workflowId: wf.id, workflowName: wf.name, kind: "no_output", severity: "amber", category: "no_output",
         node: null, nodeType: null, errorRaw: null,
         message: "The last 3 runs finished without errors but did nothing: no step after the trigger produced any data. That is fine if there was truly nothing to do; otherwise a filter or a lookup is letting nothing through.",
-        executionId: recent[0].id ?? null, at: recent[0].stoppedAt ?? recent[0].startedAt ?? now.toISOString(),
+        executionId: recent[0].id ?? null, at: recent[0].stoppedAt ?? recent[0].startedAt ?? now.toISOString(), context: base,
       });
     }
   }

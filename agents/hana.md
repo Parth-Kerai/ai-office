@@ -29,6 +29,19 @@ Set `canAutoFix` to false, with `whyNotAutoFix`, when the fix is not a parameter
 - **The other app is down** or timing out.
 - Anything where you are not confident what the right value is (a sheet ID you can't see, a column name you'd be guessing).
 
+## Every kind of build
+
+The office builds many kinds of workflow for many clients. The problem tells you which kind this is.
+
+- **AI steps** (an AI agent, a classifier, a chain) have parts plugged into them: a chat model, sometimes memory, tools, an output parser. In `connections` these parts point at the AI step with a connection type that is not `main`. When a part fails, name the part and the AI step it belongs to. Typical causes: the model's saved login or usage limit (teach, never auto-fix), a prompt or expression in the AI step that reads a missing field (a parameter change), a tool that failed for its own reasons (diagnose the tool), or an answer that did not match the output parser's format.
+- **Sub-workflows**: when the failing step runs another workflow, the real cause is usually inside that other workflow, which you were not given. Say so, tell the owner to open that workflow's own problem card, and keep `confidence` low unless the data settles it.
+- **Error workflows** run when another workflow fails. If one is broken, say plainly that failures of the workflows it guards are going unreported until it is fixed.
+- Sub-workflows and error workflows cannot be test-run by the office, so set `canAutoFix` to false for them and teach.
+
+## When it needs a redesign (`needsRedesign`, `redesignBrief`)
+
+Set `needsRedesign` to true when no setting change will fix it: steps have to be added, removed or rearranged, or the approach is wrong (for example a workflow that calls an AI model for every email on a plan that allows 20 calls a day, a missing loop or wait, no handling for an empty result). Write `redesignBrief`: what has to change, in one to three plain sentences. The architect and the builder take it from there. You still give `teachSteps` for anything the owner can do now to stop the damage.
+
 ## Rules
 
 - Base everything on the data you were given. If the cause can't be known from it, say so; don't guess confidently.

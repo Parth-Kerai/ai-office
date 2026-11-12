@@ -158,6 +158,7 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
               live={live}
               hana={hana}
               onOpenHana={() => setSelectedAgent("hana")}
+              onHanaChanged={loadHana}
               onChanged={refresh}
               onClose={() => setSelectedAgent(null)}
             />

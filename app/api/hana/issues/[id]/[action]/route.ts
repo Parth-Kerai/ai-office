@@ -4,6 +4,7 @@ import { getDb } from "@/lib/db";
 import { forbidden, isSameOrigin } from "@/lib/http";
 import { HanaError, TEACH_LANGUAGES, diagnoseIssue, teachSteps, type TeachLang } from "@/lib/hana/diagnose";
 import { FixError, approveFix, prepareFix, recheckIssue, rollbackFix, testFix } from "@/lib/hana/fix";
+import { routeIssue } from "@/lib/hana/handoffs";
 import { issueView } from "@/lib/hana/service";
 import { getIssue, updateIssue } from "@/lib/hana/store";
 import { N8nError, n8nFromEnv } from "@/lib/n8n-client";
@@ -70,7 +71,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string; ac
         updateIssue(db, id, { cost_cap_usd: issue.cost_cap_usd + 2 });
         break;
     }
-    return Response.json({ ok: true, issue: issueView(db, getIssue(db, id)!), ...extra });
+    // Pass work to the right agent (Omar, Lena and Kai, Priya) for the issue as it now stands.
+    const handedTo = routeIssue(db, id).map((h) => h.to);
+    return Response.json({ ok: true, issue: issueView(db, getIssue(db, id)!), handedTo, ...extra });
   } catch (err) {
     if (err instanceof HanaError || err instanceof FixError || err instanceof TestRunError) return Response.json({ error: err.message, issue: issueView(db, getIssue(db, id)!) }, { status: 409 });
     if (err instanceof N8nError) return Response.json({ error: err.message, issue: issueView(db, getIssue(db, id)!) }, { status: 502 });

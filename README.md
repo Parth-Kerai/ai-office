@@ -126,7 +126,19 @@ Hana sits on the left side of the office, above Maya. The light above her desk i
    - **Fix it for me**: Hana changes a copy named `[TEST] ...`, never your real workflow. Open the copy in n8n, click **Execute workflow**, then **Run test** here. You see a before/after table and PASS or FAIL. Only after a PASS can you click **Approve: apply to my workflow**. If the workflow is switched on, the fix is live straight away. **Roll back** puts the old version back.
 4. **Ignore** hides a problem you don't care about.
 
-What Hana will not fix for you: expired logins, usage limits, and outages at another service (only you can sign in again or raise a limit), and workflows that don't start with a Webhook or Manual trigger (they can't be tested safely). For those she teaches you the steps.
+**Many clients.** Hana watches every workflow the office has built and pushed to n8n, plus anything else in your n8n. Each card shows the client and job it belongs to. Use the **Client** and **Job** dropdowns at the top of her panel to see one client or one job at a time.
+
+**Every kind of build.** For an AI agent she names the part that failed (its chat model, memory or a tool). For a step that runs another workflow she points you to that workflow's own card. If an error workflow is broken she tells you whose failures are going unnoticed. She also warns you ("Broken link") when a switched-on workflow points at a workflow that was deleted or archived.
+
+**She passes work to the team.** You see it on the card under "Handed to the team", and in that agent's panel under "From Hana":
+- **Omar** gets every saved-login problem, with the other workflows that use the same login.
+- **Lena and Kai** get anything that needs a redesign instead of a setting change. To have it rebuilt, start a new job for that client.
+- **Priya** is asked to update that client's guides after a fix changed their workflow.
+- **Sam** shows open problems client by client.
+
+**Lessons carry over.** What fixed a problem for one client is shown first when another client's workflow has the same kind of error on the same kind of step.
+
+What Hana will not fix for you: expired logins, usage limits, and outages at another service (only you can sign in again or raise a limit), and workflows that don't start with a Webhook or Manual trigger, which includes sub-workflows and error workflows (they can't be tested safely). For those she teaches you the steps.
 
 ## Your settings
 

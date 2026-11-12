@@ -176,6 +176,23 @@ Asked for by the owner after Phase 6. Rules are in CLAUDE.md ("Hana, the Fixer")
 - **Not yet checked live**: Approve and Roll back have only run against a fake n8n in tests. They need one trial on a throwaway `[TEST]` workflow, with the owner's go-ahead.
 - Tests: 265 passing (70 new: `hana-detect`, `hana-fix`, and the n8n client's update).
 
+## Hana for many clients and every kind of build (done, 2026-11-14)
+Follow-up asked for by the owner (SPEC.md, agent 10, "Follow-up").
+- **Client and job links** (`lib/hana/builds.ts`): each job already stores the n8n ids of its workflow and its error workflow; Hana reads those, so every office-built workflow carries its client and job. A sub-workflow or error workflow the office did not push itself inherits the link of the workflow that runs it. Hana's panel has Client and Job filters; workflows not built by the office are listed under "Other workflows in your n8n".
+- **Kinds of build**
+  - AI steps: when n8n reports the failure on the agent but a part plugged into it (chat model, memory, tool) has its own error, the card names that part. Seen live: "Inbox cleaner (24/7)" is now reported at "Gemini", the chat model of "Sort the email".
+  - Sub-workflows: the calling step's card points to the workflow it runs; the sub-workflow's own failure is red when a switched-on workflow depends on it.
+  - Error workflows: a broken one is red and says whose failures now go unnoticed.
+  - New warning "Broken link": a switched-on workflow whose error workflow, or a workflow it runs, was deleted or archived. Skipped when the workflow list from n8n is incomplete.
+  - Test copies of AI workflows: the chat model stays on; memory, tools and data stores with a real login are switched off.
+- **Handoffs** (`lib/hana/handoffs.ts`, `hana_handoffs`): saved-login problems go to Omar from the check itself, with the login's name and the other workflows that share it; a diagnosis with `needsRedesign` goes to Lena (architecture) and Kai (rebuild); after a fix on a client's workflow Priya gets the exact change and the folder of that client's guides. Each agent sees their tasks in their panel ("From Hana", Mark done) and in their chat. Sam's summary and chat list open problems per client and who has been handed work.
+- **Lessons**: columns `error_type`, `node_type`, `client_name`. Exact tag matches first, then the same error type on another step type (marked as the weaker match). Old lessons were tagged by the migration.
+- **Decisions**
+  - A handoff is a written task, not an automatic run. A redesign is rebuilt by starting a new job for that client, so it passes Rosa's tests and Omar's review and the owner controls the cost.
+  - Sub-workflows and error workflows are "Teach me" only (they have no Webhook/Manual trigger to test with).
+  - When a later check can describe the same failed run more precisely, the existing card is updated in place and keeps its diagnosis and cost.
+- Tests: 292 passing (27 new in `tests/hana-multi.test.ts`).
+
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
 - It does not typecheck yet. Finish it on that branch **after Phase 6**. Until then, `main` uses the 2D office.
