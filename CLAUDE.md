@@ -14,7 +14,8 @@ Local web app for an AI automation agency. The owner describes a client's busine
 - SQLite (better-sqlite3 / Drizzle): clients, jobs, messages, agent runs, token usage, cost.
 - Server-Sent Events for agent progress. Zod for every structured agent output. Vitest for tests.
 - Agents: system prompt in `/agents/*.md` (+ `/agents/_shared.md`) + a Zod output schema each (`lib/schemas/`). Pipeline order lives in `lib/orchestrator.ts`; allowed stage changes in `lib/job-state.ts`.
-- The full original spec is in `docs/SPEC.md`; progress and decisions in `docs/PROGRESS.md`.
+- The full original spec is in `docs/SPEC.md`; progress and decisions in `docs/PROGRESS.md`; user-facing setup and daily use in `README.md` (keep it current when behaviour changes).
+- Exports: zip via `fflate` (`lib/package.ts`); proposal PDF by printing `/print/proposal/[id]` with the installed Edge/Chrome headless (`lib/pdf.ts`), no PDF library.
 
 ## Quality rules
 - Correctness over speed. Never invent n8n node types, parameters, API endpoints or prices. If unsure, the agent says so and asks.

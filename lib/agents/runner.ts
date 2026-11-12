@@ -4,7 +4,7 @@ import type { z } from "zod";
 import { AGENT_BY_ID, type AgentId, type JobStage } from "../../config/agents";
 import { MODELS, costUsd } from "../../config/models";
 import { addEvent, getJob, insertRun, recordUsage, updateJob, updateRun, type DB } from "../db";
-import { canSpend, transition, type JobState, type JobStatus } from "../job-state";
+import { canSpend, isOverCap, transition, type JobState, type JobStatus } from "../job-state";
 import { AskOwnerSchema } from "../schemas/team";
 import { formatZodError, toolInputSchema } from "../schemas/maya";
 import { describeApiError, type ContentBlockParam, type FinalMessage, type MessageParam, type ModelStreamer, type ToolDef } from "./llm";
@@ -94,6 +94,8 @@ export async function runAgent<T>(opts: {
   /** The files/context Sam hands this agent. */
   input: string;
   allowQuestion: boolean;
+  /** Allow a run on a finished job (redoing one document). The cost cap still applies. */
+  evenWhenDone?: boolean;
   /** Label for the status line, e.g. "Building the workflow (round 2)". */
   doing: string;
   streamer: ModelStreamer;
@@ -104,7 +106,12 @@ export async function runAgent<T>(opts: {
   const { db, jobId, spec, streamer, publish } = opts;
   const name = AGENT_BY_ID[spec.id].name;
 
-  const spend = canSpend(jobStateOf(db, jobId));
+  const maySpend = () => {
+    const s = jobStateOf(db, jobId);
+    if (opts.evenWhenDone && s.status === "done" && !isOverCap(s)) return { ok: true as const };
+    return canSpend(opts.evenWhenDone && s.status === "done" ? { ...s, status: "paused" } : s);
+  };
+  const spend = maySpend();
   if (!spend.ok) return { kind: "paused", message: spend.reason };
 
   const runId = insertRun(db, { job_id: jobId, agent_id: spec.id, status: "thinking", summary: `${opts.doing}…` });
@@ -191,7 +198,7 @@ export async function runAgent<T>(opts: {
         end("error", "Output failed validation twice.", { error: m });
         return { kind: "failed", message: m };
       }
-      const again = canSpend(jobStateOf(db, jobId));
+      const again = maySpend();
       if (!again.ok) {
         end("error", "Paused by the cost cap.", { error: again.reason });
         return { kind: "paused", message: again.reason };

@@ -127,6 +127,18 @@ The owner inspected execution 52 of the [TEST] Dental Wu workflow and reported t
 - NOT yet run in n8n: the new helper nodes. Two assumptions to confirm on the owner's next run: reading with "first data row = 1" returns row 1, and "append with auto-map" writes the header on an empty sheet. If the first is wrong the effect is a harmless blank append; the sheet already has its header.
 - Tests: 166 passing on main (new: tests/test-judge.test.ts built from execution 52's real data).
 
+## Phase 5: package export, proposal PDF, README (done, 2026-11-13)
+- The owner confirmed the happy-path test passed with the stricter rules and the Sheets-node helpers (so those work in the real n8n).
+- Download package: `GET /api/jobs/[id]/package` zips the job folder (`lib/package.ts`, `fflate`) under one top folder named `<client>-<job title>`. It refreshes `job-log.json` and `proposal.pdf` first. If the PDF can't be made, the zip is still delivered and the log says why. Buttons: the "Job done" bar and Sam's panel.
+- Export proposal as PDF: `GET /api/jobs/[id]/proposal-pdf` prints the page `/print/proposal/[id]` with the installed Edge or Chrome run headless (`lib/pdf.ts`; `PDF_BROWSER` in .env overrides the path). No PDF library: the PDF looks like the page and handles any language. It is saved as `proposal.pdf` in the job folder. Only this app's own pages can be printed. Buttons in Leo's panel: Preview, Redo proposal, Export as PDF.
+- The print page renders from Leo's structured output, so it always shows the current price list. `config/agency.ts` (name, contact line; both null until the owner fills them in) adds a "prepared by" header.
+- Redo proposal (`redoProposal` in the orchestrator, `POST /api/jobs/[id]/redo-proposal`): Leo rewrites the proposal on a finished job; the cost cap still applies. Needed when the price list's tiers change: a proposal naming a tier that no longer exists shows "to be confirmed" and a warning instead of a guessed price.
+- Timeline ranges ("Day 1-2") use non-breaking characters so they don't wrap in the PDF table.
+- README.md written: setup, start/stop, daily use step by step, settings files, costs, safety rules, troubleshooting, commands.
+- Tests: 183 passing. Typecheck and build clean.
+- Verified live: a 3-page proposal PDF for Dental Wu made through the app (6 s) and read back; the package zip downloaded (24 files); Redo proposal run against the real API on an in-memory copy of the job ($0.03; Leo chose Starter workflow, A$750). The owner's real Dental Wu proposal was NOT redone: it still names the old "Standard" tier and shows "to be confirmed" until they click Redo proposal.
+- Known: the `test-payloads/*.json` files of jobs made before the payload fix are still wrapped in "body" (the app unwraps them when sending).
+
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
 - It does not typecheck yet. Finish it on that branch **after Phase 6**. Until then, `main` uses the 2D office.
@@ -134,7 +146,8 @@ The owner inspected execution 52 of the [TEST] Dental Wu workflow and reported t
 - The three.js packages are still in `node_modules` (unused on main; `npm prune` removes them).
 
 ## Open questions for the user
-1. Run happy-path on the fresh [TEST] Dental Wu copy and report the result (first real run of the Sheets-node helpers and the stricter PASS rules).
+1. Agency name and contact line for the proposal PDF (`config/agency.ts`).
+2. Click "Redo proposal" on Dental Wu to get the A$ prices into its proposal.
 
-## Next: Phase 5
-Job package export ("Download package" zip), proposal PDF, README with setup and daily-use steps.
+## Next: Phase 6
+End-to-end test with the sample brief from the spec (dental clinic: website form → Google Sheets, confirmation email, 24-hour reminder). Show the full package and push the workflow to n8n. After Phase 6: finish the 3D office on branch `3d-office`.

@@ -375,6 +375,16 @@ export function listEvents(db: DB, jobId: string): JobEventRow[] {
   return db.prepare("SELECT * FROM job_events WHERE job_id = ? ORDER BY id ASC").all(jobId) as JobEventRow[];
 }
 
+/** The document (Markdown) from the agent's most recent finished run that has one. */
+export function latestDocument(db: DB, jobId: string, agentId: string): string | null {
+  const row = db
+    .prepare(
+      "SELECT output_md FROM agent_runs WHERE job_id = ? AND agent_id = ? AND status = 'done' AND output_md IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    )
+    .get(jobId, agentId) as { output_md: string } | undefined;
+  return row?.output_md ?? null;
+}
+
 /** Parsed output of the agent's most recent finished run that has one. */
 export function latestOutput<T>(db: DB, jobId: string, agentId: string): T | null {
   const row = db

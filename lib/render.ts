@@ -166,8 +166,14 @@ export function renderSecurityMd(s: Security): string {
   ].join("\n");
 }
 
+/** False when the proposal names a setup-fee tier that is not in the current price list. */
+export function proposalTierIsCurrent(p: Pick<Proposal, "tier">): boolean {
+  return PRICING_CONFIG.setupFeeTiers.some((t) => t.id === p.tier);
+}
+
 export function renderProposalMd(p: Proposal, clientName: string, jobTitle: string): string {
-  const tier = PRICING_CONFIG.setupFeeTiers.find((t) => t.id === p.tier)!;
+  // A proposal written against an older price list can name a tier that no longer exists.
+  const tier = PRICING_CONFIG.setupFeeTiers.find((t) => t.id === p.tier);
   const care = PRICING_CONFIG.monthlyCarePlan;
   return [
     `# Proposal: ${jobTitle}`,
@@ -186,11 +192,14 @@ export function renderProposalMd(p: Proposal, clientName: string, jobTitle: stri
     "## Timeline",
     "| Milestone | When |",
     "| --- | --- |",
-    ...p.timeline.map((t) => `| ${cell(t.milestone)} | ${cell(t.when)} |`),
+    // "Day 1-2" must not wrap in the narrow column: non-breaking hyphen and spaces.
+    ...p.timeline.map((t) => `| ${cell(t.milestone)} | ${cell(t.when).replace(/-/g, "\u2011").replace(/ /g, "\u00a0")} |`),
     "",
     "## Investment",
     ...(pricingIsSet() ? [] : ["> ⚠️ Prices are not set yet. Fill in `config/pricing.ts`, then ask Leo to redo the proposal.", ""]),
-    `- **Setup fee (${tier.label}):** ${money(tier.setupFee)}`,
+    tier
+      ? `- **Setup fee (${tier.label}):** ${money(tier.setupFee)}`
+      : "- **Setup fee:** to be confirmed (the price list changed after this proposal was written; redo the proposal)",
     `- **${care.label}${p.recommendCarePlan ? " (recommended)" : " (optional)"}:** ${money(care.monthlyFee)} per month. ${care.description}`,
     "",
     "## You pay separately (directly to the providers)",

@@ -16,6 +16,8 @@ export interface JobLive {
   costs: Array<{ agent_id: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number }>;
   folder: string;
   hasBuild: boolean;
+  hasFiles: boolean;
+  proposal: null | { tierIsCurrent: boolean };
   n8n: null | { workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string };
   testRun: null | {
     workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; changes: string[]; todo?: string[]; createdAt: string;
@@ -212,6 +214,14 @@ export function TeamBar({
           {live.folder}
         </code>
         <span className="ml-auto flex flex-wrap gap-2">
+          <a className={primary} href={`${base}/package`} download>
+            Download package
+          </a>
+          {live.proposal && (
+            <button type="button" className={btn} onClick={() => onOpenAgent("leo")}>
+              Proposal PDF
+            </button>
+          )}
           <button type="button" className={btn} onClick={() => onOpenAgent("kai")}>
             {live.n8n ? "Pushed to n8n ✓" : "Push to my n8n"}
           </button>

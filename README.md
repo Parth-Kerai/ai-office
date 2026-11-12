@@ -1,0 +1,181 @@
+# AI Office
+
+A local web app for an AI automation agency. You describe a client's business problem by chat or voice. A team of nine AI agents, shown as cartoon characters in an office, turns it into an n8n automation package that you test and deliver.
+
+The app runs only on your own computer (http://127.0.0.1:3000). Your keys stay in the `.env` file and are never shown, logged or uploaded.
+
+All commands below are for **PowerShell** on Windows.
+
+## Contents
+
+- [What you get for each job](#what-you-get-for-each-job)
+- [First-time setup](#first-time-setup)
+- [Start and stop the app](#start-and-stop-the-app)
+- [Daily use: one job from start to finish](#daily-use-one-job-from-start-to-finish)
+- [Your settings](#your-settings)
+- [What it costs](#what-it-costs)
+- [Safety rules the app enforces](#safety-rules-the-app-enforces)
+- [When something goes wrong](#when-something-goes-wrong)
+- [Commands](#commands)
+- [For developers](#for-developers)
+
+## What you get for each job
+
+Each job is saved in `projects\<client>\<job-id>\`:
+
+| File | Written by | What it is |
+| --- | --- | --- |
+| `brief.md`, `brief.json` | Maya | The client's problem, in your words |
+| `requirements.md` | Arjun | User stories, acceptance criteria, ROI estimate |
+| `architecture.md` | Lena | The design, a flowchart and a node-by-node plan |
+| `workflow.json`, `error-workflow.json` | Kai | The n8n workflow(s) to import |
+| `build-notes.md` | Kai | Credentials to connect and things Kai was unsure about |
+| `test-plan.md`, `test-payloads\` | Rosa | Automatic checks, test cases and sample data |
+| `test-results.md` | Rosa | Pass/fail from real test runs in your n8n |
+| `security-review.md` | Omar | Security and privacy findings |
+| `setup-guide.md`, `handover.md`, `video-script.md` | Priya | Documents for the client |
+| `proposal.md`, `proposal.pdf` | Leo | The proposal, with your prices |
+| `job-log.json` | Sam | Everything that happened, with cost per agent |
+
+The package is a strong, checked starting point. Before you deliver it you still connect the client's real accounts in n8n and run the tests.
+
+## First-time setup
+
+You need Node.js 20 or newer, Git, and an n8n instance (n8n Cloud or your own). Check Node with:
+
+```powershell
+node --version
+```
+
+1. Open PowerShell in the project folder and install the packages:
+
+   ```powershell
+   cd "C:\Users\Asus\OneDrive\Desktop\muti-agent"
+   npm install
+   ```
+
+2. Create your settings file from the example, then open it:
+
+   ```powershell
+   Copy-Item .env.example .env
+   notepad .env
+   ```
+
+3. Fill in the values after the `=` signs and save:
+
+   | Line | Where to get it |
+   | --- | --- |
+   | `ANTHROPIC_API_KEY=` | console.anthropic.com → API Keys. Add credit under Billing and set a monthly limit. |
+   | `N8N_BASE_URL=` | Your n8n address, for example `https://yourname.app.n8n.cloud` |
+   | `N8N_API_KEY=` | In n8n: Settings → n8n API → Create an API key |
+   | `OWNER_TEST_EMAIL=` | Your own email. Test runs only ever send email to this address. |
+   | `TEST_SHEET_ID=` | The long code in the address of a Google Sheet you keep for tests |
+   | `TEST_SHEET_TAB=` | The tab name in that sheet (default `Sheet1`) |
+   | `OPENAI_API_KEY=` | Optional. Not used yet. |
+
+4. Check the keys work (values are never printed):
+
+   ```powershell
+   npm run check:keys
+   ```
+
+5. Download your n8n's API description, so the app only uses fields your n8n version accepts:
+
+   ```powershell
+   npm run n8n:openapi
+   ```
+
+## Start and stop the app
+
+```powershell
+cd "C:\Users\Asus\OneDrive\Desktop\muti-agent"
+npm run dev
+```
+
+Open http://127.0.0.1:3000 in Chrome or Edge. To stop the app, press `Ctrl+C` in that PowerShell window.
+
+Changes to `.env` are picked up while the app runs. After changing a file in `config\`, stop and start the app.
+
+## Daily use: one job from start to finish
+
+1. **Start a job.** Click **+ New** in the left sidebar. Type the client's problem in the chat at the bottom, or use the 🎙 button (tap to start, tap to stop, or hold while you speak; English, Hindi or Gujarati). Voice needs Chrome or Edge.
+2. **Answer Maya.** She asks at most three questions at a time, then writes the brief.
+3. **Approve the brief.** Click **View brief**, then **Approve brief**, or tell Maya what to change.
+4. **Let the team work.** Arjun writes the requirements and Lena designs the workflow. The bottom bar shows who is working. You can close the tab; work continues.
+5. **Approve the architecture.** Click **View architecture**, then **Approve**, or **Request changes** and say what to change. Sam sends your request to the right person.
+6. **Build and checks.** Kai builds the workflow and Rosa reviews it, up to three rounds. Then Omar reviews security, and Priya and Leo write the documents and the proposal. If Kai and Rosa can't agree, you choose: deliver as is, or give Kai guidance.
+7. **Answer questions.** If a character shows "waiting for you", the bottom bar shows their question. Type your answer there.
+8. **Push to n8n.** When the job is done, click **Push to my n8n**. The workflow is uploaded switched off, and you get a link. The app never switches a workflow on.
+9. **Test it.** Click **Test run**, then **Upload [TEST] copy**. Open the link, click **Execute workflow** in n8n, then press **Send** next to a test in the app. You get PASS or FAIL for each test. Repeat "Execute workflow" then "Send" for each one.
+10. **Deliver.** Click **Download package** for a zip of everything, and **Proposal PDF** → **Export as PDF** for the proposal.
+
+Click any character at any time to read their latest work, see their history, or chat with them about the job. Chat answers questions; to change their work, use **Request changes** at an approval step. Click **Sam** for the job log and the cost per agent.
+
+### Teaching Kai your style
+
+In **Settings → Kai's examples**, click **Show my n8n workflows** and **Import** one you built and trust. Kai can then use its node types and copies its parameter style. Passwords and tokens are removed before the copy is saved, and the files stay out of git.
+
+## Your settings
+
+| File | What you set there |
+| --- | --- |
+| `.env` | Keys, your n8n address, your test email and test sheet |
+| `config\pricing.ts` | Your currency, setup-fee tiers, monthly care plan and payment terms. Leo never invents a price. |
+| `config\agency.ts` | Your agency name and contact line for the proposal PDF |
+| `config\test-run.ts` | Which of your n8n credentials a [TEST] copy uses, by name |
+| `config\models.ts` | Which Claude model each kind of agent uses |
+| `agents\*.md` | Each agent's instructions |
+
+After you change prices, open Leo's panel on a job and click **Redo proposal** if its setup fee shows "to be confirmed".
+
+## What it costs
+
+You pay Anthropic for the AI calls. A full job has cost about US$0.85 in tests; a chat message with an agent costs a cent or less. Each job has a US$2.00 cost cap. When a job reaches it, the job pauses and the bottom bar offers **Raise cap and continue**. The top bar shows the cost so far, and Sam's panel shows it per agent.
+
+n8n hosting and any apps the workflow uses are separate.
+
+## Safety rules the app enforces
+
+- It only listens on your own computer (127.0.0.1) and sends no usage data anywhere.
+- Keys come only from `.env`. Settings shows "Set" or "Not set", never the value.
+- It never switches a workflow on in n8n. The code has no function that could.
+- It never creates or changes an n8n credential. It only reads their names.
+- It deletes only its own test copies: workflows whose name starts with `[TEST]`.
+- Kai may only use node types listed in `knowledge\n8n-node-catalog.json`, which comes from your own n8n.
+- Workflows contain no passwords or tokens, only credential placeholders.
+- Test runs: only workflows that start with a Webhook or Manual trigger; every email goes to your own address; messaging nodes are switched off; Google Sheets nodes use only your test sheet. The app re-checks this in n8n before every test.
+
+## When something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| The page doesn't load | Start the app again with `npm run dev`. If it says the port is in use, the app is already running: just open the address. |
+| "The team isn't working right now" | The app was restarted in the middle of a job. Click **Continue the job**. |
+| "Paused: this job reached its cost cap" | Click **Raise cap and continue**. |
+| An agent "hit a problem" | Read the message, then click **Try again**. |
+| Keys rejected | Run `npm run check:keys`. It says which key failed and how to fix it. |
+| The mic shows a red message | The message says what to do. The code in brackets, such as `(not-allowed)`, names the problem. |
+| Test says "n8n isn't listening" | In n8n, click **Execute workflow** on the [TEST] workflow, then press **Send** again within about two minutes. |
+| "Export as PDF" fails | The app uses Microsoft Edge or Google Chrome to make the PDF. Click **Preview**, then press `Ctrl+P` and choose "Save as PDF". |
+| Push to n8n fails with "additional properties" | Your n8n version changed. Run `npm run n8n:openapi` and tell the developer. |
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Start the app at http://127.0.0.1:3000 |
+| `npm run check:keys` | Test the keys in `.env` without showing them |
+| `npm test` | Run the automated tests |
+| `npm run typecheck` | Check the code for type errors |
+| `npm run build` | Build the app for `npm start` |
+| `npm run n8n:openapi` | Download your n8n's API description (read-only) |
+| `npm run smoke:maya` | Try Maya against the real AI, without touching your data (about US$0.02) |
+| `npm run smoke:pipeline` | Try the whole team on a sample job, without touching your data (about US$0.85) |
+
+## For developers
+
+- Stack: Next.js 16 (App Router), TypeScript, Tailwind v4, SQLite (better-sqlite3), `@anthropic-ai/sdk`, Zod, Vitest. The database is `data\ai-office.db`.
+- `CLAUDE.md` holds the project rules. `docs\SPEC.md` is the original specification and `docs\PROGRESS.md` is the build log with every decision.
+- Pipeline order is in `lib\orchestrator.ts`; allowed stage changes are in `lib\job-state.ts`. Every agent returns structured output validated by a Zod schema in `lib\schemas\`.
+- `lib\n8n-client.ts` is the only code that talks to n8n. Its accepted fields come from `knowledge\n8n-openapi.yml`.
+- An unfinished 3D office view is parked on the git branch `3d-office`.

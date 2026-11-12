@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AGENT_BY_ID, type AgentDef, type AgentId, type AgentStatus } from "@/config/agents";
 import { Character } from "./Character";
 import { Markdown } from "./Markdown";
+import { PackagePanel, ProposalPanel } from "./ExportPanels";
 import { PushPanel, TestRunPanel } from "./N8nPanels";
 import { StatusBubble } from "./StatusBubble";
 import type { JobLive } from "./TeamBar";
@@ -266,6 +267,16 @@ export function AgentPanel({
           {tab === "output" && jobId && live && agent.id === "kai" && (
             <div className="mb-3">
               <PushPanel jobId={jobId} live={live} onChanged={onChanged} />
+            </div>
+          )}
+          {tab === "output" && jobId && live && agent.id === "leo" && (
+            <div className="mb-3">
+              <ProposalPanel jobId={jobId} live={live} onChanged={onChanged} />
+            </div>
+          )}
+          {tab === "output" && jobId && live && isSam && live.hasFiles && (
+            <div className="mb-4">
+              <PackagePanel jobId={jobId} live={live} />
             </div>
           )}
           {tab === "output" && jobId && live && agent.id === "rosa" && (
