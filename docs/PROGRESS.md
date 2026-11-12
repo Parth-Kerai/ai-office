@@ -46,6 +46,11 @@ The full original spec (all phases, agents, quality rules) is summarised in CLAU
 - Tests: 46 passing (job-state, brief/schemas/cost, Maya engine with a fake model, plus earlier ones). Typecheck and build clean.
 - `npm run smoke:maya`: live 2-turn check against the real API with an in-memory DB (~$0.02). Passed: 3 questions, then the brief. The SSE route was also checked live; that test job was deleted afterwards.
 
+## Voice fix (2026-11-12, commit ac533a8)
+- User reported that the voice button didn't work. Likely silent failures: the button was greyed out in unsupported browsers; a quick click started and stopped at once; letting go to answer the permission prompt cancelled the recording; start() errors were swallowed.
+- Now: an on-screen message with fix steps for every SpeechRecognition error (lib/voice.ts), console logging with a "[voice]" prefix (errors use console.warn, so the Next dev overlay doesn't flag them), a "Starting microphone…" then "Listening…" bar, and tap-to-toggle or hold-to-talk.
+- Verified in Chrome with a fake recognizer for every error code. NOT yet confirmed on the user's real microphone; ask which message they see.
+
 ## Conversation notes
 - User asked whether the system will produce fully working, sellable automations for any problem. Answer given: it produces a real, validated package, but limited to what n8n can automate. Expect the user to connect credentials and test before delivery. Simple/medium flows work after small fixes; complex ones are a strong starting point.
 - Phase 4 "test run" step: approved 2026-11-12 (rules in CLAUDE.md).
@@ -53,5 +58,5 @@ The full original spec (all phases, agents, quality rules) is summarised in CLAU
 ## Open questions for the user
 - None right now.
 
-## Next: Phase 3
-Sam (orchestrator) + Arjun (requirements, user stories, ROI) after the brief is approved; direct chat with any agent in the side panel.
+## Next: Phase 3 (not started)
+The original spec's Phase 3 text isn't saved in the repo. Known so far: after brief approval the stage is Requirements (Arjun), and the Phase 1 placeholder says direct chat with each agent goes live in Phase 3. Confirm the Phase 3 scope with the user (or have them re-paste the spec section) before building.
