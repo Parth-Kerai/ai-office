@@ -247,6 +247,67 @@ describe("AI rule: the [TEST] copy can now run the AI step", () => {
   });
 });
 
+describe("Test copy of a workflow that is already a [TEST] copy (Hana fixing one)", () => {
+  const LOGINS = [
+    { id: "c-gem", name: "Google Gemini(PaLM) Api account", type: "googlePalmApi" },
+    { id: "c-sheets", name: "Google Sheets account", type: "googleSheetsOAuth2Api" },
+  ];
+  const SHEET = { id: "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abc", tab: "TEST hana-test-cafe b7f4" };
+  const withColumns = { ...WITH_AI_NODES, nodes: WITH_AI_NODES.nodes.map((x) => (x.name === "Log Exchange to Sheet" ? { ...x, parameters: { resource: "sheet", operation: "append", columns: { mappingMode: "defineBelow", value: { Date: "={{ $json.date }}", Reply: "={{ $json.reply }}" } } } } : x)) };
+  const ids = (wf: N8nWorkflowInput) => wf.nodes.map((x) => String(x.id));
+  const names = (wf: N8nWorkflowInput) => wf.nodes.map((x) => String(x.name));
+  const setup = (wf: N8nWorkflowInput) => names(wf).filter((x) => x.startsWith("[TEST setup]"));
+
+  it("the helper nodes are added once, not twice: no duplicate node ids or names (n8n answered HTTP 400 to that)", () => {
+    // Rosa's [TEST] copy of the job: it has the nine helper nodes.
+    const first = makeTestCopy(withColumns as N8nWorkflowInput, ME, "aaa111", { sheet: SHEET, credentials: LOGINS });
+    expect(setup(first.workflow)).toHaveLength(9);
+
+    // Hana makes a test copy of that copy to try a fix. Before the fix this had every helper node twice.
+    const second = makeTestCopy(first.workflow, ME, "bbb222", { sheet: { ...SHEET, tab: "TEST hana 2d82" }, credentials: LOGINS, liveWorkflow: true });
+    expect(setup(second.workflow)).toHaveLength(9);
+    expect(new Set(ids(second.workflow)).size).toBe(ids(second.workflow).length);
+    expect(new Set(names(second.workflow)).size).toBe(names(second.workflow).length);
+    expect(second.workflow.nodes).toHaveLength(first.workflow.nodes.length);
+
+    // The helpers belong to the NEW copy: its own tab, hanging off the trigger exactly once.
+    const helper = second.workflow.nodes.find((x) => x.name === "[TEST setup] Create test tab") as { parameters: { title: string } };
+    expect(helper.parameters.title).toBe("TEST hana 2d82");
+    const fromTrigger = (second.workflow.connections["Receive Cafe Question"] as { main: Array<Array<{ node: string }>> }).main[0].map((t) => t.node);
+    expect(fromTrigger).toEqual(["[TEST setup] Create test tab", "Ask Gemini for Reply"]);
+    // Every connection points at a node that exists.
+    const all = new Set(names(second.workflow));
+    for (const [from, outs] of Object.entries(second.workflow.connections as Record<string, Record<string, Array<Array<{ node: string }> | null>>>)) {
+      expect(all.has(from), from).toBe(true);
+      for (const branches of Object.values(outs)) for (const branch of branches) for (const t of branch ?? []) expect(all.has(t.node), t.node).toBe(true);
+    }
+    // The workflow's own steps are untouched, and the AI step still runs with its login.
+    expect(names(second.workflow).filter((x) => !x.startsWith("[TEST setup]")).sort()).toEqual(names(withColumns as N8nWorkflowInput).sort());
+    expect(second.switchedOff).toEqual([]);
+    expect(validateWorkflows({ workflow: second.workflow }, loadCatalog()).checks.filter((c) => !c.passed && ["unique_names", "connections"].includes(c.id))).toEqual([]);
+  });
+
+  it("a copy with no test sheet drops the old helper nodes and adds none; a normal build is unchanged by this", () => {
+    const first = makeTestCopy(withColumns as N8nWorkflowInput, ME, "aaa111", { sheet: SHEET, credentials: LOGINS });
+    const bare = makeTestCopy(first.workflow, ME, "ccc333", { credentials: LOGINS, liveWorkflow: true });
+    expect(setup(bare.workflow)).toEqual([]);
+    expect((bare.workflow.connections["Receive Cafe Question"] as { main: Array<Array<{ node: string }>> }).main[0].map((t) => t.node)).toEqual(["Ask Gemini for Reply"]);
+    const again = makeTestCopy(withColumns as N8nWorkflowInput, ME, "aaa111", { sheet: SHEET, credentials: LOGINS });
+    expect(again.workflow).toEqual(first.workflow);
+  });
+});
+
+describe("Default Gemini model", () => {
+  it("Kai and Lena are both told to use models/gemini-3.8-flash unless the owner names another", () => {
+    const kai = agentRolePrompt("kai");
+    const lena = agentRolePrompt("lena");
+    expect(kai).toContain("for Google Gemini use `models/gemini-3.8-flash` (the office's default), unless the owner's instructions name another model");
+    expect(kai).toContain("Do not copy an older Gemini model name from the plan");
+    expect(lena).toContain("When a step uses Google Gemini, name the model `models/gemini-3.8-flash` (the office's default), unless the owner asked for another one");
+    for (const rules of [kai, lena]) expect(rules).not.toMatch(/gemini-2\.|gemini-1\./);
+  });
+});
+
 describe("AI rule: Hana's advice", () => {
   const NOW = new Date("2026-11-13T10:00:00.000Z");
   const asN8n = (id: string, wf: typeof WITH_HTTP, live = false): N8nWorkflow => ({ id, activeVersionId: live ? "v1" : null, versionId: "v1", isArchived: false, ...wf } as unknown as N8nWorkflow);

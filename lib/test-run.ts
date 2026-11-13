@@ -141,6 +141,9 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(ownerEmail)) throw new TestRunError("OWNER_TEST_EMAIL in .env is not a valid email address.");
   if (opts.sheet && !/^[A-Za-z0-9_-]{20,}$/.test(opts.sheet.id)) throw new TestRunError("TEST_SHEET_ID in .env doesn't look like a Google Sheet ID (the long code in the sheet's address).");
   const copy = structuredClone(wf) as N8nWorkflowInput;
+  // The source may itself be a [TEST] copy (Hana fixing one): take out the helper nodes it already has,
+  // so they are added once, not twice (n8n refuses a workflow with two nodes of the same id or name).
+  removeSetupNodes(copy);
   const { kind, node: trigger } = testTrigger(copy);
   const changes: string[] = [];
   const todo: string[] = [];
@@ -266,6 +269,23 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   const { errorWorkflow: _drop, ...rest } = (copy.settings ?? {}) as Record<string, unknown>;
   copy.settings = { ...rest, executionOrder: "v1", saveManualExecutions: true, saveDataSuccessExecution: "all", saveDataErrorExecution: "all" };
   return { workflow: copy, trigger: kind, webhookPath, httpMethod, changes, todo, switchedOff };
+}
+
+/** Removes every "[TEST setup] ..." helper node and every connection from or to one. */
+function removeSetupNodes(wf: N8nWorkflowInput): void {
+  const isSetup = (name: unknown) => String(name ?? "").startsWith(SETUP_PREFIX);
+  if (!(wf.nodes as Node[]).some((n) => isSetup(n.name))) return;
+  wf.nodes = (wf.nodes as Node[]).filter((n) => !isSetup(n.name));
+  const conns = (wf.connections ?? {}) as Record<string, Record<string, Array<Array<{ node?: string }> | null>>>;
+  for (const from of Object.keys(conns)) {
+    if (isSetup(from)) {
+      delete conns[from];
+      continue;
+    }
+    for (const type of Object.keys(conns[from] ?? {})) {
+      conns[from][type] = (conns[from][type] ?? []).map((branch) => (branch ? branch.filter((t) => !isSetup(t?.node)) : branch));
+    }
+  }
 }
 
 /** Names of the helper nodes (also used when judging a run). */
