@@ -1,7 +1,10 @@
 import { z } from "zod";
+import { anthropicStreamer } from "@/lib/agents/llm";
 import { getDb } from "@/lib/db";
 import { forbidden, isSameOrigin } from "@/lib/http";
-import { HandoffError, setHandoffDone, startRedesignJob } from "@/lib/hana/handoffs";
+import { HandoffError, setHandoffDone, startRedesignJobWithBrief } from "@/lib/hana/handoffs";
+
+export const runtime = "nodejs";
 
 export const dynamic = "force-dynamic";
 
@@ -9,8 +12,9 @@ const Body = z.union([z.object({ done: z.boolean() }), z.object({ startRedesignJ
 
 /**
  * Marks a task Hana handed to another agent as done (or open again), or turns
- * a redesign task into a new job ("Start redesign job": it only creates the
- * job; the owner then runs it through the normal pipeline). Changes nothing in n8n.
+ * a redesign task into a new job ("Start redesign job": it creates the job and
+ * puts the brief into that job's chat for Maya; the owner then runs it through
+ * the normal pipeline). Changes nothing in n8n.
  */
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   if (!isSameOrigin(req)) return forbidden();
@@ -19,7 +23,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (!body.success) return Response.json({ error: "Invalid request." }, { status: 400 });
   if ("startRedesignJob" in body.data) {
     try {
-      return Response.json({ ok: true, job: startRedesignJob(getDb(), id) });
+      // Creates the job and gives its brief to Maya in the new job's chat (one normal Maya turn).
+      return Response.json({ ok: true, job: await startRedesignJobWithBrief(getDb(), id, anthropicStreamer) });
     } catch (err) {
       if (err instanceof HandoffError) return Response.json({ error: err.message }, { status: 409 });
       throw err;

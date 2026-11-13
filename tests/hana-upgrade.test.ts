@@ -127,8 +127,9 @@ describe("Hana upgrade: the failure she missed in \"[TEST] Hana Test Cafe\"", ()
   });
 
   it("the setup check sees the switched-off step before any run, and says why it is off and that it has no login", () => {
-    const issues = auditWorkflows({ workflows: [CAFE], now: NOW, credentials: LOGINS, ownerEmail: ME });
-    expect(issues).toHaveLength(1);
+    const all = auditWorkflows({ workflows: [CAFE], now: NOW, credentials: LOGINS, ownerEmail: ME });
+    expect(all.map((i) => i.kind)).toEqual(["disabled_step", "ai_http"]); // the second card is the advice added on 2026-11-13
+    const issues = only(all, "disabled_step");
     expect(issues[0]).toMatchObject({ kind: "disabled_step", node: "Ask Gemini for Reply", severity: "blue", scope: "test", executionId: null });
     expect(issues[0].context).toMatchObject({ offOnPurpose: true, noLogin: true });
     expect(issues[0].message).toContain("switches steps like this off in a [TEST] copy on purpose");
@@ -139,18 +140,26 @@ describe("Hana upgrade: the failure she missed in \"[TEST] Hana Test Cafe\"", ()
     const db = openDb(":memory:");
     const f = fakeN8n([CAFE], [CAFE_RUN], { credentials: LOGINS, bare: true });
     const r = await runCheck(db, f.client, NOW, { ownerEmail: ME });
-    expect(r).toMatchObject({ ok: true, workflows: 1, testWorkflows: 1, created: 1, advice: 0 });
+    expect(r).toMatchObject({ ok: true, workflows: 1, testWorkflows: 1, created: 1, advice: 1 });
     expect(f.calls).toContain("getExecution 71");
     const view = hanaOverview(db);
     expect(view.open).toHaveLength(1);
     expect(view.open[0]).toMatchObject({ node: "Ask Gemini for Reply", scope: "test", scopeLabel: "Test run", severity: "amber", kind: "failed" });
-    expect(view.advice).toEqual([]); // the switched-off step is not shown a second time
+    expect(view.advice.map((i) => i.kind)).toEqual(["ai_http"]); // the switched-off step is not shown a second time; the advice says how to build it instead
     expect(view.light).toBe("amber");
 
     // The step is switched on and the next test run finishes: the card closes by itself.
-    const fixed = { ...CAFE, nodes: CAFE.nodes.map((n) => (n.name === "Ask Gemini for Reply" ? { ...n, disabled: false, credentials: { httpHeaderAuth: { id: "c-gem", name: "Gemini key" } } } : n)) };
-    const clean = run("72", "cafe-test", "success", -5, { runData: { "Receive Cafe Question": ran({ body: ROW }), "Ask Gemini for Reply": ran({ candidates: [{ text: "Yes!" }] }), "Log Exchange to Sheet": ran({ Reply: "Yes!" }) } }, "manual");
-    const later = await runCheck(db, fakeN8n([fixed], [CAFE_RUN, clean], { credentials: [...LOGINS, { id: "c-gem", name: "Gemini key", type: "httpHeaderAuth" }], bare: true }).client, new Date(NOW.getTime() + 10 * 60_000), { ownerEmail: ME });
+    // The job is rebuilt with n8n's AI nodes and the next test run finishes: both cards close by themselves.
+    const fixed = {
+      ...CAFE,
+      nodes: [
+        ...CAFE.nodes.map((n) => (n.name === "Ask Gemini for Reply" ? node("Ask Gemini for Reply", "@n8n/n8n-nodes-langchain.chainLlm", { promptType: "define", text: "={{ $json.question }}" }) : n)),
+        node("Gemini Chat Model", "@n8n/n8n-nodes-langchain.lmChatGoogleGemini", {}, { credentials: { googlePalmApi: { id: "c-gem", name: "Google Gemini(PaLM) Api account" } } }),
+      ],
+      connections: { ...CAFE.connections, "Gemini Chat Model": { ai_languageModel: [[{ node: "Ask Gemini for Reply", type: "ai_languageModel", index: 0 }]] } },
+    } as N8nWorkflow;
+    const clean = run("72", "cafe-test", "success", -5, { runData: { "Receive Cafe Question": ran({ body: ROW }), "Ask Gemini for Reply": ran({ text: "Yes!" }), "Log Exchange to Sheet": ran({ Reply: "Yes!" }) } }, "manual");
+    const later = await runCheck(db, fakeN8n([fixed], [CAFE_RUN, clean], { credentials: [...LOGINS, { id: "c-gem", name: "Google Gemini(PaLM) Api account", type: "googlePalmApi" }], bare: true }).client, new Date(NOW.getTime() + 10 * 60_000), { ownerEmail: ME });
     expect(later.recovered).toBe(1);
     expect(listIssues(db, "open", "with")).toEqual([]);
   });
@@ -652,6 +661,16 @@ describe("Hana upgrade: how she checks", () => {
     expect(listIssues(db, undefined, "with").some((i) => i.workflow_id === "hana-copy")).toBe(false);
   });
 
+  it("closes the cards of a workflow that is no longer in n8n (a [TEST] copy replaced by a fresh one), but not when the list is incomplete", async () => {
+    const db = openDb(":memory:");
+    const copy = wf("old-copy", "[TEST] Orders", flow.nodes, flow.connections);
+    await runCheck(db, fakeN8n([flow, errWf, copy], [run("9", "old-copy", "error", 5, failedAt("Save", "boom"), "manual")], { bare: true }).client, NOW);
+    expect(listIssues(db, "open").map((i) => i.workflow_id)).toEqual(["old-copy"]);
+    const r = await runCheck(db, fakeN8n([flow, errWf], [], { bare: true }).client, NOW);
+    expect(r.recovered).toBe(0); // it did not recover: it is gone
+    expect(listIssues(db, undefined, "with").find((i) => i.workflow_id === "old-copy")).toMatchObject({ status: "resolved", resolved_how: "removed" });
+  });
+
   it("links a job's [TEST] copy to its client and job, without counting it as a delivered workflow", () => {
     const db = openDb(":memory:");
     const client = createClient(db, "Hana Test Cafe");
@@ -703,7 +722,7 @@ describe("Hana upgrade: one card per cause, not one per step", () => {
     upsertIssues(db, [{ fingerprint: "cafe-test|failed|Stop - AI Reply Failed|unknown|old", workflowId: "cafe-test", workflowName: CAFE.name, kind: "failed", severity: "amber", category: "unknown", node: "Stop - AI Reply Failed", nodeType: "n8n-nodes-base.stopAndError", errorRaw: "x", message: "old", executionId: "71", at: CAFE_RUN.stoppedAt!, scope: "test" }]);
     await runCheck(db, fakeN8n([CAFE], [CAFE_RUN], { credentials: LOGINS }).client, NOW, { ownerEmail: ME });
     // That card itself was re-written in place (same run): still one card, now naming the real cause.
-    expect(listIssues(db, undefined, "with").map((i) => [i.node, i.status])).toEqual([["Ask Gemini for Reply", "open"]]);
+    expect(listIssues(db, undefined).map((i) => [i.node, i.status])).toEqual([["Ask Gemini for Reply", "open"]]);
     // A second, older card for the same run (left over from before) is closed as "now part of another card".
     db.prepare("INSERT INTO hana_issues (id, fingerprint, workflow_id, workflow_name, kind, severity, category, node, message, execution_id, first_seen, last_seen, updated_at, scope) VALUES ('older', 'cafe-test|failed|Respond AI Error|unknown|older', 'cafe-test', ?, 'failed', 'amber', 'unknown', 'Respond AI Error', 'older', '71', ?, ?, ?, 'test')").run(CAFE.name, CAFE_RUN.stoppedAt, CAFE_RUN.stoppedAt, CAFE_RUN.stoppedAt);
     await runCheck(db, fakeN8n([CAFE], [CAFE_RUN], { credentials: LOGINS }).client, NOW, { ownerEmail: ME });

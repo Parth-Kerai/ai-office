@@ -18,7 +18,9 @@ export type IssueKind =
   | "failed" | "node_error" | "silent" | "no_output" | "broken_link"
   // added with the "catch everything" upgrade
   | "disabled_step" | "credential" | "placeholder" | "no_error_workflow" | "webhook" | "schedule"
-  | "stuck" | "slow" | "no_outcome" | "empty_reply";
+  | "stuck" | "slow" | "no_outcome" | "empty_reply"
+  // a workflow calls an AI model with a raw HTTP Request instead of n8n's AI nodes
+  | "ai_http";
 /** red = failing now, amber = warning, blue = advice (does not change the desk light). */
 export type Severity = "red" | "amber" | "blue";
 /** live = a real run or a published workflow. test = a manual run, a [TEST] copy, or a workflow that is not switched on. */

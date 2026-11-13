@@ -219,6 +219,23 @@ Asked for by the owner (SPEC.md, agent 10, "Upgrade") after Hana missed a real f
 - Item 4 needs three runs in a row, because one run that legitimately stops early (a blank form) looks the same.
 - "Start redesign job" does not message Maya for the owner, and the button is on Hana's card only, not in Lena's and Kai's "From Hana" list (both would mean changing files outside Hana).
 
+## AI steps use n8n's AI nodes; redesign button in Lena's and Kai's lists (done, 2026-11-13)
+The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 10, second "Follow-up"). Allowed to change: Kai, Rosa's validator, `lib/test-run.ts` as far as needed, and what the redesign button needs.
+- **Rule at the source.** `agents/kai.md`: an AI step is a Basic LLM Chain or AI Agent with a chat model sub-node and the owner's saved AI login, never an HTTP Request to the model's API, also when Lena's plan says HTTP Request (Kai keeps the plan's step name and says so in his summary). Kai's input (`lib/agents/team.ts`) now carries the AI nodes' definitions and the saved AI logins by name whenever the plan involves an AI model.
+- **Knowledge, read from the owner's n8n** (MCP `search_nodes` / `get_node_types`, 2026-11-13): catalog entries and `knowledge/node-types/` definitions for `@n8n/n8n-nodes-langchain.chainLlm` (Basic LLM Chain, v1.9) and `@n8n/n8n-nodes-langchain.lmChatGoogleGemini` (Google Gemini Chat Model, v1.2, credential type `googlePalmApi`). The definition n8n returned marks the chain `isTrigger: true`; the catalog has `false` (it sits on the main path and needs an input).
+- **Rosa's validator**: new check `ai_nodes`, "AI steps use n8n's built-in AI nodes, not an HTTP Request" (main and error workflow). It fails before her paid review, so the finding goes straight back to Kai. `lib/ai-http.ts` recognises such a call: known AI model addresses, or the shape of an OpenAI-compatible or Gemini call on any host.
+- **Test copies** (`config/test-run.ts`, `lib/test-run.ts`): the owner's login "Google Gemini(PaLM) Api account" is attached by name to a Gemini chat model. The one change in `lib/test-run.ts`: a step counts as having produced output on any connection type (a chat model answers on `ai_languageModel`, not `main`), so Rosa can list it as a must-run step.
+- **Hana**: blue advice card "AI by HTTP Request" for any workflow that calls an AI model with an HTTP Request. Cards of a workflow that is no longer in n8n are now closed as "removed".
+- **Rebuild tool** (`lib/rebuild.ts`, `npm run rebuild:job -- <job id>`): Kai and Rosa run again on a finished job, as in the pipeline's build step. Beside the pipeline: the job stays done, nothing is pushed, the cost cap applies, Omar/Priya/Leo are not rerun.
+- **Start redesign job**: also in Lena's and Kai's "From Hana" lists (`components/AgentPanel.tsx`). It now gives the brief to Maya as the first message in the new job's chat (one ordinary Maya turn, sent once, charged to the new job) and opens the job (`components/OfficeApp.tsx`: `openJob`).
+- **Tests**: 359 passing (15 new: `tests/ai-nodes.test.ts`, plus one in `tests/hana-upgrade.test.ts`). Three expectations in `tests/hana-upgrade.test.ts` were updated because the Cafe copy now also gets the new advice card. Typecheck clean.
+
+### Live (owner's n8n, 2026-11-13)
+- **Hana Test Cafe rebuilt** (job b7f4d817): `npm run rebuild:job` with the owner's rule as an instruction to Kai and Rosa. Kai built "Ask Gemini for Reply" as a Basic LLM Chain with a "Gemini Chat Model" sub-node (credential placeholder "Google Gemini(PaLM) Api account"); the steps after it read `$json.text`. Rosa passed it in round 1 (9 test cases, 6 payloads; her happy path lists the chat model as a must-run step). Cost $0.32; the job is at $1.07 of $2.00.
+- **Fresh [TEST] copy uploaded through the app**: Ei8j7ffYz7g73CiN, switched off, 25 nodes, no step switched off, "Google Gemini(PaLM) Api account" on the chat model and "Google Sheets account" on the sheet step, nothing to do by hand, safety re-check clean. The previous copy was deleted by the upload, and Hana closed its three cards as "removed".
+- NOT yet run: the happy path of the new copy (the owner clicks Execute workflow in n8n, then Run test). First real run of an AI chain built by Kai.
+- Open points told to the owner: (1) Kai used `models/gemini-2.5-flash` (the model in Lena's plan); n8n's own hint prefers Gemini 3.x, and the owner's working "Inbox cleaner" uses `models/gemini-3-flash-preview`. (2) The copy pushed to n8n earlier (71Ls0VG4Y4S1ekI6) is still the old HTTP build: "Push again" makes a new one. (3) architecture.md, security-review.md, setup-guide.md and handover.md of this job still describe the Header Auth login for Gemini; Omar and Priya were not rerun. (4) Lena's rules were not changed (not asked): she may still plan an HTTP Request for an AI call, which Kai then replaces.
+
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
 - It does not typecheck yet. Finish it on that branch **after Phase 6**. Until then, `main` uses the 2D office.
@@ -230,10 +247,11 @@ Asked for by the owner (SPEC.md, agent 10, "Upgrade") after Hana missed a real f
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
 
 ## Next
-Answered by the owner on 2026-11-13: (1) yes to the live trial of Approve / Roll back (done, see "Hana upgrade"); (2) yes to "Start redesign job" (done).
+Answered by the owner on 2026-11-13: live trial of Approve / Roll back (done); "Start redesign job" (done, now also in Lena's and Kai's lists with the brief sent to Maya); no Header Auth exception, AI steps use n8n's AI nodes instead (done; Hana Test Cafe rebuilt and a fresh [TEST] copy uploaded).
 
 Waiting for the owner (asked 2026-11-13):
-1. "Ask Gemini for Reply" in the Hana Test Cafe job can't run in any [TEST] copy: the test rule switches off every HTTP call that is not a GET, and the step has no saved login. To make it testable: the owner creates a Header Auth login for Gemini in n8n, and the test-copy rule in `lib/test-run.ts` (outside Hana) would need an exception for calls that only ask an AI model for an answer. Do they want that change?
-2. Should "Start redesign job" also appear in Lena's and Kai's "From Hana" list (`components/AgentPanel.tsx`, outside Hana), and should the brief be put into the new job's chat for them?
+1. Run the happy-path test of the new "[TEST] Hana Test Cafe" copy (Execute workflow in n8n, then Run test in Rosa's panel) and say how it went.
+2. Should the same AI-node rule also go into Lena's rules, so her plans name the AI nodes directly? (Today Kai replaces an HTTP step in the plan.)
+3. Should Omar and Priya redo the security review and the guides for the Hana Test Cafe job, which still describe the old Header Auth login for Gemini?
 
 Then, by the owner's plan: finish the 3D office redesign on branch `3d-office`.

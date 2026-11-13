@@ -204,8 +204,11 @@ export async function runCheck(db: DB, client: N8nClient, now = new Date(), opts
     const RUN_KINDS = new Set(["failed", "node_error", "empty_reply"]);
     for (const issue of listIssues(db, "open", "with")) {
       const wf = byId.get(issue.workflow_id);
-      let how: "recovered" | "merged" | null = null;
-      if (RUN_KINDS.has(issue.kind)) {
+      let how: "recovered" | "merged" | "removed" | null = null;
+      if (!wf && everything.complete) {
+        // The workflow was deleted or archived in n8n (for example a [TEST] copy replaced by a fresh one): nothing left to fix.
+        how = "removed";
+      } else if (RUN_KINDS.has(issue.kind)) {
         // A problem seen in a run closes when the next run of the same kind is clean:
         // a live problem needs a clean live run, a test-run problem any clean run.
         if (!wf) continue;

@@ -9,6 +9,8 @@
 export const TEST_CREDENTIALS: Array<{ nodeTypes: string[]; credentialType: string; name: string }> = [
   { nodeTypes: ["n8n-nodes-base.googleSheets"], credentialType: "googleSheetsOAuth2Api", name: "Google Sheets account" },
   { nodeTypes: ["n8n-nodes-base.gmail"], credentialType: "gmailOAuth2", name: "Spot Gmail" },
+  // AI chat models (built-in AI nodes). Kai is given these names too, so a build uses the owner's saved AI login.
+  { nodeTypes: ["@n8n/n8n-nodes-langchain.lmChatGoogleGemini"], credentialType: "googlePalmApi", name: "Google Gemini(PaLM) Api account" },
 ];
 
 // Each job gets its own tab in the test sheet (TEST_SHEET_ID in .env), named

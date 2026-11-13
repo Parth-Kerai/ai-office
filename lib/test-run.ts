@@ -567,8 +567,13 @@ export function judgeExecution(test: string, ex: N8nExecution, now = new Date().
   }
 
   // No errors. For the happy path that is not enough: check what actually happened.
+  // Every kind of output counts: a chat model plugged into an AI step answers on "ai_languageModel", not on "main".
   const outputs = (node: string) =>
-    (runData[node] ?? []).flatMap((run) => (run.data?.main ?? []).flatMap((branch) => (branch ?? []).map((item) => item?.json ?? {})));
+    (runData[node] ?? []).flatMap((run) =>
+      Object.values((run.data ?? {}) as Record<string, Array<Array<{ json?: Record<string, unknown> }> | null> | undefined>).flatMap((branches) =>
+        (branches ?? []).flatMap((branch) => (branch ?? []).map((item) => item?.json ?? {})),
+      ),
+    );
   if (expect?.happyPath) {
     const problems: string[] = [];
     let failedNode: string | null = null;

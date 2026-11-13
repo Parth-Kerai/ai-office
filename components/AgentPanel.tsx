@@ -8,6 +8,7 @@ import { PackagePanel, ProposalPanel } from "./ExportPanels";
 import { PushPanel, TestRunPanel } from "./N8nPanels";
 import { StatusBubble } from "./StatusBubble";
 import type { HanaOverview } from "@/lib/hana/service";
+import { startRedesignJob } from "./HanaPanel";
 import type { JobLive } from "./TeamBar";
 import type { AgentRunRow } from "./types";
 
@@ -76,8 +77,24 @@ function HanaSummary({ hana, onOpen }: { hana: HanaOverview; onOpen: () => void 
 }
 
 /** Work Hana passed to this agent from problems in workflows that are already running. */
-function HanaTasks({ tasks, jobId, onChanged }: { tasks: HanaOverview["handoffs"]; jobId: string | null; onChanged: () => void }) {
+function HanaTasks({ tasks, jobId, onChanged, onOpenJob }: { tasks: HanaOverview["handoffs"]; jobId: string | null; onChanged: () => void; onOpenJob?: (jobId: string) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  // "Start redesign job": one new job for that client, with the brief given to Maya in its chat. Then the job opens.
+  const redesign = async (id: string) => {
+    setBusy(`job-${id}`);
+    setNote(null);
+    try {
+      const started = await startRedesignJob(id);
+      if (started.briefSent && onOpenJob) onOpenJob(started.jobId);
+      else setNote(started.note ?? `Job "${started.title}" is in the client list on the left.`);
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+      onChanged();
+    }
+  };
   const done = async (id: string) => {
     setBusy(id);
     try {
@@ -97,7 +114,16 @@ function HanaTasks({ tasks, jobId, onChanged }: { tasks: HanaOverview["handoffs"
               <span className="font-medium">{t.title}</span>
               <span className="rounded bg-paper px-1.5 py-0.5 text-muted">{t.clientName ?? "not built by the office"}</span>
               {t.jobId && t.jobId === jobId && <span className="rounded bg-paper px-1.5 py-0.5 text-muted">this job</span>}
-              <button type="button" disabled={busy !== null} onClick={() => done(t.id)} className="ml-auto rounded-lg border border-line px-2 py-0.5 hover:bg-black/[0.03] disabled:opacity-40">
+              {(t.kind === "redesign" || t.kind === "rebuild") && (
+                <button
+                  type="button" disabled={busy !== null} onClick={() => redesign(t.id)}
+                  title="Creates one new job for this client and gives Maya the brief in its chat. Nothing else is started."
+                  className={`ml-auto rounded-lg px-2 py-0.5 disabled:opacity-40 ${t.newJobId ? "border border-line hover:bg-black/[0.03]" : "bg-accent font-medium text-white"}`}
+                >
+                  {busy === `job-${t.id}` ? "Creating the job and briefing Maya…" : t.newJobId ? "Open the redesign job" : "Start redesign job"}
+                </button>
+              )}
+              <button type="button" disabled={busy !== null} onClick={() => done(t.id)} className={`${t.kind === "redesign" || t.kind === "rebuild" ? "" : "ml-auto "}rounded-lg border border-line px-2 py-0.5 hover:bg-black/[0.03] disabled:opacity-40`}>
                 {busy === t.id ? "Saving…" : "Mark done"}
               </button>
             </div>
@@ -105,6 +131,7 @@ function HanaTasks({ tasks, jobId, onChanged }: { tasks: HanaOverview["handoffs"
           </li>
         ))}
       </ul>
+      {note && <p className="mt-2 whitespace-pre-line rounded-lg bg-panel px-2.5 py-1.5 text-xs">{note}</p>}
     </section>
   );
 }
@@ -290,6 +317,7 @@ export function AgentPanel({
   hana,
   onOpenHana,
   onHanaChanged,
+  onOpenJob,
   onChanged,
   onClose,
 }: {
@@ -302,6 +330,8 @@ export function AgentPanel({
   hana?: HanaOverview | null;
   onOpenHana?: () => void;
   onHanaChanged?: () => void;
+  /** Opens a job in the office (used after "Start redesign job"). */
+  onOpenJob?: (jobId: string) => void;
   onChanged: () => void;
   onClose: () => void;
 }) {
@@ -350,7 +380,7 @@ export function AgentPanel({
       {tab !== "chat" && (
         <div className="flex-1 overflow-y-auto p-4">
           {tab === "output" && hana && hana.handoffs.some((h) => h.to === agent.id) && (
-            <HanaTasks tasks={hana.handoffs.filter((h) => h.to === agent.id)} jobId={jobId} onChanged={onHanaChanged ?? (() => {})} />
+            <HanaTasks tasks={hana.handoffs.filter((h) => h.to === agent.id)} jobId={jobId} onChanged={onHanaChanged ?? (() => {})} onOpenJob={onOpenJob} />
           )}
           {tab === "output" && isSam && hana && (
             <div className="mb-4">

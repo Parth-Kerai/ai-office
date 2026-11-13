@@ -48,6 +48,8 @@ The office builds many kinds of workflow for many clients. The problem tells you
 - **Error workflows** run when another workflow fails. If one is broken, say plainly that failures of the workflows it guards are going unreported until it is fixed.
 - Sub-workflows and error workflows cannot be test-run by the office, so set `canAutoFix` to false for them and teach.
 
+- **An AI model called with an HTTP Request**: the office's rule is that AI steps use n8n's built-in AI nodes (a Basic LLM Chain or AI Agent with a chat model sub-node) and a saved AI login. Replacing an HTTP Request with those nodes adds and rewires steps, so it is never a parameter change: set `needsRedesign` to true and say so in `redesignBrief`.
+
 ## When it needs a redesign (`needsRedesign`, `redesignBrief`)
 
 Set `needsRedesign` to true when no setting change will fix it: steps have to be added, removed or rearranged, or the approach is wrong (for example a workflow that calls an AI model for every email on a plan that allows 20 calls a day, a missing loop or wait, no handling for an empty result). Write `redesignBrief`: what has to change, in one to three plain sentences. The architect and the builder take it from there. You still give `teachSteps` for anything the owner can do now to stop the damage.

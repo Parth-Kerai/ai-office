@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { addEvent, createDraftJob, createJob, getClient, getJob, type DB } from "../db";
+import type { ModelStreamer } from "../agents/llm";
+import { runMayaTurn } from "../agents/maya";
+import { addEvent, createDraftJob, createJob, getClient, getJob, listMessages, updateJob, type DB } from "../db";
 import { linkOf, officeBuilds, type BuildLink, type IssueContext } from "./builds";
 import type { StoredDiagnosis } from "./diagnose";
 import type { DiffLine } from "./fix";
@@ -211,9 +213,49 @@ export function startRedesignJob(db: DB, handoffId: string): RedesignJob {
     const client = row.client_id ? getClient(db, row.client_id) : undefined;
     // A workflow the office did not build has no client yet: Maya names it from the brief, as for any new job.
     const created = client ? createJob(db, client.id, title) : createDraftJob(db).job;
+    if (!client) updateJob(db, created.id, { title });
     db.prepare("UPDATE hana_handoffs SET new_job_id = ? WHERE issue_id = ? AND kind IN ('redesign', 'rebuild')").run(created.id, row.issue_id);
     addEvent(db, created.id, "hana", "redesign", `Job started from Hana's redesign task for "${row.workflow_name}".`);
-    return created;
+    return getJob(db, created.id)!;
   })();
   return { jobId: job.id, title: job.title, clientName: getClient(db, job.client_id)?.name ?? null, existed: false, brief };
+}
+
+export interface RedesignStart extends RedesignJob {
+  /** true when the brief is in the new job's chat and Maya has answered it. */
+  briefSent: boolean;
+  /** Why the brief could not be sent (the job exists; the owner can paste the brief), or null. */
+  note: string | null;
+}
+
+/**
+ * "Start redesign job" as the buttons use it: creates the job, then gives the
+ * brief to Maya in that job's chat, as the owner's first message. That is one
+ * ordinary Maya turn through her own engine (a cent or two, charged to the
+ * new job, under its cost cap): she answers with her questions or a brief,
+ * and from there the owner carries on as with any job. Nothing else is started.
+ *
+ * The brief is sent once: only while the new job's chat is still empty.
+ */
+export async function startRedesignJobWithBrief(db: DB, handoffId: string, streamer: ModelStreamer): Promise<RedesignStart> {
+  const job = startRedesignJob(db, handoffId);
+  if (listMessages(db, job.jobId, "maya").length > 0) return { ...job, briefSent: true, note: null };
+  let problem: string | null = null;
+  let answered = false;
+  await runMayaTurn({
+    db, jobId: job.jobId, text: job.brief, streamer,
+    emit: (e) => {
+      if (e.type === "error") problem = e.message;
+      if (e.type === "questions" || e.type === "brief") answered = true;
+    },
+  });
+  // Maya may have renamed the job or its client from the brief.
+  const now = getJob(db, job.jobId);
+  return {
+    ...job,
+    title: now?.title ?? job.title,
+    clientName: now ? (getClient(db, now.client_id)?.name ?? job.clientName) : job.clientName,
+    briefSent: answered && !problem,
+    note: problem ? `The job was created, but the brief could not be given to Maya: ${problem} Open the job and paste the brief into the chat.` : null,
+  };
 }

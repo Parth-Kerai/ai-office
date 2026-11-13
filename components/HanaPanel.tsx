@@ -27,7 +27,7 @@ const TONE: Record<Tone, { dot: string; border: string; label: string }> = {
 const KIND: Record<string, string> = {
   failed: "Failed run", node_error: "Hidden step error", silent: "Not running", no_output: "No output", broken_link: "Broken link",
   disabled_step: "Step switched off", credential: "Saved login", placeholder: "Not filled in", no_error_workflow: "No error workflow",
-  webhook: "Webhook", schedule: "Schedule", stuck: "Stuck or waiting", slow: "Slow run", no_outcome: "Nothing happened", empty_reply: "Empty AI reply",
+  webhook: "Webhook", schedule: "Schedule", ai_http: "AI by HTTP Request", stuck: "Stuck or waiting", slow: "Slow run", no_outcome: "Nothing happened", empty_reply: "Empty AI reply",
 };
 const ROLE: Record<string, string> = { sub_workflow: "Sub-workflow", error_workflow: "Error workflow" };
 const HANDOFF: Record<string, string> = { redesign: "redesign", rebuild: "rebuild", credential_review: "saved-login review", update_guides: "update the guides" };
@@ -47,7 +47,7 @@ async function call(issueId: string, action: string, body?: unknown) {
 }
 
 /** Hana's panel: issue cards, "Fix it for me" and "Teach me". */
-export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: AgentDef; overview: HanaOverview | null; onChanged: () => void; onClose: () => void }) {
+export function HanaPanel({ agent, overview, onChanged, onClose, onOpenJob }: { agent: AgentDef; overview: HanaOverview | null; onChanged: () => void; onClose: () => void; onOpenJob?: (jobId: string) => void }) {
   const [checking, setChecking] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -144,14 +144,14 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
           </p>
         )}
         {shownOpen.map((issue) => (
-          <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} />
+          <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} onOpenJob={onOpenJob} />
         ))}
         {shownAdvice.length > 0 && (
           <details className="text-sm">
             <summary className="cursor-pointer text-sky-800">Advice ({shownAdvice.length}): things to tidy up, nothing is failing</summary>
             <ul className="mt-2 space-y-2">
               {shownAdvice.map((issue) => (
-                <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} />
+                <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} onOpenJob={onOpenJob} />
               ))}
             </ul>
           </details>
@@ -161,7 +161,7 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
             <summary className="cursor-pointer text-muted">Closed, known and ignored ({shownClosed.length})</summary>
             <ul className="mt-2 space-y-2">
               {shownClosed.map((issue) => (
-                <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} />
+                <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} onOpenJob={onOpenJob} />
               ))}
             </ul>
           </details>
@@ -174,7 +174,18 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
   );
 }
 
-function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; open: boolean; onToggle: () => void; onChanged: () => void }) {
+/** What "Start redesign job" returns: the job, and whether its brief is already with Maya. */
+export interface RedesignStarted { jobId: string; title: string; clientName: string | null; brief: string; existed: boolean; briefSent: boolean; note: string | null }
+
+/** Creates the redesign job for a task Hana handed to Lena or Kai (or finds it), and gives its brief to Maya. */
+export async function startRedesignJob(handoffId: string): Promise<RedesignStarted> {
+  const res = await fetch(`/api/hana/handoffs/${handoffId}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ startRedesignJob: true }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+  return data.job as RedesignStarted;
+}
+
+function IssueCard({ issue, open, onToggle, onChanged, onOpenJob }: { issue: IssueView; open: boolean; onToggle: () => void; onChanged: () => void; onOpenJob?: (jobId: string) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -182,17 +193,17 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
   const sev: Tone = issue.severity === "red" ? "red" : issue.severity === "blue" ? "blue" : "amber";
   const closed = issue.status !== "open";
   const router = useRouter();
-  const [job, setJob] = useState<{ title: string; clientName: string | null; brief: string; existed: boolean } | null>(null);
-  // "Start redesign job": creates a new job from Lena's and Kai's task. Nothing else is started.
+  const [job, setJob] = useState<RedesignStarted | null>(null);
+  // "Start redesign job": creates a new job from Lena's and Kai's task and gives Maya the brief in its chat.
   const startRedesign = async (handoffId: string) => {
     setBusy("redesign");
     setError(null);
     try {
-      const res = await fetch(`/api/hana/handoffs/${handoffId}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ startRedesignJob: true }) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setJob(data.job);
+      const started = await startRedesignJob(handoffId);
       router.refresh(); // the new job appears in the client list
+      // With the brief in the chat, go straight to the job. Otherwise stay and show the brief to paste.
+      if (started.briefSent && onOpenJob) onOpenJob(started.jobId);
+      else setJob(started);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -233,7 +244,7 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
             <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{KIND[issue.kind] ?? issue.kind}</span>
             {issue.context?.ai && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">AI step</span>}
             {issue.context && ROLE[issue.context.role] && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{ROLE[issue.context.role]}</span>}
-            {closed && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{issue.resolvedHow === "fixed_by_hana" ? "fixed by Hana" : issue.resolvedHow === "taught" ? "fixed by you" : issue.resolvedHow === "ignored" ? "known / ignored" : issue.resolvedHow === "merged" ? "now part of another card" : issue.resolvedHow === "recovered" ? "closed by itself" : issue.resolvedHow ?? issue.status}</span>}
+            {closed && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{issue.resolvedHow === "fixed_by_hana" ? "fixed by Hana" : issue.resolvedHow === "taught" ? "fixed by you" : issue.resolvedHow === "ignored" ? "known / ignored" : issue.resolvedHow === "merged" ? "now part of another card" : issue.resolvedHow === "removed" ? "workflow no longer in n8n" : issue.resolvedHow === "recovered" ? "closed by itself" : issue.resolvedHow ?? issue.status}</span>}
           </span>
           <span className="block text-xs text-muted">
             {issue.client ? `${issue.client.name} · ${issue.job?.title}${issue.job?.part === "error_workflow" ? " (its error workflow)" : ""}` : "Not built by the office"}
@@ -330,11 +341,11 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
               <div className="flex flex-wrap items-center gap-2">
                 <span className="min-w-0 flex-1">
                   {redesignTask.newJobId || job
-                    ? "A redesign job exists for this. It is in the client list on the left; open it and talk to Maya."
-                    : "Have it rebuilt: this creates one new job for this client and nothing else. You then take it through the normal steps (Maya, the team, your approvals)."}
+                    ? "A redesign job exists for this. Maya has the brief in its chat."
+                    : "Have it rebuilt: this creates one new job for this client and gives Maya the brief in its chat (one short reply from Maya, a cent or two). You then take it through the normal steps."}
                 </span>
                 <button type="button" className={redesignTask.newJobId || job ? btn : primary} disabled={busy !== null} onClick={() => startRedesign(redesignTask.id)}>
-                  {busy === "redesign" ? "Creating the job…" : redesignTask.newJobId || job ? "Show the job's brief" : "Start redesign job"}
+                  {busy === "redesign" ? "Creating the job and briefing Maya…" : redesignTask.newJobId || job ? "Open the redesign job" : "Start redesign job"}
                 </button>
               </div>
               {job && (
@@ -342,7 +353,7 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
                   <p className="font-semibold">
                     {job.existed ? "Job" : "New job created"}: “{job.title}”{job.clientName ? ` · ${job.clientName}` : ""}
                   </p>
-                  <p className="mt-1 text-muted">Nothing has been started. Select the job in the client list on the left, then paste this to Maya to begin:</p>
+                  <p className="mt-1 text-muted">{job.note ?? "Select the job in the client list on the left. If the brief is not in its chat yet, paste this to Maya:"}</p>
                   <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-line rounded border border-line bg-panel px-2 py-1">{job.brief}</p>
                   <button type="button" className={`mt-2 ${btn}`} onClick={() => navigator.clipboard?.writeText(job.brief).then(() => setInfo("Copied. Paste it into the chat of the new job."), () => setInfo("Could not copy: select the text and copy it by hand."))}>
                     Copy for Maya

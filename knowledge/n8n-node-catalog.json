@@ -746,6 +746,22 @@
       "hint": "Wire model/memory/tools/outputParser via the SDK `subnodes` config object using factory functions (`languageModel()`, `memory()`, `tool()`, `outputParser()`). Inside subnodes, reference upstream data with `nodeJson(triggerNode, 'path')`, not `$json` \u2014 subnodes do not share the main predecessor's item context."
     },
     {
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "displayName": "Basic LLM Chain",
+      "typeVersion": 1.9,
+      "isTrigger": false,
+      "description": "A simple chain to prompt a large language model",
+      "hint": "Use this for one prompt in, one answer out. Needs a chat model sub-node connected to it with ai_languageModel. Set promptType to \"define\" and put the prompt in text. The answer is in $json.text."
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "displayName": "Google Gemini Chat Model",
+      "typeVersion": 1.2,
+      "isTrigger": false,
+      "description": "Chat Model Google Gemini",
+      "hint": "Sub-node: connect it to a Basic LLM Chain or AI Agent with ai_languageModel. Credential type googlePalmApi. modelName needs the \"models/\" prefix."
+    },
+    {
       "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
       "displayName": "Anthropic Chat Model",
       "typeVersion": 1.6,

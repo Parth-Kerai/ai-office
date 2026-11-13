@@ -43,6 +43,18 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
     return () => clearInterval(t);
   }, [loadHana]);
 
+  /** Opens a job that was just created outside the chat ("Start redesign job" on one of Hana's tasks). */
+  const openJob = useCallback(
+    (id: string) => {
+      setJobId(id);
+      setSelectedAgent(null);
+      setSidebarOpen(false);
+      router.refresh(); // bring the new job into the client list
+      loadHana();
+    },
+    [router, loadHana],
+  );
+
   const current = allJobs.find((x) => x.job.id === jobId) ?? null;
   const jobRuns = useMemo(() => runs.filter((r) => r.job_id === jobId), [runs, jobId]);
   const statuses: Record<AgentId, AgentStatus> = useMemo(() => {
@@ -144,7 +156,7 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
         {/* right side panel */}
         {selectedAgent === "hana" && (
           <div className="absolute inset-y-0 right-0 z-40 flex w-full justify-end sm:w-auto">
-            <HanaPanel agent={AGENT_BY_ID.hana} overview={hana} onChanged={loadHana} onClose={() => setSelectedAgent(null)} />
+            <HanaPanel agent={AGENT_BY_ID.hana} overview={hana} onChanged={loadHana} onClose={() => setSelectedAgent(null)} onOpenJob={openJob} />
           </div>
         )}
         {selectedAgent && selectedAgent !== "hana" && (
@@ -159,6 +171,7 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
               hana={hana}
               onOpenHana={() => setSelectedAgent("hana")}
               onHanaChanged={loadHana}
+              onOpenJob={openJob}
               onChanged={refresh}
               onClose={() => setSelectedAgent(null)}
             />

@@ -144,6 +144,8 @@ Hana sits on the left side of the office, above Maya. The light above her desk i
    - **Fix it for me**: Hana changes a copy named `[TEST] ...`, never your real workflow. Open the copy in n8n, click **Execute workflow**, then **Run test** here. You see a before/after table and PASS or FAIL. Only after a PASS can you click **Approve: apply to my workflow**. If the workflow is switched on, the fix is live straight away. **Roll back** puts the old version back.
 4. **Known / ignore** puts a card away for good, even if the problem is seen again. **Reopen** (under "Closed, known and ignored") brings it back.
 
+**AI called by HTTP Request.** If a workflow asks an AI model for an answer with a plain HTTP Request, Hana shows a blue card: use n8n's AI nodes instead. Workflows the office builds now always do (see "AI steps" under Safety rules).
+
 **Switching a step back on.** If the cause is a step that was switched off, Hana can switch it back on for you, with the same test, Approve and Roll back as any other fix. She will not do it when the step has no saved login (it would only fail), when it is a trigger, or in a `[TEST]` copy for a step the office switched off on purpose (in a test copy, every step that could message real people or change another system is switched off; an HTTP call that is not a plain read counts as one).
 
 **Many clients.** Hana watches every workflow the office has built and pushed to n8n, plus anything else in your n8n. Each card shows the client and job it belongs to. Use the **Client** and **Job** dropdowns at the top of her panel to see one client or one job at a time.
@@ -152,7 +154,7 @@ Hana sits on the left side of the office, above Maya. The light above her desk i
 
 **She passes work to the team.** You see it on the card under "Handed to the team", and in that agent's panel under "From Hana":
 - **Omar** gets every saved-login problem, with the other workflows that use the same login.
-- **Lena and Kai** get anything that needs a redesign instead of a setting change. **Start redesign job** on Hana's card creates a new job for that client and nothing else. Select the job in the client list, paste the brief shown on the card to Maya (**Copy for Maya**), and take it through the normal steps.
+- **Lena and Kai** get anything that needs a redesign instead of a setting change. **Start redesign job** (on Hana's card, and in Lena's and Kai's "From Hana" list) creates a new job for that client, gives Maya the brief in that job's chat, and opens the job. Maya answers with her questions (one short reply, a cent or two). From there it is a normal job. Pressing the button again opens the same job.
 - **Priya** is asked to update that client's guides after a fix changed their workflow.
 - **Sam** shows open problems client by client.
 
@@ -186,6 +188,7 @@ n8n hosting and any apps the workflow uses are separate.
 - It never switches a workflow on in n8n. The code has no function that could.
 - It changes a workflow that already exists in n8n in one case only: you clicked Approve on a fix from Hana that passed its test. The old version is saved first, and Roll back restores it. Nothing is ever deleted.
 - It never creates or changes an n8n credential. It only reads their names.
+- AI steps: a workflow the office builds calls an AI model (Gemini, OpenAI, Anthropic and others) with n8n's own AI nodes (a Basic LLM Chain or AI Agent with a chat model) and your saved AI login, never with a plain HTTP Request. Rosa's automatic checks reject a build that does. In a `[TEST]` copy your login named "Google Gemini(PaLM) Api account" is attached to a Gemini chat model for you (the names are in `config/test-run.ts`).
 - It deletes only its own test copies: workflows whose name starts with `[TEST]`.
 - Kai may only use node types listed in `knowledge\n8n-node-catalog.json`, which comes from your own n8n.
 - Workflows contain no passwords or tokens, only credential placeholders.
@@ -219,6 +222,7 @@ n8n hosting and any apps the workflow uses are separate.
 | `npm run smoke:maya` | Try Maya against the real AI, without touching your data (about US$0.02) |
 | `npm run smoke:pipeline` | Try the whole team on a sample job, without touching your data (about US$0.85) |
 | `npm run e2e:dental` | Full end-to-end test through the running app with the dental-clinic sample brief. Creates a real job and an inactive workflow in your n8n (about US$1.25 to US$1.70). |
+| `npm run rebuild:job -- <job id>` | Kai rebuilds the workflow of a finished job and Rosa checks it again (about US$0.30 to US$0.60, under the job's cost cap). Nothing is pushed to n8n; use "Push again" afterwards. The security review, guides and proposal are not redone. |
 
 ## For developers
 

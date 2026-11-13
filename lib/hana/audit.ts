@@ -1,3 +1,4 @@
+import { USE_AI_NODES, aiHttpCall } from "../ai-http";
 import type { N8nCredential, N8nWorkflow } from "../n8n-client";
 import { unsafeNodes } from "../test-run";
 import { attachedTo, serviceName, workflowRole } from "./builds";
@@ -370,6 +371,21 @@ export function auditWorkflows({ workflows, now, credentials = null, baseUrl, ow
             ? `The step "${s.node}" still has values that were never filled in: ${first.fields.slice(0, 5).join(", ")}${first.fields.length > 5 ? ` and ${first.fields.length - 5} more` : ""}. It can't work until the real values are chosen.`
             : `${s.count} steps still have values that were never filled in: ${unfilled.slice(0, 6).map((u) => `"${nameOf(u.n)}" (${u.fields.slice(0, 2).join(", ")}${u.fields.length > 2 ? ", ..." : ""})`).join("; ")}${unfilled.length > 6 ? `; and ${unfilled.length - 6} more` : ""}. They can't work until the real values are chosen.`,
         context: { role, steps: s.steps, fields: unfilled.flatMap((u) => u.fields.map((f) => (s.count === 1 ? f : `${nameOf(u.n)}: ${f}`))).slice(0, 20), ...(s.service ? { service: s.service } : {}) },
+      });
+    }
+
+    // ---- an AI model called with a raw HTTP Request (advice; the owner's rule for builds) ----
+    const rawAi = nodes.map((n) => ({ n, service: aiHttpCall(n) })).filter((x): x is { n: Node; service: string } => !!x.service);
+    if (rawAi.length) {
+      const names = rawAi.map((x) => nameOf(x.n));
+      const hosts = [...new Set(rawAi.map((x) => x.service))].join(", ");
+      push({
+        fingerprint: `${wf.id}|ai_http`, kind: "ai_http", category: "setup", severity: "blue", node: names[0], nodeType: typeOf(rawAi[0].n), count: names.length,
+        message:
+          `${names.length === 1 ? `The step "${names[0]}" calls` : `${names.length} steps (${quote(names)}) call`} an AI model (${hosts}) with a plain HTTP Request. ` +
+          "That needs its own Header Auth login holding the key, and the office's [TEST] copies switch such a step off (it is an HTTP call that is not a plain read), so it can never be test-run. " +
+          `${USE_AI_NODES} Workflows the office builds from now on do this; to change this one, have it rebuilt.`,
+        context: { role, steps: names, service: hosts },
       });
     }
 

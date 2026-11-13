@@ -1,3 +1,4 @@
+import { USE_AI_NODES, aiHttpCall } from "./ai-http";
 import type { CatalogNode } from "./knowledge";
 import { checkWorkflow, type Wf, type WfIssue } from "./workflow-checks";
 
@@ -66,6 +67,17 @@ export function validateWorkflows(
   for (const c of CHECKS) {
     const found = issues.filter((i) => c.codes.includes(i.code)).map((i) => i.message);
     checks.push({ id: c.id, label: c.label, passed: main.wf !== null && found.length === 0, details: main.wf ? found : ["Not checked: the workflow JSON is invalid."] });
+  }
+
+  // The owner's rule: an AI model is called through n8n's built-in AI nodes, never a raw HTTP Request.
+  if (main.wf) {
+    const raw = [...main.wf.nodes.map((n) => ({ n, where: "" })), ...(err.wf?.nodes ?? []).map((n) => ({ n, where: "[error workflow] " }))]
+      .map(({ n, where }) => ({ n, where, service: aiHttpCall(n) }))
+      .filter((x) => x.service);
+    checks.push({
+      id: "ai_nodes", label: "AI steps use n8n's built-in AI nodes, not an HTTP Request", passed: raw.length === 0,
+      details: raw.map((x) => `${x.where}Node "${x.n.name}" calls an AI model (${x.service}) with an HTTP Request. ${USE_AI_NODES} Keep the node's name for the AI step, and make the steps after it read the answer from that step's output.`),
+    });
   }
 
   if (err.wf) {
