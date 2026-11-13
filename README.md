@@ -117,14 +117,34 @@ In **Settings → Kai's examples**, click **Show my n8n workflows** and **Import
 
 ## Hana: when a workflow breaks
 
-Hana sits on the left side of the office, above Maya. The light above her desk is **green** (all good), **amber** (warning) or **red** (a switched-on workflow is failing). She checks your n8n every 10 minutes while the app is running. Checking is free.
+Hana sits on the left side of the office, above Maya. The light above her desk is **green** (all good), **amber** (warning) or **red** (a switched-on workflow is failing). She checks your n8n every 2 minutes while the app is running. Checking is free. When you start the app she first catches up on the runs that happened while it was closed.
 
-1. Click Hana. Each problem is a card: workflow, failing step, what went wrong in plain English, when, and how serious. **Check now** looks again straight away.
-2. Open a card and click **Diagnose**. Hana reads the failed run and explains the cause (this uses the AI, a few cents; the card shows the cost). If she has solved something similar before, that lesson is shown first.
+**What she watches.** Every workflow in your n8n: switched on or not, `[TEST]` copies, built by the office or by you. And every kind of run: live runs, the test runs you start by hand, retries, and runs of sub-workflows and error workflows. Each card says **Live** or **Test run** (or **Not switched on** for a setup problem in a workflow that isn't published).
+
+**What she catches.** Nothing below is written for one app. She reads n8n's own error texts, step types and logins, so any app n8n supports is covered:
+- failed runs, traced back to the step that really caused them (a "Stop and Error" step only reports; the card names the earlier step)
+- steps that are switched off but sit on the path the data takes
+- errors hidden by "continue on fail"
+- runs that finish without errors but where nothing happened (using Rosa's test plan when the office built the workflow), and AI steps that answered nothing
+- saved logins that are missing, expired, revoked or deleted, and steps with no login attached
+- values never filled in (`REPLACE_WITH_...`, example IDs, an empty chooser)
+- usage limits (429 and the like), wrong IDs, and "signed in but not allowed" problems
+- links to sub-workflows or error workflows that were deleted or archived
+- switched-on workflows that stopped running, and schedules that look wrong
+- runs that are stuck, waiting too long, or far slower than usual
+- switched-on workflows with no error workflow
+- webhooks: a test address used for real, a path nothing listens on, two webhooks on one address, no secret header
+
+**Three colours.** Red: a switched-on workflow is failing. Amber: a warning. Blue: advice about how a workflow is set up. Blue cards are listed apart under "Advice" and never change the light.
+
+1. Click Hana. Each problem is a card: workflow, step, what went wrong in plain English, when, how often, and how serious. The same problem seen again adds to the count on its card; it does not make a new card. **Check now** looks again straight away. A card closes by itself when the next run is clean.
+2. Open a card and click **Diagnose**. Hana reads the workflow and the run and explains the cause (this uses the AI, a few cents; the card shows the cost). A switched-off step needs no AI, so that diagnosis is free. If she has solved something similar before, that lesson is shown first.
 3. Pick a mode:
    - **Teach me**: numbered steps saying where to click, what to change and why. **Read the steps aloud** speaks them in English, Hindi or Gujarati. After you make the change in n8n and run the workflow once, click **Did it work?**
    - **Fix it for me**: Hana changes a copy named `[TEST] ...`, never your real workflow. Open the copy in n8n, click **Execute workflow**, then **Run test** here. You see a before/after table and PASS or FAIL. Only after a PASS can you click **Approve: apply to my workflow**. If the workflow is switched on, the fix is live straight away. **Roll back** puts the old version back.
-4. **Ignore** hides a problem you don't care about.
+4. **Known / ignore** puts a card away for good, even if the problem is seen again. **Reopen** (under "Closed, known and ignored") brings it back.
+
+**Switching a step back on.** If the cause is a step that was switched off, Hana can switch it back on for you, with the same test, Approve and Roll back as any other fix. She will not do it when the step has no saved login (it would only fail), when it is a trigger, or in a `[TEST]` copy for a step the office switched off on purpose (in a test copy, every step that could message real people or change another system is switched off; an HTTP call that is not a plain read counts as one).
 
 **Many clients.** Hana watches every workflow the office has built and pushed to n8n, plus anything else in your n8n. Each card shows the client and job it belongs to. Use the **Client** and **Job** dropdowns at the top of her panel to see one client or one job at a time.
 
@@ -132,7 +152,7 @@ Hana sits on the left side of the office, above Maya. The light above her desk i
 
 **She passes work to the team.** You see it on the card under "Handed to the team", and in that agent's panel under "From Hana":
 - **Omar** gets every saved-login problem, with the other workflows that use the same login.
-- **Lena and Kai** get anything that needs a redesign instead of a setting change. To have it rebuilt, start a new job for that client.
+- **Lena and Kai** get anything that needs a redesign instead of a setting change. **Start redesign job** on Hana's card creates a new job for that client and nothing else. Select the job in the client list, paste the brief shown on the card to Maya (**Copy for Maya**), and take it through the normal steps.
 - **Priya** is asked to update that client's guides after a fix changed their workflow.
 - **Sam** shows open problems client by client.
 

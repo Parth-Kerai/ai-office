@@ -20,7 +20,7 @@ export async function checkNow(): Promise<CheckResult> {
   }
 }
 
-/** Starts the 10-minute background check (once per server process). */
+/** Starts the 2-minute background check (once per server process). */
 export function startHanaWatch(): void {
   ensureWatchStarted(checkNow);
 }
@@ -29,6 +29,8 @@ export function startHanaWatch(): void {
 const handoffView = (h: HandoffRow) => ({
   id: h.id, issueId: h.issue_id, to: h.to, kind: h.kind, title: h.title, note: h.note,
   clientId: h.client_id, clientName: h.client_name, jobId: h.job_id, workflowName: h.workflow_name, status: h.status, createdAt: h.created_at,
+  // Set once "Start redesign job" was pressed for this task.
+  newJobId: h.new_job_id ?? null,
 });
 export type HandoffView = ReturnType<typeof handoffView>;
 
@@ -57,6 +59,9 @@ export function issueView(db: DB, row: IssueRow, builds: Map<string, BuildLink> 
     context,
     handoffs: handoffs.filter((h) => h.issue_id === row.id).map(handoffView),
     kind: row.kind, severity: row.severity, category: row.category,
+    // "live": a real run or a switched-on workflow. "test": a manual run, a [TEST] copy, or a workflow that is not switched on.
+    scope: row.scope === "test" ? ("test" as const) : ("live" as const),
+    scopeLabel: row.scope !== "test" ? "Live" : row.execution_id || row.workflow_name.startsWith("[TEST]") ? "Test run" : "Not switched on",
     node: row.node, nodeType: row.node_type, message: row.message, errorRaw: row.error_raw,
     executionId: row.execution_id, seenCount: row.seen_count, firstSeen: row.first_seen, lastSeen: row.last_seen,
     status: row.status, resolvedHow: row.resolved_how,
@@ -108,12 +113,14 @@ export function issuesByClient(open: IssueRow[], builds: Map<string, BuildLink>,
 
 export function hanaOverview(db: DB = getDb()) {
   const open = listIssues(db, "open");
-  const recent = listIssues(db).filter((i) => i.status !== "open").slice(0, 15);
+  // Blue cards: advice about how a workflow is set up. They never change the light or the problem counts.
+  const advice = listIssues(db, "open", "only");
+  const recent = listIssues(db, undefined, "with").filter((i) => i.status !== "open").sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 20);
   const builds = officeBuilds(db);
   const allHandoffs = listHandoffs(db);
   return {
     // Every workflow the office has pushed to n8n is watched, whoever the client is.
-    watching: { officeWorkflows: builds.size, clients: new Set([...builds.values()].map((b) => b.clientId)).size },
+    watching: { officeWorkflows: [...builds.values()].filter((b) => b.part !== "test_copy").length, clients: new Set([...builds.values()].map((b) => b.clientId)).size },
     clients: issuesByClient(open, builds, allHandoffs),
     handoffs: allHandoffs.filter((h) => h.status === "open").map(handoffView),
     light: statusLight(open),
@@ -122,6 +129,7 @@ export function hanaOverview(db: DB = getDb()) {
     everyMinutes: CHECK_EVERY_MS / 60_000,
     lessons: countLessons(db),
     open: open.map((r) => issueView(db, r, builds, allHandoffs)),
+    advice: advice.map((r) => issueView(db, r, builds, allHandoffs)),
     closed: recent.map((r) => issueView(db, r, builds, allHandoffs)),
   };
 }

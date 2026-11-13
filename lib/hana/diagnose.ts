@@ -4,12 +4,15 @@ import { agentRolePrompt } from "../agents/runner";
 import { describeApiError, type ContentBlockParam, type MessageParam, type ModelStreamer } from "../agents/llm";
 import { replayableContent } from "../agents/maya";
 import type { DB } from "../db";
+import { cleanValue } from "../key-checks";
 import type { N8nClient, N8nExecution, N8nWorkflow } from "../n8n-client";
-import { DiagnosisSchema, TranslatedStepsSchema, type Diagnosis, type TeachStep } from "../schemas/hana";
+import { DiagnosisSchema, SWITCH_ON_PATH, TranslatedStepsSchema, type Diagnosis, type TeachStep } from "../schemas/hana";
 import { formatZodError, toolInputSchema } from "../schemas/maya";
 import { scanSecrets } from "../workflow-checks";
 import { addCost, getIssue, lessonsFor, updateIssue, type IssueRow, type LessonRow, relatedLessons } from "./store";
-import type { IssueContext } from "./builds";
+import { lacksLogin, offOnPurposeInTest } from "./audit";
+import { serviceName, type IssueContext } from "./builds";
+import { isTestCopy } from "./detect";
 
 export class HanaError extends Error {}
 
@@ -146,6 +149,10 @@ function buildNotes(issue: IssueRow): string[] {
   }
   if (!ctx) return [];
   return [
+    issue.scope === "test" ? "This was seen in a test run (a manual run, a [TEST] copy, or a workflow that is not switched on), not in a live run." : "",
+    ctx.endedAt && ctx.endedAt !== issue.node ? `The run ended at the step "${ctx.endedAt}", but Hana's quick check traced the cause upstream to "${issue.node}"${ctx.path?.length ? ` (path: ${ctx.path.join(" -> ")})` : ""}. Check that this really is the first thing that went wrong.` : "",
+    ctx.service ? `The failing step talks to: ${ctx.service}.` : "",
+    ctx.fields?.length ? `Fields Hana's quick check flagged in that step: ${ctx.fields.join("; ")}.` : "",
     ctx.role === "error_workflow" ? `Kind of workflow: an error workflow${ctx.guards?.length ? `, the error handler of: ${ctx.guards.join(", ")}` : ""}.` : "",
     ctx.role === "sub_workflow" ? `Kind of workflow: a sub-workflow${ctx.calledBy?.length ? `, run by: ${ctx.calledBy.join(", ")}` : ""}.` : "",
     ctx.ai ? `The failing step is the ${ctx.ai.part} plugged into the AI step "${ctx.ai.agent}".` : "",
@@ -175,6 +182,86 @@ export interface StoredDiagnosis extends Diagnosis {
   diagnosedAt: string;
   /** Version of the workflow the diagnosis (and any fix) is based on. */
   workflowVersionId: string | null;
+  /** Worked out by a fixed rule, without the AI (cost: nothing). */
+  noAi?: boolean;
+}
+
+/**
+ * The diagnosis for "a step on the path is switched off". No AI: the cause is
+ * a fact read from the workflow. Hana offers to switch the step back on only
+ * when that is safe and enough:
+ *  - never in a [TEST] copy for a step the office's test rules switch off on
+ *    purpose (it could message real people or change another system)
+ *  - never when the step has no saved login (switching it on would only fail)
+ *  - never for a trigger (that changes when the workflow starts)
+ * Returns null when this is not that kind of problem.
+ */
+export function switchedOffDiagnosis(issue: Pick<IssueRow, "category" | "node" | "context_json" | "workflow_name">, wf: N8nWorkflow, ownerEmail?: string): Diagnosis | null {
+  if (issue.category !== "disabled_step" || !issue.node) return null;
+  const node = wf.nodes.find((n) => n.name === issue.node) as { name: string; type?: string; disabled?: boolean; parameters?: Record<string, unknown>; credentials?: Record<string, { id?: unknown; name?: unknown }> } | undefined;
+  if (!node || node.disabled !== true) return null;
+  let ctx: IssueContext | null = null;
+  try {
+    ctx = issue.context_json ? (JSON.parse(issue.context_json) as IssueContext) : null;
+  } catch {
+    ctx = null;
+  }
+  const step = `"${node.name}"`;
+  const app = serviceName(node);
+  const trigger = /trigger$/i.test(String(node.type)) || node.type === "n8n-nodes-base.webhook";
+  const onPurpose = isTestCopy(wf) && offOnPurposeInTest(node, ownerEmail);
+  const noLogin = ctx?.noLogin === true || lacksLogin(node, new Set());
+  const switchOn: TeachStep = {
+    title: `Switch ${step} back on`,
+    where: `In the workflow editor of "${wf.name}", click the step ${step} once to select it. A switched-off step looks greyed out.`,
+    change: "Press the D key, or use the Activate button in the small toolbar that appears above the step. The step should no longer look greyed out. Then click Save.",
+    why: "A switched-off step does nothing and hands its input straight on, so the steps after it never get its result.",
+  };
+  const login: TeachStep = {
+    title: `Give ${step} a saved login`,
+    where: `Double-click ${step} to open it and find the credential field near the top.`,
+    change: `Choose a saved login (credential)${app ? ` for ${app}` : ""}. If there is none yet, create it there: only you can type in the key or sign in. Never paste a key into the step's other fields.`,
+    why: "Without a saved login the step is refused by the other app the moment it runs.",
+  };
+  const base = {
+    cause: `The step ${step} is switched off (deactivated). A switched-off step does nothing: it passes what it received straight on. ${ctx?.endedAt && ctx.endedAt !== node.name ? `So the steps after it did not get what they needed, and the run ended at "${ctx.endedAt}".` : "So the steps after it do not get what they expect."}`,
+    evidence: `In the workflow, ${step} is marked as deactivated${ctx?.path?.length ? `. The run went: ${ctx.path.join(" -> ")}` : ""}.`,
+    causeCategory: "disabled_step" as const,
+    confidence: "high" as const,
+    howToCheck: `Run the workflow once. The run should now go through ${step} and finish. Then press Check now: this card closes by itself.`,
+    prevention: "Before you publish or test a workflow, look for greyed-out steps: they are switched off.",
+    needsRedesign: false,
+    redesignBrief: null,
+  };
+  if (onPurpose) {
+    return {
+      ...base, canAutoFix: false, changes: [],
+      whyNotAutoFix: `this is a [TEST] copy, and the office switched ${step} off on purpose. In a test copy every step that is not a plain read is switched off, so a test can never message real people or change another system${noLogin ? "; the step also has no saved login" : ""}. Hana does not switch such a step on`,
+      fixSummary: `Nothing is wrong with the [TEST] copy itself: ${step} is off by design, so a run of this copy cannot get a real answer from it. Test that step in the real workflow.`,
+      teachSteps: [
+        { title: "Know what you are looking at", where: `The workflow "${wf.name}" in n8n. Its name starts with [TEST].`, change: "Leave this copy as it is. It was made by the office for safe testing.", why: `In a test copy ${step} is switched off on purpose, so this copy can only test the steps before and around it.` },
+        { title: "Open the real workflow", where: `In n8n, open the workflow with the same name without "[TEST]" in front.`, change: `Check that ${step} is switched on there (not greyed out).`, why: "The real workflow is the one that will run for the client." },
+        ...(noLogin ? [{ ...login, where: `In the real workflow, double-click ${step} and find the credential field near the top.` }] : []),
+        { title: "Test that step by hand", where: "In the real workflow's editor.", change: `Click ${step}, then use its Execute step button (or Execute workflow and send one test request).`, why: "That is the only way to see this step's real answer; the test copy never calls it." },
+      ],
+    };
+  }
+  if (trigger || noLogin) {
+    return {
+      ...base, canAutoFix: false, changes: [],
+      whyNotAutoFix: trigger
+        ? `${step} is a trigger: switching it on changes when the workflow starts, and that is your decision`
+        : `switching ${step} on is not enough: it has no saved login (credential), so it would fail straight away. Only you can add a login`,
+      fixSummary: trigger ? `Switch the trigger ${step} back on if the workflow should start from it.` : `Give ${step} a saved login, then switch it back on.`,
+      teachSteps: [...(noLogin && !trigger ? [login] : []), switchOn],
+    };
+  }
+  return {
+    ...base, canAutoFix: true, whyNotAutoFix: null,
+    fixSummary: `Switch the step ${step} back on.`,
+    changes: [{ nodeName: node.name, path: SWITCH_ON_PATH, newValue: true, why: `${step} is switched off, so the steps after it never get its result.` }],
+    teachSteps: [switchOn],
+  };
 }
 
 /** Hana reads the workflow and the failed run, and explains the cause. Costs a few cents. */
@@ -185,6 +272,14 @@ export async function diagnoseIssue(db: DB, issueId: string, client: N8nClient, 
   if (!spend.ok) throw new HanaError(spend.reason);
 
   const wf = await client.getWorkflow(issue.workflow_id);
+  // A switched-off step needs no AI to explain: the answer is the same every time, and free.
+  const plain = switchedOffDiagnosis(issue, wf, cleanValue(process.env.OWNER_TEST_EMAIL));
+  if (plain) {
+    const stored: StoredDiagnosis = { ...plain, diagnosedAt: new Date().toISOString(), workflowVersionId: wf.versionId ?? null, noAi: true };
+    await dropStaleTestCopy(issue, client);
+    updateIssue(db, issueId, { diagnosis_json: JSON.stringify(stored), fix_json: null, teach_json: null });
+    return stored;
+  }
   let ex: N8nExecution | null = null;
   if (issue.execution_id) {
     try {
@@ -202,8 +297,24 @@ export async function diagnoseIssue(db: DB, issueId: string, client: N8nClient, 
   });
   const stored: StoredDiagnosis = { ...data, diagnosedAt: new Date().toISOString(), workflowVersionId: wf.versionId ?? null };
   // A new diagnosis makes an older prepared fix and translations stale.
+  await dropStaleTestCopy(issue, client);
   updateIssue(db, issueId, { diagnosis_json: JSON.stringify(stored), fix_json: null, teach_json: null });
   return stored;
+}
+
+/**
+ * A new diagnosis replaces the prepared fix, so that fix's [TEST] copy has no
+ * use any more: remove it from n8n rather than leave it behind. Only ever a
+ * workflow named [TEST] (the client refuses anything else), and never the
+ * copy of a fix that was applied.
+ */
+async function dropStaleTestCopy(issue: IssueRow, client: N8nClient): Promise<void> {
+  try {
+    const fix = issue.fix_json ? (JSON.parse(issue.fix_json) as { status?: string; test?: { workflowId?: string } }) : null;
+    if (fix?.test?.workflowId && fix.status !== "applied") await client.deleteTestWorkflow(fix.test.workflowId);
+  } catch {
+    /* an old test copy left behind is harmless */
+  }
 }
 
 export const TEACH_LANGUAGES = { "en-IN": "English", "hi-IN": "Hindi", "gu-IN": "Gujarati" } as const;

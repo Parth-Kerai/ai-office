@@ -119,7 +119,8 @@ describe("Hana: detection", () => {
     expect(issues.map((i) => [i.node, i.executionId])).toEqual([["Save", "3"], ["Sort the email", "2"]]);
   });
 
-  it("ignores the owner's own manual runs, [TEST] copies and archived workflows", () => {
+  // Changed with the "catch every problem" upgrade: manual runs and [TEST] copies used to be skipped.
+  it("catches the owner's manual runs and [TEST] copies as test runs (amber, never red); archived workflows stay ignored", () => {
     const issues = detectIssues({
       workflows: [live, workflow("t", "[TEST] Dental Wu", { live: true }), workflow("a", "Old", { archived: true })],
       executions: [
@@ -129,8 +130,10 @@ describe("Hana: detection", () => {
       ],
       now: NOW,
     });
-    expect(issues).toEqual([]);
-    expect(isWatched({ name: "[TEST] x" })).toBe(false);
+    expect(issues.map((i) => [i.workflowName, i.scope, i.severity]).sort()).toEqual([["Inbox cleaner (24/7)", "test", "amber"], ["[TEST] Dental Wu", "test", "amber"]]);
+    expect(issues.find((i) => i.workflowId === "live")!.message).toContain("a test run started by hand, not a live run");
+    expect(issues.find((i) => i.workflowId === "t")!.message).toContain("a run of a [TEST] copy, not a live run");
+    expect(isWatched({ name: "[TEST] x" })).toBe(true);
     expect(isWatched({ name: "Real", isArchived: true })).toBe(false);
   });
 
@@ -260,12 +263,13 @@ describe("Hana: a full check", () => {
     const db = openDb(":memory:");
     const f = fakeN8n([live, workflow("t", "[TEST] copy", { live: true })], [run("42", "live", "error", 30, failedAt("Sort the email", GEMINI_429, GEMINI_DESC)), run("7", "t", "error", 5, failedAt("Save", "boom"))]);
     const r = await runCheck(db, f.client, NOW);
-    expect(r).toMatchObject({ ok: true, workflows: 1, liveWorkflows: 1, created: 1, error: null });
-    const [issue] = listIssues(db, "open");
-    expect(issue).toMatchObject({ workflow_name: "Inbox cleaner (24/7)", node: "Sort the email", category: "quota", severity: "red", execution_id: "42" });
+    // Changed with the "catch every problem" upgrade: the [TEST] copy is watched too.
+    expect(r).toMatchObject({ ok: true, workflows: 2, liveWorkflows: 2, testWorkflows: 1, created: 2, error: null });
+    const [issue, testIssue] = listIssues(db, "open");
+    expect(issue).toMatchObject({ workflow_name: "Inbox cleaner (24/7)", node: "Sort the email", category: "quota", severity: "red", execution_id: "42", scope: "live" });
+    expect(testIssue).toMatchObject({ workflow_name: "[TEST] copy", severity: "amber", execution_id: "7", scope: "test" });
     // Only read calls exist on the fake: anything else would have thrown.
     expect(f.calls.every((c) => /^(listWorkflows|listExecutions|getExecution)/.test(c))).toBe(true);
-    expect(f.calls).not.toContain("getExecution 7"); // the [TEST] copy's failure is not even read
 
     const again = await runCheck(db, f.client, NOW);
     expect(again.created).toBe(0);

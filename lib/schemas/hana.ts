@@ -4,20 +4,35 @@ const str = (min = 1) => z.string().trim().min(min);
 
 export const CAUSE_CATEGORIES = [
   "credentials", "quota", "wrong_resource", "bad_expression", "field_mismatch", "external_service", "node_config", "logic", "unknown",
+  // added with the "catch everything" upgrade
+  "access", "webhook", "disabled_step", "placeholder", "setup",
 ] as const;
 
 /** Causes that are never fixed by editing the workflow: Hana teaches instead. */
-export const NEVER_AUTO_FIX = new Set<string>(["credentials", "quota", "external_service"]);
+export const NEVER_AUTO_FIX = new Set<string>(["credentials", "quota", "external_service", "access"]);
 
 /** "parameters.sheetName.value", "parameters.assignments.assignments[2].value" */
 export const PARAMETER_PATH = /^parameters(\.[A-Za-z_][\w-]*|\[\d+\])+$/;
 
-export const ChangeSchema = z.object({
-  nodeName: str().describe("Exact name of the step to change."),
-  path: z.string().regex(PARAMETER_PATH, 'Must start with "parameters." and use dots and [index], e.g. parameters.sheetName.value').describe("Where inside the step."),
-  newValue: z.unknown().describe("The complete new value for that path (string, number, boolean, object or array)."),
-  why: str().describe("One plain sentence: why this change fixes the problem."),
-});
+/**
+ * The one change that is not a parameter: switching a step that was switched
+ * off back ON. The path is exactly "switchedOn" and the value exactly true.
+ * There is no way to switch a step off, and no other field can be reached.
+ */
+export const SWITCH_ON_PATH = "switchedOn";
+export const isSwitchOn = (c: { path: string }) => c.path === SWITCH_ON_PATH;
+
+export const ChangeSchema = z
+  .object({
+    nodeName: str().describe("Exact name of the step to change."),
+    path: z
+      .string()
+      .refine((p) => PARAMETER_PATH.test(p) || p === SWITCH_ON_PATH, 'Must start with "parameters." and use dots and [index], e.g. parameters.sheetName.value. The only other path is "switchedOn" (with newValue true) to switch a switched-off step back on.')
+      .describe('Where inside the step. Or "switchedOn" to switch a switched-off step back on.'),
+    newValue: z.unknown().describe("The complete new value for that path (string, number, boolean, object or array)."),
+    why: str().describe("One plain sentence: why this change fixes the problem."),
+  })
+  .refine((c) => c.path !== SWITCH_ON_PATH || c.newValue === true, { path: ["newValue"], message: 'With the path "switchedOn" the value must be true: a fix can switch a step back on, never off.' });
 export type Change = z.infer<typeof ChangeSchema>;
 
 export const DiagnosisSchema = z

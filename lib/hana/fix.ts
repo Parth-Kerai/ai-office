@@ -3,7 +3,7 @@ import type { DB } from "../db";
 import { cleanValue } from "../key-checks";
 import { loadCatalog } from "../knowledge";
 import { N8nError, isLive, pushAndVerify, type N8nClient, type N8nCredential, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "../n8n-client";
-import { PARAMETER_PATH, type Change } from "../schemas/hana";
+import { PARAMETER_PATH, SWITCH_ON_PATH, isSwitchOn, type Change } from "../schemas/hana";
 import {
   TestRunError, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, unsafeNodes, type TestResult, type TestSheet,
 } from "../test-run";
@@ -78,6 +78,14 @@ export function applyChanges<T extends N8nWorkflowInput>(wf: T, changes: Change[
     const node = copy.nodes.find((n) => n.name === c.nodeName) as Record<string, unknown> | undefined;
     if (!node) throw new FixError(`There is no step named "${c.nodeName}" in this workflow.`);
     if (c.newValue === undefined) throw new FixError(`The change to "${c.nodeName}" has no new value.`);
+    if (isSwitchOn(c)) {
+      // The one change outside a step's parameters: switching a switched-off step back on. Never off.
+      if (c.newValue !== true) throw new FixError(`A fix can switch the step "${c.nodeName}" back on, never off.`);
+      if (node.disabled !== true) continue; // already on
+      node.disabled = false;
+      diff.push({ nodeName: c.nodeName, path: SWITCH_ON_PATH, before: false, after: true, why: c.why });
+      continue;
+    }
     node.parameters ??= {};
     const before = getAt(node, c.path);
     if (JSON.stringify(before) === JSON.stringify(c.newValue)) continue; // already that value
@@ -294,6 +302,7 @@ export async function approveFix(db: DB, issueId: string, client: N8nClient): Pr
   const saved = await client.getWorkflow(live.id);
   const missing = fix.diff.filter((d) => {
     const node = saved.nodes.find((n) => n.name === d.nodeName);
+    if (d.path === SWITCH_ON_PATH) return !node || node.disabled === true;
     return JSON.stringify(getAt(node, d.path)) !== JSON.stringify(d.after);
   });
   if (missing.length) throw new FixError(`n8n saved the workflow, but ${missing.length} change(s) are not in it. Use Roll back to restore the previous version, then check the workflow in n8n.`);
@@ -335,6 +344,10 @@ export async function recheckIssue(db: DB, issueId: string, client: N8nClient): 
   const issue = getIssue(db, issueId);
   if (!issue) throw new FixError("Issue not found.");
   const { data } = await client.listExecutions({ workflowId: issue.workflow_id, limit: 5, includeData: true });
+  // A setup problem (no run behind it) is re-judged by Check now, not by looking for a newer run.
+  if (!["failed", "node_error", "empty_reply", "silent", "no_output", "no_outcome", "stuck", "slow"].includes(issue.kind)) {
+    return { state: "no_new_run", detail: "This card is about how the workflow is set up, not about one run. After you change it in n8n, press Check now: the card closes by itself when the problem is gone." };
+  }
   const outcome = recheckOutcome({ kind: issue.kind, lastSeen: issue.last_seen }, data.sort((a, b) => String(b.startedAt ?? "").localeCompare(String(a.startedAt ?? ""))));
   if (outcome.state === "fixed" && issue.status !== "resolved") {
     const diagnosis = diagnosisOf(issue);

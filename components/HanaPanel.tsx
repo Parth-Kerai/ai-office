@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AGENT_BY_ID, type AgentDef, type AgentId } from "@/config/agents";
 import type { HanaOverview, IssueView } from "@/lib/hana/service";
@@ -7,6 +8,7 @@ import { Character } from "./Character";
 import { VOICE_LANGUAGES } from "./ChatBar";
 
 type Light = "green" | "amber" | "red";
+type Tone = Light | "blue";
 type Step = { title: string; where: string; change: string; why: string };
 
 export const LIGHT: Record<Light, { dot: string; pill: string; label: string }> = {
@@ -15,7 +17,18 @@ export const LIGHT: Record<Light, { dot: string; pill: string; label: string }> 
   red: { dot: "bg-bad", pill: "border-red-200 bg-red-50 text-red-700", label: "Failure" },
 };
 
-const KIND: Record<string, string> = { failed: "Failed run", node_error: "Step error", silent: "Not running", no_output: "No output", broken_link: "Broken link" };
+/** Card colours: red = failing, amber = warning, blue = advice. */
+const TONE: Record<Tone, { dot: string; border: string; label: string }> = {
+  red: { dot: "bg-bad", border: "border-red-200", label: "severity: high" },
+  amber: { dot: "bg-warn", border: "border-amber-300", label: "severity: medium" },
+  blue: { dot: "bg-sky-500", border: "border-sky-200", label: "advice" },
+  green: { dot: "bg-ok", border: "border-line", label: "" },
+};
+const KIND: Record<string, string> = {
+  failed: "Failed run", node_error: "Hidden step error", silent: "Not running", no_output: "No output", broken_link: "Broken link",
+  disabled_step: "Step switched off", credential: "Saved login", placeholder: "Not filled in", no_error_workflow: "No error workflow",
+  webhook: "Webhook", schedule: "Schedule", stuck: "Stuck or waiting", slow: "Slow run", no_outcome: "Nothing happened", empty_reply: "Empty AI reply",
+};
 const ROLE: Record<string, string> = { sub_workflow: "Sub-workflow", error_workflow: "Error workflow" };
 const HANDOFF: Record<string, string> = { redesign: "redesign", rebuild: "rebuild", credential_review: "saved-login review", update_guides: "update the guides" };
 const OTHER = "__other__";
@@ -47,6 +60,7 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
   const matches = (i: IssueView) =>
     (!clientFilter || (clientFilter === OTHER ? !i.client : i.client?.id === clientFilter)) && (!jobFilter || i.job?.id === jobFilter);
   const shownOpen = (overview?.open ?? []).filter(matches);
+  const shownAdvice = (overview?.advice ?? []).filter(matches);
   const shownClosed = (overview?.closed ?? []).filter(matches);
 
   async function checkNow() {
@@ -56,7 +70,11 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
       const res = await fetch("/api/hana/check", { method: "POST" });
       const data = await res.json();
       const r = data.result;
-      setNote(r.ok ? `Checked ${r.workflows} workflows (${r.liveWorkflows} switched on; ${r.officeWorkflows} built here for ${r.clients} client${r.clients === 1 ? "" : "s"}): ${r.created} new problem${r.created === 1 ? "" : "s"}, ${r.recovered} recovered.` : `Check failed: ${r.error}`);
+      setNote(
+        r.ok
+          ? `Checked ${r.workflows} workflows (${r.liveWorkflows} switched on, ${r.testWorkflows ?? 0} [TEST] copies; ${r.officeWorkflows} built here for ${r.clients} client${r.clients === 1 ? "" : "s"}): ${r.created} new problem${r.created === 1 ? "" : "s"}, ${r.advice ?? 0} new advice, ${r.recovered} recovered.${r.behind ? ` ${r.behind} older failed run${r.behind === 1 ? "" : "s"} still to read: they are read at the next checks.` : ""}`
+          : `Check failed: ${r.error}`,
+      );
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err));
     } finally {
@@ -86,7 +104,7 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
 
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs text-muted">
         <span>
-          Last check: {when(overview?.lastCheck ?? null)} · every {overview?.everyMinutes ?? 10} minutes · {overview?.lessons ?? 0} lesson{overview?.lessons === 1 ? "" : "s"} learned
+          Last check: {when(overview?.lastCheck ?? null)} · every {overview?.everyMinutes ?? 2} minutes · {overview?.lessons ?? 0} lesson{overview?.lessons === 1 ? "" : "s"} learned
         </span>
         <button type="button" className={`ml-auto ${btn}`} disabled={checking || overview?.checking} onClick={checkNow}>
           {checking || overview?.checking ? "Checking…" : "Check now"}
@@ -122,15 +140,25 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
         {overview && overview.open.length > 0 && shownOpen.length === 0 && <p className="text-sm text-muted">No open problems for this filter.</p>}
         {overview && overview.open.length === 0 && (
           <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm text-emerald-800">
-            No open problems. Hana checks your workflows for failed runs, step errors, scheduled workflows that stopped running, and runs that do nothing.
+            No open problems. Hana checks every workflow in your n8n (switched on or not, [TEST] copies too) and every kind of run: failed runs, hidden step errors, switched-off steps, missing logins, values never filled in, webhooks, schedules, stuck runs, and runs that do nothing.
           </p>
         )}
         {shownOpen.map((issue) => (
           <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} />
         ))}
+        {shownAdvice.length > 0 && (
+          <details className="text-sm">
+            <summary className="cursor-pointer text-sky-800">Advice ({shownAdvice.length}): things to tidy up, nothing is failing</summary>
+            <ul className="mt-2 space-y-2">
+              {shownAdvice.map((issue) => (
+                <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} />
+              ))}
+            </ul>
+          </details>
+        )}
         {shownClosed.length > 0 && (
           <details className="text-sm">
-            <summary className="cursor-pointer text-muted">Closed problems ({shownClosed.length})</summary>
+            <summary className="cursor-pointer text-muted">Closed, known and ignored ({shownClosed.length})</summary>
             <ul className="mt-2 space-y-2">
               {shownClosed.map((issue) => (
                 <IssueCard key={issue.id} issue={issue} open={openId === issue.id} onToggle={() => setOpenId(openId === issue.id ? null : issue.id)} onChanged={onChanged} />
@@ -138,7 +166,9 @@ export function HanaPanel({ agent, overview, onChanged, onClose }: { agent: Agen
             </ul>
           </details>
         )}
-        <p className="text-xs text-muted">Checking is free. Diagnose, Fix and translations use the AI and cost a few cents; each problem has its own $2 cap.</p>
+        <p className="text-xs text-muted">
+          Checking is free. Diagnose, Fix and translations use the AI and cost a few cents; each problem has its own $2 cap. A card closes by itself when the next run is clean. &quot;Known / ignore&quot; puts a card away for good.
+        </p>
       </div>
     </aside>
   );
@@ -149,8 +179,28 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [mode, setMode] = useState<"fix" | "teach">(issue.diagnosis && !issue.diagnosis.canAutoFix ? "teach" : "fix");
-  const sev = issue.severity === "red" ? "red" : "amber";
+  const sev: Tone = issue.severity === "red" ? "red" : issue.severity === "blue" ? "blue" : "amber";
   const closed = issue.status !== "open";
+  const router = useRouter();
+  const [job, setJob] = useState<{ title: string; clientName: string | null; brief: string; existed: boolean } | null>(null);
+  // "Start redesign job": creates a new job from Lena's and Kai's task. Nothing else is started.
+  const startRedesign = async (handoffId: string) => {
+    setBusy("redesign");
+    setError(null);
+    try {
+      const res = await fetch(`/api/hana/handoffs/${handoffId}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ startRedesignJob: true }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setJob(data.job);
+      router.refresh(); // the new job appears in the client list
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+      onChanged();
+    }
+  };
+  const redesignTask = issue.handoffs.find((h) => h.kind === "redesign") ?? issue.handoffs.find((h) => h.kind === "rebuild");
 
   const run = async (action: string, body?: unknown, done?: (data: any) => void) => {
     if (action === "approve" && !window.confirm(`Apply this fix to the real workflow "${issue.workflowName}"? A backup is kept so you can roll back.`)) return;
@@ -173,24 +223,30 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
   const fix = issue.fix;
 
   return (
-    <article className={`rounded-xl border bg-panel ${closed ? "border-line opacity-80" : sev === "red" ? "border-red-200" : "border-amber-300"}`}>
+    <article className={`rounded-xl border bg-panel ${closed ? "border-line opacity-80" : TONE[sev].border}`}>
       <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left">
-        <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${closed ? "bg-line" : LIGHT[sev].dot}`} aria-label={closed ? "closed" : sev === "red" ? "failure" : "warning"} />
+        <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${closed ? "bg-line" : TONE[sev].dot}`} aria-label={closed ? "closed" : sev === "red" ? "failure" : sev === "blue" ? "advice" : "warning"} />
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-x-2 text-sm">
             <span className="font-semibold">{issue.workflowName}</span>
+            <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${issue.scope === "live" ? "bg-emerald-50 text-emerald-800" : "bg-violet-50 text-violet-800"}`}>{issue.scopeLabel}</span>
             <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{KIND[issue.kind] ?? issue.kind}</span>
             {issue.context?.ai && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">AI step</span>}
             {issue.context && ROLE[issue.context.role] && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{ROLE[issue.context.role]}</span>}
-            {closed && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{issue.resolvedHow === "fixed_by_hana" ? "fixed by Hana" : issue.resolvedHow === "taught" ? "fixed by you" : issue.resolvedHow ?? issue.status}</span>}
+            {closed && <span className="rounded bg-paper px-1.5 py-0.5 text-xs text-muted">{issue.resolvedHow === "fixed_by_hana" ? "fixed by Hana" : issue.resolvedHow === "taught" ? "fixed by you" : issue.resolvedHow === "ignored" ? "known / ignored" : issue.resolvedHow === "merged" ? "now part of another card" : issue.resolvedHow === "recovered" ? "closed by itself" : issue.resolvedHow ?? issue.status}</span>}
           </span>
           <span className="block text-xs text-muted">
             {issue.client ? `${issue.client.name} · ${issue.job?.title}${issue.job?.part === "error_workflow" ? " (its error workflow)" : ""}` : "Not built by the office"}
           </span>
-          {issue.node && <span className="block text-xs text-muted">Failing step: {issue.node}</span>}
+          {issue.node && (
+            <span className="block text-xs text-muted">
+              {issue.context?.endedAt && issue.context.endedAt !== issue.node ? `Real cause: ${issue.node} · the run ended at: ${issue.context.endedAt}` : `Step: ${issue.node}`}
+              {issue.context?.service ? ` · ${issue.context.service}` : ""}
+            </span>
+          )}
           <span className="mt-0.5 block text-sm">{issue.message}</span>
           <span className="mt-0.5 block text-xs text-muted">
-            {when(issue.lastSeen)} · seen {issue.seenCount}× · {sev === "red" ? "severity: high" : "severity: medium"}
+            {when(issue.lastSeen)} · seen {issue.seenCount}× · {TONE[sev].label}
           </span>
         </span>
         <span aria-hidden className="text-muted">{open ? "▾" : "▸"}</span>
@@ -214,7 +270,9 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
 
           {!d ? (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-muted">Hana can read the failed run and explain the cause (uses the AI, a few cents).</span>
+              <span className="text-xs text-muted">
+                {issue.category === "disabled_step" ? "Hana can explain this and say whether she can fix it (free: a switched-off step needs no AI)." : "Hana can read the workflow and the run and explain the cause (uses the AI, a few cents)."}
+              </span>
               <button type="button" className={`ml-auto ${primary}`} disabled={busy !== null || !issue.canSpend} onClick={() => run("diagnose")}>
                 {busy === "diagnose" ? "Hana is reading the run…" : "Diagnose"}
               </button>
@@ -264,8 +322,34 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
           )}
           {d?.needsRedesign && (
             <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-              This needs a redesign, not a setting change: {d.redesignBrief} Hana has passed it to Lena and Kai. To have it rebuilt, start a new job for this client.
+              This needs a redesign, not a setting change: {d.redesignBrief} Hana has passed it to Lena and Kai.
             </p>
+          )}
+          {redesignTask && (
+            <div className="rounded-lg border border-line px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 flex-1">
+                  {redesignTask.newJobId || job
+                    ? "A redesign job exists for this. It is in the client list on the left; open it and talk to Maya."
+                    : "Have it rebuilt: this creates one new job for this client and nothing else. You then take it through the normal steps (Maya, the team, your approvals)."}
+                </span>
+                <button type="button" className={redesignTask.newJobId || job ? btn : primary} disabled={busy !== null} onClick={() => startRedesign(redesignTask.id)}>
+                  {busy === "redesign" ? "Creating the job…" : redesignTask.newJobId || job ? "Show the job's brief" : "Start redesign job"}
+                </button>
+              </div>
+              {job && (
+                <div className="mt-2 rounded-lg bg-paper px-3 py-2">
+                  <p className="font-semibold">
+                    {job.existed ? "Job" : "New job created"}: “{job.title}”{job.clientName ? ` · ${job.clientName}` : ""}
+                  </p>
+                  <p className="mt-1 text-muted">Nothing has been started. Select the job in the client list on the left, then paste this to Maya to begin:</p>
+                  <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-line rounded border border-line bg-panel px-2 py-1">{job.brief}</p>
+                  <button type="button" className={`mt-2 ${btn}`} onClick={() => navigator.clipboard?.writeText(job.brief).then(() => setInfo("Copied. Paste it into the chat of the new job."), () => setInfo("Could not copy: select the text and copy it by hand."))}>
+                    Copy for Maya
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {info && <p className="rounded-lg bg-paper px-3 py-2 text-xs">{info}</p>}
@@ -290,7 +374,7 @@ function IssueCard({ issue, open, onToggle, onChanged }: { issue: IssueView; ope
               {closed ? (
                 <button type="button" className="underline" disabled={busy !== null} onClick={() => run("reopen")}>Reopen</button>
               ) : (
-                <button type="button" className="underline" disabled={busy !== null} onClick={() => run("ignore")}>Ignore</button>
+                <button type="button" className="underline" title="Put this card away. It stays away even when the problem is seen again; Reopen brings it back." disabled={busy !== null} onClick={() => run("ignore")}>Known / ignore</button>
               )}
             </span>
           </div>
@@ -339,11 +423,11 @@ function FixMode({ issue, busy, run }: { issue: IssueView; busy: string | null; 
                   <tr key={i} className="border-t border-line align-top">
                     <td className="px-2 py-1.5">
                       <span className="font-medium">{line.nodeName}</span>
-                      <span className="block break-all text-muted">{line.path.replace(/^parameters\./, "")}</span>
+                      <span className="block break-all text-muted">{line.path === "switchedOn" ? "switched on or off" : line.path.replace(/^parameters\./, "")}</span>
                       <span className="mt-0.5 block text-muted">{line.why}</span>
                     </td>
-                    <td className="break-all bg-red-50 px-2 py-1.5 font-mono text-red-800">{line.before === null ? "(not set)" : show(line.before)}</td>
-                    <td className="break-all bg-emerald-50 px-2 py-1.5 font-mono text-emerald-800">{show(line.after)}</td>
+                    <td className="break-all bg-red-50 px-2 py-1.5 font-mono text-red-800">{line.path === "switchedOn" ? "switched off" : line.before === null ? "(not set)" : show(line.before)}</td>
+                    <td className="break-all bg-emerald-50 px-2 py-1.5 font-mono text-emerald-800">{line.path === "switchedOn" ? "switched on" : show(line.after)}</td>
                   </tr>
                 ))}
               </tbody>

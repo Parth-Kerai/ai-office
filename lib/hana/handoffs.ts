@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { DB } from "../db";
+import { addEvent, createDraftJob, createJob, getClient, getJob, type DB } from "../db";
 import { linkOf, officeBuilds, type BuildLink, type IssueContext } from "./builds";
 import type { StoredDiagnosis } from "./diagnose";
 import type { DiffLine } from "./fix";
-import { getIssue, type IssueRow } from "./store";
+import { getIssue, ready, type IssueRow } from "./store";
 
 /**
  * Hana does not do everyone's job. Some problems belong to another agent:
@@ -27,6 +27,8 @@ export interface PlannedHandoff {
 export interface HandoffRow extends PlannedHandoff {
   id: string; issue_id: string; client_id: string | null; client_name: string | null; job_id: string | null;
   workflow_name: string; status: "open" | "done"; created_at: string; done_at: string | null;
+  /** The job that "Start redesign job" created from this task (null: not started). */
+  new_job_id?: string | null;
 }
 
 const parse = <T>(json: string | null): T | null => {
@@ -94,10 +96,11 @@ export function planHandoffs(issue: IssueRow, link: BuildLink | null): PlannedHa
   }
 
   // A fix that changed a client's workflow: their guides may now be wrong. Priya's.
-  if (issue.status === "resolved" && link && (issue.resolved_how === "fixed_by_hana" || issue.resolved_how === "taught")) {
+  // (Not for a job's [TEST] copy: the guides describe the delivered workflow, not the test copy.)
+  if (issue.status === "resolved" && link && link.part !== "test_copy" && (issue.resolved_how === "fixed_by_hana" || issue.resolved_how === "taught")) {
     const diff = parse<{ diff?: DiffLine[] }>(issue.fix_json)?.diff ?? [];
     const changed = issue.resolved_how === "fixed_by_hana" && diff.length
-      ? diff.map((d) => `- "${d.nodeName}": ${d.path.replace(/^parameters\./, "")} changed from ${JSON.stringify(d.before)} to ${JSON.stringify(d.after)}`).join("\n")
+      ? diff.map((d) => (d.path === "switchedOn" ? `- "${d.nodeName}": switched back on (it was switched off)` : `- "${d.nodeName}": ${d.path.replace(/^parameters\./, "")} changed from ${JSON.stringify(d.before)} to ${JSON.stringify(d.after)}`)).join("\n")
       : `- ${diagnosis?.fixSummary ?? "The owner fixed it by hand in n8n."}`;
     out.push({
       to: "priya", kind: "update_guides",
@@ -121,6 +124,8 @@ export function planHandoffs(issue: IssueRow, link: BuildLink | null): PlannedHa
 export function routeIssue(db: DB, issueId: string, builds: Map<string, BuildLink> = officeBuilds(db)): HandoffRow[] {
   const issue = getIssue(db, issueId);
   if (!issue) return [];
+  // Blue cards are advice: nobody is handed a task for them.
+  if (issue.severity === "blue") return [];
   const link = linkOf(builds, issue);
   const now = new Date().toISOString();
   const created: HandoffRow[] = [];
@@ -145,7 +150,7 @@ export function routeIssue(db: DB, issueId: string, builds: Map<string, BuildLin
   return created;
 }
 
-const SELECT = "SELECT id, issue_id, to_agent AS \"to\", kind, title, note, client_id, client_name, job_id, workflow_name, status, created_at, done_at FROM hana_handoffs";
+const SELECT = "SELECT id, issue_id, to_agent AS \"to\", kind, title, note, client_id, client_name, job_id, workflow_name, status, created_at, done_at, new_job_id FROM hana_handoffs";
 
 export function listHandoffs(db: DB, q: { status?: "open" | "done"; to?: string; issueId?: string; jobId?: string } = {}): HandoffRow[] {
   const where: string[] = [];
@@ -154,9 +159,61 @@ export function listHandoffs(db: DB, q: { status?: "open" | "done"; to?: string;
   if (q.to) { where.push("to_agent = ?"); args.push(q.to); }
   if (q.issueId) { where.push("issue_id = ?"); args.push(q.issueId); }
   if (q.jobId) { where.push("job_id = ?"); args.push(q.jobId); }
-  return db.prepare(`${SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT 200`).all(...args) as HandoffRow[];
+  return ready(db).prepare(`${SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT 200`).all(...args) as HandoffRow[];
 }
 
 export function setHandoffDone(db: DB, id: string, done: boolean): boolean {
   return db.prepare("UPDATE hana_handoffs SET status = ?, done_at = ? WHERE id = ?").run(done ? "done" : "open", done ? new Date().toISOString() : null, id).changes > 0;
+}
+
+// ---------- "Start redesign job" ----------
+
+export class HandoffError extends Error {}
+
+export interface RedesignJob {
+  jobId: string;
+  title: string;
+  clientName: string | null;
+  /** true when the job already existed (the button was pressed before). */
+  existed: boolean;
+  /** What to tell Maya in the new job's chat. Nothing is sent for the owner. */
+  brief: string;
+}
+
+/**
+ * Turns a redesign handoff (Lena's or Kai's task) into a new job. That is all
+ * it does: one new job in the intake stage, for the same client (or a new
+ * client when the office did not build the workflow). No agent is started, no
+ * AI is used, nothing changes in n8n. The owner opens the job and talks to
+ * Maya as for any other job, so the rebuild passes every normal step.
+ */
+export function startRedesignJob(db: DB, handoffId: string): RedesignJob {
+  const row = ready(db).prepare(`${SELECT} WHERE id = ?`).get(handoffId) as HandoffRow | undefined;
+  if (!row) throw new HandoffError("Task not found.");
+  if (row.kind !== "redesign" && row.kind !== "rebuild") throw new HandoffError("Only a redesign task can be started as a new job.");
+  // Lena's and Kai's tasks for one problem are one redesign: they share the job.
+  const pair = db.prepare(`${SELECT} WHERE issue_id = ? AND kind IN ('redesign', 'rebuild')`).all(row.issue_id) as HandoffRow[];
+  const lena = pair.find((h) => h.kind === "redesign") ?? row;
+  const brief = [
+    `This is a redesign of a workflow that is already running in n8n: "${row.workflow_name}"${row.client_name ? ` (client: ${row.client_name})` : ""}.`,
+    "Hana, who watches the running workflows, found a problem that a setting change cannot fix. Her notes:",
+    lena.note,
+    "Please take this as the starting point for the brief and ask me what else you need.",
+  ].join("\n\n");
+
+  const started = pair.map((h) => h.new_job_id).find((id) => id && getJob(db, id));
+  if (started) {
+    const job = getJob(db, started)!;
+    return { jobId: job.id, title: job.title, clientName: getClient(db, job.client_id)?.name ?? null, existed: true, brief };
+  }
+  const title = `Redesign: ${row.workflow_name}`.slice(0, 120);
+  const job = db.transaction(() => {
+    const client = row.client_id ? getClient(db, row.client_id) : undefined;
+    // A workflow the office did not build has no client yet: Maya names it from the brief, as for any new job.
+    const created = client ? createJob(db, client.id, title) : createDraftJob(db).job;
+    db.prepare("UPDATE hana_handoffs SET new_job_id = ? WHERE issue_id = ? AND kind IN ('redesign', 'rebuild')").run(created.id, row.issue_id);
+    addEvent(db, created.id, "hana", "redesign", `Job started from Hana's redesign task for "${row.workflow_name}".`);
+    return created;
+  })();
+  return { jobId: job.id, title: job.title, clientName: getClient(db, job.client_id)?.name ?? null, existed: false, brief };
 }

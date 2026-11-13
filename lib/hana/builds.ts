@@ -14,8 +14,8 @@ export interface BuildLink {
   clientSlug: string;
   jobId: string;
   jobTitle: string;
-  /** The job's main workflow, or the error workflow built with it. */
-  part: "main" | "error_workflow";
+  /** The job's main workflow, the error workflow built with it, or the job's [TEST] copy (Rosa's test run). */
+  part: "main" | "error_workflow" | "test_copy";
 }
 
 /** Every workflow the office has pushed to n8n, keyed by its n8n id. */
@@ -30,14 +30,19 @@ export function officeBuilds(db: DB): Map<string, BuildLink> {
   const out = new Map<string, BuildLink>();
   for (const r of rows) {
     let n8n: { workflowId?: string | null; errorWorkflowId?: string | null } | undefined;
+    let testRun: { workflowId?: string | null } | undefined;
     try {
-      n8n = (JSON.parse(r.state_json) as { n8n?: typeof n8n }).n8n;
+      const state = JSON.parse(r.state_json) as { n8n?: typeof n8n; testRun?: typeof testRun };
+      n8n = state.n8n;
+      testRun = state.testRun;
     } catch {
       continue;
     }
     const link = { clientId: r.client_id, clientName: r.client_name, clientSlug: r.slug, jobId: r.job_id, jobTitle: r.title };
     if (n8n?.workflowId) out.set(String(n8n.workflowId), { ...link, part: "main" });
     if (n8n?.errorWorkflowId) out.set(String(n8n.errorWorkflowId), { ...link, part: "error_workflow" });
+    // The job's test copy: its problems belong to the same client and job, but it is not one of the delivered workflows.
+    if (testRun?.workflowId && !out.has(String(testRun.workflowId))) out.set(String(testRun.workflowId), { ...link, part: "test_copy" });
   }
   return out;
 }
@@ -191,4 +196,48 @@ export interface IssueContext {
   credentials?: Array<{ type: string; name: string }>;
   /** Other workflows that use the same saved login. */
   sharedWith?: string[];
+  /** The app the step talks to, read from the step itself ("Slack", "Notion", "api.stripe.com"). */
+  service?: string;
+  /** The run ended at this step, but the cause is the card's step, further upstream. */
+  endedAt?: string;
+  /** From the step that caused it to the step where the run ended. */
+  path?: string[];
+  rootCause?: "switched_off" | "failed" | "hidden_error";
+  /** n8n's execution mode of the run (trigger, webhook, manual, retry, integrated, error...). */
+  runMode?: string;
+  /** A switched-off step that the office's test rules switch off on purpose in a [TEST] copy. */
+  offOnPurpose?: boolean;
+  /** The step needs a saved login and has none attached. */
+  noLogin?: boolean;
+  /** Where in the step the trouble is (placeholders, empty fields). */
+  fields?: string[];
+  /** Every step the card is about, when it covers more than one. */
+  steps?: string[];
+}
+
+// ---------- the app a step talks to ----------
+
+/**
+ * A readable name for the app a step talks to, worked out from the step
+ * itself: the address of an HTTP Request, or the step's type. No list of apps
+ * is kept, so any app n8n supports (or adds later) gets a name. Null for
+ * steps that talk to no app (Set, IF, Code...).
+ */
+export function serviceName(node: { type?: unknown; parameters?: unknown; credentials?: unknown } | undefined | null): string | null {
+  if (!node) return null;
+  const type = String(node.type ?? "");
+  const params = (node.parameters ?? {}) as Record<string, unknown>;
+  if (type === "n8n-nodes-base.httpRequest") {
+    const url = String(params.url ?? "").replace(/^=/, "");
+    const host = /^https?:\/\/([^/\s?#{}]+)/i.exec(url)?.[1];
+    return host ? host.replace(/^www\./, "") : null;
+  }
+  const hasLogin = Object.keys((node.credentials as object | undefined) ?? {}).length > 0;
+  const ai = type.startsWith("@n8n/n8n-nodes-langchain.");
+  if (!hasLogin && !ai) return null;
+  const raw = type.split(".").pop() ?? "";
+  const bare = raw.replace(/^(lmChat|lm|embeddings|memory|vectorStore|outputParser|tool|retriever|document)(?=[A-Z])/, "").replace(/(Trigger|Tool|Api)$/, "");
+  if (!bare || (ai && !hasLogin && bare === raw)) return null;
+  const words = bare.replace(/([a-z0-9])([A-Z])/g, "$1 $2").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : null;
 }

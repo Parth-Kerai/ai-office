@@ -61,6 +61,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string; ac
         extra = { recheck: await recheckIssue(db, id, n8nFromEnv()) };
         break;
       case "ignore":
+        // "Known / ignore": the card is put away and stays away, even when the problem is seen again.
         updateIssue(db, id, { status: "ignored", resolved_how: "ignored" });
         break;
       case "reopen":
