@@ -77,7 +77,7 @@ export function Sway({ children, amp = 0.03, speed = 0.6, seed = 0, at, rot }: {
 export function Steam({ at, scale = 1 }: { at: V3; scale?: number }) {
   const ref = useRef<THREE.Group>(null);
   const { still } = useEnv();
-  const mats = useMemo(() => [0, 1, 2].map(() => new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide })), []);
+  const mats = useMemo(() => [0, 1, 2].map(() => new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide })), []);
   useFrame(({ clock }) => {
     const g = ref.current;
     if (!g) return;
@@ -85,14 +85,14 @@ export function Steam({ at, scale = 1 }: { at: V3; scale?: number }) {
       const t = still ? 0.4 + i * 0.2 : (clock.elapsedTime * 0.22 + i / 3) % 1;
       child.position.set(Math.sin(t * 6 + i * 2) * 0.012, t * 0.16, Math.cos(t * 5 + i) * 0.008);
       child.scale.setScalar(0.6 + t * 1.3);
-      (child as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>).material.opacity = 0.26 * Math.sin(t * Math.PI);
+      (child as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>).material.opacity = 0.13 * Math.sin(t * Math.PI);
     });
   });
   return (
     <group ref={ref} position={at} scale={scale}>
       {[0, 1, 2].map((i) => (
         <mesh key={i} material={mats[i]} rotation={[0, i * 1.1, 0]}>
-          <planeGeometry args={[0.03, 0.07]} />
+          <circleGeometry args={[0.022, 10]} />
         </mesh>
       ))}
     </group>

@@ -74,7 +74,22 @@ export function Sky() {
     return g;
   }, []);
   const hills = useMemo(() => [hillBand(50, 0, 9, 5), hillBand(44, 0, 6, 8), hillBand(38, 0, 3.6, 13)], []);
-  const hillMats = useMemo(() => [0, 1, 2].map(() => new THREE.MeshBasicMaterial({ side: THREE.BackSide, toneMapped: false })), []);
+  // Each band of hills fades into mist at its foot, like layers of an ink painting.
+  const hillMats = useMemo(
+    () =>
+      [9, 6, 3.6].map(
+        (top) =>
+          new THREE.ShaderMaterial({
+            side: THREE.BackSide,
+            toneMapped: false,
+            uniforms: { colour: { value: new THREE.Color() }, mist: { value: new THREE.Color() }, top: { value: top } },
+            vertexShader: "varying float y; void main(){ y = position.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+            fragmentShader:
+              "uniform vec3 colour; uniform vec3 mist; uniform float top; varying float y; void main(){ float t = smoothstep(-0.4, top * 0.85, y); gl_FragColor = vec4(mix(mist, colour, 0.18 + 0.82 * t), 1.0); \n#include <colorspace_fragment>\n }",
+          }),
+      ),
+    [],
+  );
   const cloudMat = useMemo(() => new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.92, depthWrite: false }), []);
   const cloudShapes = useMemo(() => {
     const rnd = seeded(23);
@@ -92,9 +107,10 @@ export function Sky() {
     dome.uniforms.horizon.value.set(light.skyHorizon);
     const dark = 1 - 0.78 * light.night;
     const tint = (base: string, toSky: number) => new THREE.Color(mixHex(base, light.skyHorizon, toSky)).multiplyScalar(dark);
-    hillMats[0].color.copy(tint(INK.indigo, 0.62));
-    hillMats[1].color.copy(tint("#4d7a5a", 0.42));
-    hillMats[2].color.copy(tint("#3f6f3c", 0.2));
+    hillMats[0].uniforms.colour.value.copy(tint(INK.indigo, 0.66));
+    hillMats[1].uniforms.colour.value.copy(tint("#55806a", 0.5));
+    hillMats[2].uniforms.colour.value.copy(tint("#4a7a4a", 0.3));
+    for (const m of hillMats) m.uniforms.mist.value.copy(tint("#ffffff", 0.82));
     cloudMat.color.copy(new THREE.Color(mixHex("#ffffff", light.skyHorizon, 0.32)).multiplyScalar(1 - 0.7 * light.night));
     cloudMat.opacity = 0.92 - 0.45 * light.night;
   }, [light, dome, hillMats, cloudMat]);

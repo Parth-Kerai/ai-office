@@ -22,15 +22,14 @@ export interface CameraSpot {
 
 /** Where the camera stands for each view, and what it looks at. */
 const VIEWS: Record<StudioView, CameraSpot> = {
-  room: { pos: [5.6, 4.4, 11.6], target: [0, 1.2, 0.2] },
-  maya: { pos: [0.62, 1.42, 1.02], target: [0, 1.2, -0.84] },
+  room: { pos: [4.7, 3.7, 11.2], target: [-0.1, 1.2, 0.7] },
+  maya: { pos: [0.85, 1.5, 1.5], target: [0.05, 1.14, -0.84] },
 };
 
 /** Where Maya sits (her chair), and the point above her head for her name label. */
 export const MAYA_SEAT: [number, number, number] = [0, 0, -0.96];
 const ANCHORS: Record<string, [number, number, number]> = {
-  maya: [0, 1.52, -0.96],
-  mayaMouth: [0.12, 1.2, -0.8],
+  maya: [0, 1.5, -0.96],
 };
 
 function CameraRig({ view, resetSignal, shiftPx, custom }: { view: StudioView; resetSignal: number; shiftPx: number; custom?: CameraSpot | null }) {
@@ -149,6 +148,7 @@ function AnchorSync({ els }: { els: RefObject<Record<string, HTMLElement | null>
 function FpsMeter({ onFps }: { onFps: (fps: number) => void }) {
   const s = useRef({ t: 0, n: 0 });
   useFrame((_, dt) => {
+    if (dt > 0.4) return; // a pause while the page loads or the tab is hidden is not a slow frame
     s.current.t += dt;
     s.current.n += 1;
     if (s.current.t >= 1) {
@@ -192,7 +192,7 @@ export default function StudioScene({ env, view, resetSignal, shiftPx, customCam
   return (
     <SceneBoundary onError={onFailed}>
       <Canvas
-        shadows="soft"
+        shadows="percentage"
         dpr={[1, 1.5]}
         gl={{ antialias: true, powerPreference: "high-performance" }}
         style={{ position: "absolute", inset: 0 }}
@@ -202,7 +202,7 @@ export default function StudioScene({ env, view, resetSignal, shiftPx, customCam
         aria-label="3D view of the reception room. Maya sits at the reception desk."
       >
         <EnvProvider value={env}>
-          <PerspectiveCamera makeDefault fov={34} near={0.1} far={170} position={VIEWS.room.pos} />
+          <PerspectiveCamera makeDefault fov={38} near={0.1} far={170} position={VIEWS.room.pos} />
           <CameraRig view={view} resetSignal={resetSignal} shiftPx={shiftPx} custom={customCam} />
           <Lights />
           <Sky />

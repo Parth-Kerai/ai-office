@@ -210,7 +210,7 @@ const POSES: Record<Mood, { left: ArmPose; right: ArmPose; headPitch: number; he
   idle: { left: { shoulder: -0.36, elbow: -1.64, turn: 0.3, hand: 0.5 }, right: { shoulder: -0.36, elbow: -1.64, turn: 0.3, hand: 0.5 }, headPitch: 0.1, headRoll: 0, smile: 0.35, brow: 0 },
   working: { left: { shoulder: -0.36, elbow: -1.66, turn: 0.24, hand: 0.52 }, right: { shoulder: -0.36, elbow: -1.66, turn: 0.24, hand: 0.52 }, headPitch: 0.2, headRoll: 0, smile: 0.15, brow: -0.1 },
   done: { left: { shoulder: -0.62, elbow: -2.25, turn: 0.5, hand: 0.1 }, right: { shoulder: -0.62, elbow: -2.25, turn: 0.5, hand: 0.1 }, headPitch: -0.06, headRoll: 0.05, smile: 1, brow: 0.5 },
-  problem: { left: { shoulder: -0.36, elbow: -1.64, turn: 0.3, hand: 0.5 }, right: { shoulder: -0.78, elbow: -2.52, turn: 0.62, hand: -0.2 }, headPitch: 0.12, headRoll: -0.14, smile: -0.6, brow: -1 },
+  problem: { left: { shoulder: -0.36, elbow: -1.64, turn: 0.3, hand: 0.5 }, right: { shoulder: -0.62, elbow: -2.5, turn: 1.05, hand: 0.25 }, headPitch: 0.1, headRoll: -0.1, smile: -0.6, brow: -1 },
 };
 
 export function PaperPerson({ at, look, mood, attention, onPick }: { at: V3; look: PersonLook; mood: Mood; attention: number; onPick?: () => void }) {

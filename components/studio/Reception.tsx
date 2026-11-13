@@ -158,12 +158,11 @@ function Shell() {
       <Box size={[0.14, ROOM.h, 0.14]} at={[X1, ROOM.h / 2, 1.9]} mat={post} />
       <Box size={[0.14, ROOM.h, 0.14]} at={[X1, ROOM.h / 2, Z1]} mat={post} />
 
-      {/* ----- beams: around the top, and two across the room ----- */}
+      {/* ----- beams: around the top, and one across the room (the front stays open to the viewer) ----- */}
       <Box size={[ROOM.w + 0.3, 0.2, 0.18]} at={[0, ROOM.h + 0.1, Z0]} mat={beam} />
       <Box size={[0.18, 0.2, ROOM.d + 0.3]} at={[X0, ROOM.h + 0.1, 0]} mat={beam} />
       <Box size={[0.18, 0.2, ROOM.d + 0.3]} at={[X1, ROOM.h + 0.1, 0]} mat={beam} />
       <Box size={[ROOM.w + 0.3, 0.18, 0.16]} at={[0, ROOM.h - 0.02, -1.2]} mat={beam} />
-      <Box size={[ROOM.w + 0.3, 0.18, 0.16]} at={[0, ROOM.h - 0.02, 1.4]} mat={beam} />
     </group>
   );
 }
@@ -390,10 +389,7 @@ function ServerRack() {
     for (let r = 0; r < 6; r++) for (let c = 0; c < 5; c++) items.push({ p: [-0.16 + c * 0.08, 0.3 + r * 0.19, 0.306], s: [0.03, 0.014, 0.006], color: (r * 5 + c) % 7 === 3 ? "#ffd27a" : "#7fe6b0" });
     return items;
   }, []);
-  const ledMat = useMemo(() => {
-    const m = glow("#ffffff", "screen", 2.4);
-    return m;
-  }, []);
+  const ledMat = useMemo(() => new THREE.MeshBasicMaterial({ color: "#ffffff", toneMapped: false }), []);
   return (
     <group position={[3.75, 0, -2.95]}>
       <Box size={[0.62, 1.45, 0.6]} at={[0, 0.725, 0]} mat={matte("#33363d", { roughness: 0.55 })} />
@@ -442,15 +438,17 @@ export function Reception({ accent, bonsaiGrowth }: { accent: string; bonsaiGrow
       {/* lanterns from the beams; two of them light the room in the evening */}
       <PaperLantern at={[-2.9, ROOM.h - 0.1, -1.2]} drop={0.3} />
       <PaperLantern at={[2.7, ROOM.h - 0.1, -1.2]} drop={0.42} size={0.9} tint="#ffcfa6" />
-      <PaperLantern at={[-3.3, ROOM.h - 0.1, 1.4]} drop={0.36} size={0.85} tint="#ffd9b8" />
-      <PaperLantern at={[3.3, ROOM.h - 0.1, 1.4]} drop={0.3} />
+      <PaperLantern at={[X0 + 0.5, ROOM.h, 2.0]} drop={0.46} size={0.85} tint="#ffd9b8" />
+      <Box size={[0.5, 0.06, 0.06]} at={[X0 + 0.3, ROOM.h + 0.03, 2.0]} mat={woodDark()} />
+      <PaperLantern at={[X1 - 0.5, ROOM.h, 0.6]} drop={0.4} />
+      <Box size={[0.5, 0.06, 0.06]} at={[X1 - 0.3, ROOM.h + 0.03, 0.6]} mat={woodDark()} />
       <LampLight at={[-2.4, 2.2, -0.6]} power={1} reach={9} />
       <LampLight at={[2.6, 2.2, -0.2]} power={1} reach={9} />
 
       {/* hanging plants that frame the desk, and a vine along the back beam */}
       <Kokedama at={[-1.25, ROOM.h - 0.1, -1.2]} drop={0.5} seed={1} />
       <Kokedama at={[1.3, ROOM.h - 0.1, -1.2]} drop={0.34} seed={2} />
-      <Kokedama at={[0.9, ROOM.h - 0.1, 1.4]} drop={0.3} seed={3} />
+      <Kokedama at={[2.05, ROOM.h - 0.1, -1.2]} drop={0.62} seed={3} />
       <VineRow from={[-0.5, ROOM.h - 0.1, -1.12]} to={[0.6, ROOM.h - 0.1, -1.12]} count={4} seed={7} min={0.18} max={0.4} />
 
       {/* floor plants in the corners */}

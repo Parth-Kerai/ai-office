@@ -67,6 +67,15 @@ How the code keeps them:
 ## Rebuilding a finished job
 `npm run rebuild:job -- <job id>` (`lib/rebuild.ts`, `scripts/rebuild-job.ts`): Kai builds the workflow of a done job again from the same brief, requirements and architecture, and Rosa checks it as in the pipeline's build step (her automatic checks first, at most 3 rounds). For when a building rule changed after delivery. It is a tool beside the pipeline: the job stays "done", nothing is pushed to n8n, the cost cap applies, and Omar, Priya and Leo are not rerun (say so to the owner: their documents may describe the old build). `--kai` / `--rosa` add an owner instruction to the job's notes.
 
+## 3D office (branch `3d-office` only)
+The owner's plan is `docs/SPEC-3D.md`; progress is in `docs/PROGRESS.md` ("3D office"). The owner's rules:
+- Phases A (building, 10 characters, chat and panel redesign: preview only, no live data), B (live data and movement), C (chat, jobs, settings and approvals inside the office). Stop after each phase for approval. Say roughly how big a phase is before starting it.
+- Visual and layout change only: nothing about how agents, the pipeline, test runs, push, packages, proposals, Hana, settings or the database work may change. All existing tests must pass.
+- The 2D office stays the default screen until the owner approves the 3D office as finished. No merge into `main` until the owner says so.
+- At least 30 frames per second on a normal Windows laptop: simple shapes, shared textures and materials (`components/studio/paper.ts`), instanced leaves. If a feature costs speed, simplify it and tell the owner.
+- Code: `components/studio/` (scene, room, plants, garden, sky, the papercraft person, the chat panel), `lib/studio/clock.ts` (Sydney sun and Japan's seasons: pure and tested), `app/preview/office/` (preview page and the design tokens in `studio.css`, all under `.studio-root`). The old `components/office3d/` is unused; removing it needs the owner's yes.
+- Check any visual change with screenshots of `/preview/office` (settings can be given in the address: `?time=22.5&season=winter&mood=done&view=maya&still`), not only with the typecheck.
+
 ## Workflow with the user
 - Build in phases (S, 1–6). After each phase: run tests, start the app, tell the user exactly how to try it, commit to git (`Phase N: <summary>`, never `.env`), then wait for "next".
 - Job output goes to `/projects/<client-slug>/<job-id>/` (gitignored).

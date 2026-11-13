@@ -4,6 +4,7 @@ import { useFrame } from "@react-three/fiber";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { Box, Cyl, Instances, Sway, type Item, type V3 } from "./bits";
+import { mixHex } from "@/lib/studio/clock";
 import { useEnv } from "./env";
 import { INK, glow, groundTexture, matte, paper, seeded } from "./paper";
 
@@ -36,21 +37,21 @@ export function SeasonTree({ at, scale = 1, seed = 1 }: { at: V3; scale?: number
     });
     const pads = branches.flatMap((b, i) => {
       const tip: V3 = [Math.sin(b.a) * Math.sin(b.tilt) * b.len, b.y + Math.cos(b.tilt) * b.len, Math.cos(b.a) * Math.sin(b.tilt) * b.len];
-      return [0, 1, 2].map((k) => ({
-        p: [tip[0] + (rnd() - 0.5) * 0.9, tip[1] + (rnd() - 0.3) * 0.5, tip[2] + (rnd() - 0.5) * 0.9] as V3,
-        s: [0.62 + rnd() * 0.4, 0.36 + rnd() * 0.2, 0.62 + rnd() * 0.4] as V3,
-        r: [rnd() * 0.5, rnd() * 3, rnd() * 0.5] as V3,
-        b: (i + k) % 2 === 0,
+      return [0, 1, 2, 3, 4, 5].map((k) => ({
+        p: [tip[0] + (rnd() - 0.5) * 1.3, tip[1] + (rnd() - 0.35) * 0.75, tip[2] + (rnd() - 0.5) * 1.3] as V3,
+        s: [0.4 + rnd() * 0.3, 0.17 + rnd() * 0.1, 0.4 + rnd() * 0.3] as V3,
+        r: [(rnd() - 0.5) * 0.5, rnd() * 3, (rnd() - 0.5) * 0.5] as V3,
+        tone: (i + k) % 3,
       }));
     });
-    pads.push({ p: [0, 3.3, 0], s: [0.9, 0.5, 0.9], r: [0, 0, 0], b: true });
+    for (let k = 0; k < 5; k++) pads.push({ p: [(rnd() - 0.5) * 1.1, 3.1 + rnd() * 0.5, (rnd() - 0.5) * 1.1], s: [0.5 + rnd() * 0.25, 0.2, 0.5 + rnd() * 0.25], r: [0, rnd() * 3, 0], tone: k % 3 });
     return { branches, pads };
   }, [seed]);
 
   const full = look.canopyFullness;
-  const padsA: Item[] = pads.filter((p) => p.b).map((p) => ({ p: p.p, r: p.r, s: p.s.map((v) => v * (0.25 + 0.75 * full)) as V3 }));
-  const padsB: Item[] = pads.filter((p) => !p.b).map((p) => ({ p: p.p, r: p.r, s: p.s.map((v) => v * (0.25 + 0.75 * full)) as V3 }));
-  const snowPads: Item[] = pads.map((p) => ({ p: [p.p[0], p.p[1] + 0.14 * p.s[1] + 0.1, p.p[2]] as V3, r: p.r, s: [p.s[0] * 0.8, 0.09, p.s[2] * 0.8] as V3 }));
+  const tones = [look.canopyA, look.canopyB, mixHex(look.canopyA, look.canopyB, 0.5)];
+  const leafPads: Item[] = pads.map((p) => ({ p: p.p, r: p.r, s: p.s.map((v) => v * (0.25 + 0.75 * full)) as V3, color: tones[p.tone] }));
+  const snowPads: Item[] = pads.filter((_, i) => i % 2 === 0).map((p) => ({ p: [p.p[0], p.p[1] + 0.5 * p.s[1], p.p[2]] as V3, r: p.r, s: [p.s[0] * 0.85, 0.07, p.s[2] * 0.85] as V3 }));
 
   return (
     <group position={at} scale={scale}>
@@ -64,12 +65,7 @@ export function SeasonTree({ at, scale = 1, seed = 1 }: { at: V3; scale?: number
         </group>
       ))}
       <Sway amp={0.012} speed={0.5} seed={seed}>
-        {full > 0.12 && (
-          <>
-            <Instances geometry={BLOB} material={paper(look.canopyA, { folded: true })} items={padsA} />
-            <Instances geometry={BLOB} material={paper(look.canopyB, { folded: true })} items={padsB} />
-          </>
-        )}
+        {full > 0.12 && <Instances geometry={BLOB} material={paper("#ffffff", { folded: true })} items={leafPads} />}
         {look.snow > 0.05 && (
           <group scale={[1, 0.4 + 0.6 * look.snow, 1]}>
             <Instances geometry={BLOB} material={paper("#ffffff", { folded: true })} items={snowPads} />
@@ -252,6 +248,18 @@ export function Garden() {
       s: [0.36 + rnd() * 0.1, 0.05, 0.3 + rnd() * 0.08],
     }));
   }, []);
+  const mossPatches = useMemo(() => {
+    const rnd = seeded(83);
+    return Array.from({ length: 26 }, (): Item => {
+      let x = 0;
+      let z = 0;
+      do {
+        x = (rnd() - 0.5) * 26;
+        z = (rnd() - 0.5) * 26;
+      } while ((Math.abs(x) < 5.2 && z > -4.2 && z < 5) || (Math.abs(x + 1.6) < 1.1 && z > 4));
+      return { p: [x, 0.0, z], r: [0, rnd() * 3, 0], s: [0.7 + rnd() * 1.1, 0.035, 0.5 + rnd() * 0.9] };
+    });
+  }, []);
   const shrubs = useMemo(() => {
     const rnd = seeded(71);
     const spots: [number, number][] = [[-6.2, 3.2], [-6.6, 0.4], [-6.3, -2.6], [6.4, -1.5], [6.6, 2.2], [-3.5, -5.6], [4.6, -5.4], [-4.6, 6.6], [5.6, 6.8], [0.9, 7.6]];
@@ -279,10 +287,16 @@ export function Garden() {
       <Instances geometry={ROCK} material={matte(INK.stone, { folded: true })} items={steps} receive />
       <Instances geometry={BLOB} material={paper(snowCover > 0.5 ? "#dfe8e2" : INK.matchaDeep, { folded: true })} items={shrubs} receive />
 
-      <Torii at={[-1.6, 0, 7.4]} />
-      <KoiPond at={[2.9, 0, 6.3]} />
-      <StoneLantern at={[5.2, 0, 5.0]} />
-      <StoneLantern at={[-3.9, 0, 5.4]} scale={0.85} />
+      {/* a pale gravel path from the gate to the step, and soft moss patches */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[-1.6, 0.008, 6.9]} receiveShadow material={matte("#cfc9b6", { roughness: 1 })}>
+        <planeGeometry args={[1.5, 5.2]} />
+      </mesh>
+      <Instances geometry={BLOB} material={paper(snowCover > 0.5 ? "#e6ece8" : INK.moss, { folded: true })} items={mossPatches} receive cast={false} />
+
+      <Torii at={[-1.6, 0, 6.6]} />
+      <KoiPond at={[2.7, 0, 6.2]} />
+      <StoneLantern at={[5.0, 0, 5.2]} />
+      <StoneLantern at={[-3.7, 0, 5.4]} scale={0.85} />
 
       <SeasonTree at={[1.7, 0, -6.4]} scale={1.25} seed={1} />
       <SeasonTree at={[-5.0, 0, -6.8]} scale={1.05} seed={2} />

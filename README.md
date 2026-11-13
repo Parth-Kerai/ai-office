@@ -230,4 +230,4 @@ n8n hosting and any apps the workflow uses are separate.
 - `CLAUDE.md` holds the project rules. `docs\SPEC.md` is the original specification and `docs\PROGRESS.md` is the build log with every decision.
 - Pipeline order is in `lib\orchestrator.ts`; allowed stage changes are in `lib\job-state.ts`. Every agent returns structured output validated by a Zod schema in `lib\schemas\`.
 - `lib\n8n-client.ts` is the only code that talks to n8n. Its accepted fields come from `knowledge\n8n-openapi.yml`.
-- An unfinished 3D office view is parked on the git branch `3d-office`.
+- The 3D office is being built on the git branch `3d-office` (plan: `docs\SPEC-3D.md`). On that branch, a preview with sample data is at http://127.0.0.1:3000/preview/office while the app runs. The normal 2D office stays the default screen. Its code is in `components\studio\`, `lib\studio\` and `app\preview\office\`.
