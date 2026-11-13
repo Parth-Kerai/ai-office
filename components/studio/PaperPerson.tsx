@@ -4,7 +4,9 @@ import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { memo, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { HairStyle, PersonLook } from "@/lib/studio/cast";
+import type { Motion } from "@/lib/studio/choreo";
 import { mixHex } from "@/lib/studio/clock";
+import type { Mood } from "@/lib/studio/live";
 import { Box, Cyl, Instances, StaticBatch, type Item, type V3 } from "./bits";
 import { useEnv } from "./env";
 import { INK, cut, ellipseShape, loft, matte, paper, shell, smoothRings, surfaceNormal, surfacePoint, type Ring } from "./paper";
@@ -15,9 +17,13 @@ import { INK, cut, ellipseShape, loft, matte, paper, shell, smoothRings, surface
  * style is the same everywhere. Parts that never move against each other are drawn as one piece.
  */
 
-export type Mood = "idle" | "working" | "done" | "problem";
+export type { Mood };
 
+/** Height of the hips above the floor: on the chair, and standing. */
 const SEAT_Y = 0.495;
+const STAND_Y = 0.895;
+/** One full walking cycle (two steps) covers this many metres. */
+const STRIDE = 1.3;
 const FRONT = Math.PI / 2;
 const HEAD_SCALE = 1.07;
 const HEAD_POWER = 2.25;
@@ -356,6 +362,9 @@ const curlsFor = (build: Build) =>
 /** Joint angles of the right arm (the left arm mirrors them): shoulder pitch, elbow bend, turn, roll, hand tilt. */
 interface Arm { p: number; e: number; t: number; r: number; h: number }
 type PoseName = "rest" | "type" | "cheer" | "chin" | "grab" | "sip" | "water";
+/** Standing: arms loose at the sides, or both hands holding the job folder in front. */
+const ARM_LOOSE: Arm = { p: 0, e: -0.32, t: 0, r: 0.1, h: 0.1 };
+const ARM_CARRY: Arm = { p: -0.42, e: -1.72, t: -0.5, r: 0.28, h: 0.25 };
 // Worked out so the hand lands where it should: on the keys, under the chin, at the lips, over the desk plant.
 const ARM: Record<Build, Record<PoseName, Arm>> = {
   slim: {
@@ -405,10 +414,12 @@ export interface PaperPersonProps {
   attention: number;
   /** Preview: do one of the idle habits now instead of waiting for it. `n` goes up by one for each request. */
   act?: { kind: "sip" | "water"; n: number };
+  /** While the person is away from the desk, `walk.m` says where they are. Read every frame; null means seated. */
+  walk?: { m: Motion | null };
   onPick?: () => void;
 }
 
-export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention, act, onPick }: PaperPersonProps) {
+export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention, act, walk, onPick }: PaperPersonProps) {
   const { look: season, still } = useEnv();
   const warm = season.warmClothes;
   const longSleeves = warm >= 0.3;
@@ -482,6 +493,9 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
 
   // ----- moving parts -----
   const rootRef = useRef<THREE.Group>(null);
+  const deskRef = useRef<THREE.Group>(null);
+  const hipsRef = useRef<THREE.Group>(null);
+  const legRefs = useRef<Record<string, THREE.Group | null>>({});
   const torsoRef = useRef<THREE.Group>(null);
   const headRef = useRef<THREE.Group>(null);
   const detailRef = useRef<THREE.Group>(null);
@@ -497,6 +511,7 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
     L: { ...ARM[build].rest }, R: { ...ARM[build].rest }, smile: 0.35, brow: 0, pitch: 0.03, yaw: 0, roll: 0,
     blinkAt: 1.5 + (seedN % 30) / 10, blink: 0, lookUntil: 0, glanceAt: 4 + (seedN % 50) / 10, glance: 0, moodSince: 0, lastMood: mood as Mood, t: (seedN % 70) / 10,
     act: null as null | { kind: "sip" | "water"; since: number }, nextSip: 9 + (seedN % 23), nextWater: 30 + (seedN % 47),
+    stand: 0, heading: 0, stride: 0, lastX: at[0], lastZ: at[2], wasNear: true,
   });
   useEffect(() => {
     if (attention > 0) state.current.lookUntil = state.current.t + 3.2;
@@ -517,10 +532,52 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
     const dt = Math.min(dtRaw, 0.05);
     s.t += dt;
     const t = s.t;
+
+    // ----- where the person is: on the chair, or somewhere on the way to fetch the job -----
+    const mv = walk?.m ?? null;
+    const px = mv ? mv.pos[0] : at[0];
+    const py = mv ? mv.pos[1] : at[1];
+    const pz = mv ? mv.pos[2] : at[2];
+    const standTo = mv ? mv.stand : 0;
+    s.stand += (standTo - s.stand) * (1 - Math.exp(-dt * 14));
+    const up = s.stand;
+    // turn towards the way of travel by the shorter side
+    let turn = (mv ? mv.heading : 0) - s.heading;
+    while (turn > Math.PI) turn -= Math.PI * 2;
+    while (turn < -Math.PI) turn += Math.PI * 2;
+    s.heading += turn * (1 - Math.exp(-dt * 9));
+    const speed = Math.hypot(px - s.lastX, pz - s.lastZ) / Math.max(dt, 0.001);
+    s.lastX = px;
+    s.lastZ = pz;
+    s.stride += ((speed > 0.3 ? 1 : 0) - s.stride) * (1 - Math.exp(-dt * 8));
+    const cycle = mv ? (mv.walked / STRIDE) * Math.PI * 2 : 0;
+    root.position.set(px, py, pz);
+    root.rotation.y = s.heading;
+    if (hipsRef.current) hipsRef.current.position.y = SEAT_Y + (STAND_Y - SEAT_Y) * up + Math.abs(Math.cos(cycle)) * 0.022 * s.stride * up;
+    for (const [side, sign] of [["L", 1], ["R", -1]] as const) {
+      // seated: thigh forward, shin down. Walking: the thigh swings, the knee bends as the leg comes forward.
+      const swing = Math.sin(cycle) * sign;
+      const lift = Math.max(0, Math.cos(cycle) * sign);
+      const hip = legRefs.current[`${side}h`];
+      const knee = legRefs.current[`${side}k`];
+      if (hip) hip.rotation.x = -Math.PI / 2 * (1 - up) + -0.5 * swing * s.stride * up;
+      if (knee) knee.rotation.x = (Math.PI / 2) * (1 - up) + (0.1 + 0.85 * lift ** 1.4) * s.stride * up;
+    }
+    const away = up > 0.5;
+
     // Far away (the whole-floor view), the small face pieces are not drawn and little is animated.
-    const dist = camera.position.distanceTo(tmp.v.set(at[0], at[1] + 1.1, at[2]));
+    const dist = camera.position.distanceTo(tmp.v.set(px, py + 1.1, pz));
     const near = dist < 17;
     if (detailRef.current) detailRef.current.visible = near;
+    if (near !== s.wasNear) {
+      // Far away, arms and legs stop casting shadows (body and head still do): nobody can tell, and it is much less work.
+      s.wasNear = near;
+      for (const limb of [arm.current.Ls, arm.current.Rs, legRefs.current.Lh, legRefs.current.Rh]) {
+        limb?.traverse((o) => {
+          if ((o as THREE.Mesh).isMesh) o.castShadow = near;
+        });
+      }
+    }
     if (s.lastMood !== mood) {
       s.lastMood = mood;
       s.moodSince = t;
@@ -537,7 +594,8 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
     if (cheer > 0) right = left = P.cheer;
     let hold = 0; // 0 = the cup / can stands on the desk, 1 = it is in the hand
     let tilt = 0;
-    if (mood === "idle" && near && !still && !s.act) {
+    if (away) s.act = null;
+    if (mood === "idle" && near && !still && !s.act && !mv) {
       if (t > s.nextSip) s.act = { kind: "sip", since: t };
       else if (t > s.nextWater) s.act = { kind: "water", since: t };
     }
@@ -556,24 +614,27 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
         s.act = null;
       }
     }
+    if (away) right = left = mv?.carrying ? ARM_CARRY : ARM_LOOSE;
     for (const key of ["p", "e", "t", "r", "h"] as const) {
       s.R[key] += (right[key] - s.R[key]) * k;
       s.L[key] += (left[key] - s.L[key]) * k;
     }
+    // loose arms swing against the legs
+    const armSwing = away && !mv?.carrying ? Math.sin(cycle) * 0.42 * s.stride : 0;
 
     // ----- body -----
     const breath = still ? 0 : Math.sin(t * 1.25);
     if (torsoRef.current) {
       torsoRef.current.scale.set(1 + breath * 0.004, 1 + breath * 0.007, 1 + breath * 0.012);
-      torsoRef.current.rotation.x = 0.03 + (mood === "working" ? 0.035 : 0);
+      torsoRef.current.rotation.x = away ? 0.05 * s.stride : 0.03 + (mood === "working" ? 0.035 : 0);
     }
-    const typing = mood === "working" && !still;
+    const typing = mood === "working" && !still && !away;
     const bounce = cheer * Math.abs(Math.sin(t * 9)) * 0.22;
     for (const [side, sign, a] of [["L", -1, s.L], ["R", 1, s.R]] as const) {
       const sh = arm.current[`${side}s`];
       const el = arm.current[`${side}e`];
       const ha = arm.current[`${side}h`];
-      if (sh) sh.rotation.set(a.p - bounce, sign * a.t, sign * (a.r + breath * 0.004));
+      if (sh) sh.rotation.set(a.p - bounce + armSwing * sign, sign * a.t, sign * (a.r + breath * 0.004));
       if (el) el.rotation.x = a.e - bounce * 0.6;
       const pour = side === "R" && s.act?.kind === "water" ? tilt * 0.9 : 0;
       if (ha) ha.rotation.set(a.h + (typing ? Math.max(0, Math.sin(t * (sign > 0 ? 13 : 11) + sign)) * 0.2 : 0), 0, -sign * 0.1 - pour);
@@ -582,10 +643,11 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
     // ----- the cup and the watering can: on the desk, or carried by the right hand -----
     const hand = arm.current.Rh;
     if (hand) {
+      const desk = deskRef.current ?? root;
       hand.updateWorldMatrix(true, false);
-      root.updateWorldMatrix(true, false);
+      desk.updateWorldMatrix(true, false);
       tmp.w.set(0.0, -0.085, 0.03).applyMatrix4(hand.matrixWorld);
-      root.worldToLocal(tmp.w);
+      desk.worldToLocal(tmp.w);
       const carry = (obj: THREE.Group | null, rest: V3, held: boolean, lean: V3, grip: V3 = [0, 0, 0]) => {
         if (!obj) return;
         obj.visible = near;
@@ -611,7 +673,8 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
       const camPitch = THREE.MathUtils.clamp(-Math.atan2(tmp.v.y - 0.1, Math.hypot(tmp.v.x, tmp.v.z)), -0.4, 0.3);
       let yaw = camYaw * 0.3; // always turned a little towards the visitor, so the face can be seen
       let pitch = target.headPitch + camPitch * 0.25;
-      if (looking) { yaw = camYaw; pitch = camPitch; }
+      if (away && !looking) { yaw = 0; pitch = 0.02; } // walking: eyes on the way
+      else if (looking) { yaw = camYaw; pitch = camPitch; }
       else if (sipping) { yaw = 0; pitch = -0.14; }
       else if (s.act?.kind === "water") { yaw = 0.45; pitch = 0.2; } // she watches the plant
       else if (!still && near) {
@@ -734,9 +797,23 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
 
   const trousers = paper(look.trousers, { folded: true });
   const gold = matte(INK.gold, { roughness: 0.35 });
+  const leg = (side: "L" | "R") => (
+    <group position={[(side === "L" ? -1 : 1) * 0.088, 0.0625, 0]} rotation={[-Math.PI / 2, 0, 0]} ref={(g) => void (legRefs.current[`${side}h`] = g)}>
+      <StaticBatch>
+        <Box size={[0.135, 0.43, 0.125]} at={[0, -0.215, 0]} mat={trousers} />
+      </StaticBatch>
+      <group position={[0, -0.43, 0]} rotation={[Math.PI / 2, 0, 0]} ref={(g) => void (legRefs.current[`${side}k`] = g)}>
+        <StaticBatch>
+          <Box size={[0.11, 0.5, 0.115]} at={[0, -0.25, 0]} mat={trousers} />
+          <Box size={[0.095, 0.055, 0.21]} at={[0, -0.515, 0.045]} mat={trousers} />
+        </StaticBatch>
+      </group>
+    </group>
+  );
   return (
-    <group ref={rootRef} position={at} onClick={pick} onPointerOver={hover(true)} onPointerOut={hover(false)}>
-      {/* the tea cup and the little watering can */}
+    <>
+    {/* the tea cup and the little watering can stay on the desk when the person walks away */}
+    <group ref={deskRef} position={at}>
       <group ref={cupRef} position={CUP_REST}>
         <Cyl d={0.07} h={0.065} at={[0, 0.033, 0]} mat={paper("#f3efe6")} />
         <Cyl d={0.058} h={0.004} at={[0, 0.062, 0]} mat={matte("#9fb86a")} cast={false} />
@@ -748,17 +825,12 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
           <torusGeometry args={[0.028, 0.006, 5, 10, Math.PI]} />
         </mesh>
       </group>
+    </group>
 
-      <group position={[0, SEAT_Y, 0]}>
-        <StaticBatch>
-          {[-1, 1].map((s) => (
-            <group key={s}>
-              <Box size={[0.135, 0.125, 0.43]} at={[s * 0.088, 0.062, 0.2]} mat={trousers} />
-              <Box size={[0.11, 0.44, 0.115]} at={[s * 0.088, -0.215, 0.375]} mat={trousers} />
-              <Box size={[0.095, 0.055, 0.21]} at={[s * 0.088, -0.462, 0.42]} mat={matte("#2a2320")} />
-            </group>
-          ))}
-        </StaticBatch>
+    <group ref={rootRef} position={at} onClick={pick} onPointerOver={hover(true)} onPointerOut={hover(false)}>
+      <group ref={hipsRef} position={[0, SEAT_Y, 0]}>
+        {leg("L")}
+        {leg("R")}
 
         <group ref={torsoRef}>
           <StaticBatch version={`${jacket}:${scarf}`}>
@@ -909,5 +981,6 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
         </group>
       </group>
     </group>
+    </>
   );
 });

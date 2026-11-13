@@ -5,6 +5,7 @@ import { memo, useMemo } from "react";
 import * as THREE from "three";
 import type { AgentId } from "@/config/agents";
 import { FOOTPRINT, ROOMS, ROOM_BY_ID, SAM_Y, TERRACE_Y } from "@/lib/studio/building";
+import { WALK } from "@/lib/studio/paths";
 import { Box, StaticBatch } from "./bits";
 import { KoiPond, SeasonTree, StoneLantern } from "./Garden";
 import { Fern } from "./Greenery";
@@ -36,7 +37,7 @@ function Decks() {
   const { x0, x1, z0, z1 } = FOOTPRINT;
   const frontZ0 = -6.9;
   const frontD = z1 - frontZ0;
-  const terrZ1 = -7.3;
+  const terrZ1 = WALK.terraceEdge; // the terrace reaches a metre past the rooms: its walkway
   const terrD = terrZ1 - z0;
   const sam = ROOM_BY_ID.sam;
   const gaps = [-10.5, -3.5, 3.5, 10.5];
@@ -50,12 +51,14 @@ function Decks() {
       <Box size={[35.4, TERRACE_Y + 0.28, terrD]} at={[0, (TERRACE_Y - 0.28) / 2, z0 + terrD / 2]} mat={floorMat(35.4, terrD)} cast={false} />
       <Box size={[35.5, TERRACE_Y + 0.3, 0.1]} at={[0, (TERRACE_Y - 0.28) / 2, terrZ1 + 0.03]} mat={woodDark()} />
       {gaps.map((x) => (
-        <Steps key={x} at={[x, 0, terrZ1 + 0.22 + 0.34 * 2]} w={1.5} rise={TERRACE_Y} />
+        <Steps key={x} at={[x, 0, terrZ1 + 0.17 + 0.34 * 2]} w={1.5} rise={TERRACE_Y} />
       ))}
       {/* Sam's platform, a storey step above the floor, with stairs at the front */}
       <Box size={[sam.w + 0.5, SAM_Y, sam.d + 0.5]} at={[sam.x, SAM_Y / 2, sam.z]} mat={floorMat(sam.w + 0.5, sam.d + 0.5)} />
       <Box size={[sam.w + 0.56, SAM_Y - 0.02, 0.08]} at={[sam.x, SAM_Y / 2 - 0.02, sam.z + sam.d / 2 + 0.27]} mat={woodDark()} />
-      <Steps at={[sam.x - 2.3, 0, sam.z + sam.d / 2 + 0.27 + 0.34 * 4]} w={1.3} rise={SAM_Y} />
+      <Steps at={[WALK.samStairs.x, 0, sam.z + sam.d / 2 + 0.27 + 0.34 * 4]} w={1.3} rise={SAM_Y} />
+      {/* the landing at the foot of Sam's stairs */}
+      <Box size={[2.9, 0.28, 1.4]} at={[WALK.samStairs.x - 0.25, -0.14, z1 + 0.62]} mat={floorMat(2.9, 1.4)} cast={false} />
     </StaticBatch>
   );
 }
@@ -83,7 +86,7 @@ function Courtyard() {
         ))}
         {/* stepping stones across the courtyard paths */}
         {[-10.5, -3.5, 3.5, 10.5].flatMap((x) =>
-          [-4.6, -5.3, -6.0].map((z, k) => (
+          [-4.55, -5.15].map((z, k) => (
             <mesh key={`${x}:${z}`} geometry={ROCK} position={[x + (k - 1) * 0.12, 0.02, z]} scale={[0.34, 0.035, 0.28]} rotation={[0, k * 1.3, 0]} material={matte(INK.stone, { folded: true })} receiveShadow />
           )),
         )}

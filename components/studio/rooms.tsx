@@ -213,8 +213,8 @@ export function BuildWorkshop({ room, accent }: RoomProps) {
   const x0 = -room.w / 2;
   return (
     <Base room={room} accent={accent} back="plaster" left="shoji">
-      <Screen at={[0, 1.8, z0 + 0.03]} w={1.6} h={1.0} kind="nodes" />
-      <Screen at={[-1.85, 1.78, z0 + 0.03]} w={0.9} h={0.56} kind="runs" />
+      <Screen at={[0, 1.8, z0 + 0.03]} w={1.6} h={1.0} kind="live-nodes" />
+      <Screen at={[-1.85, 1.78, z0 + 0.03]} w={0.9} h={0.56} kind="live-watch" />
       <Screen at={[1.85, 1.78, z0 + 0.03]} w={0.9} h={0.56} kind="checks" />
       <Box size={[4.6, 0.02, 0.03]} at={[0, 1.2, z0 + 0.05]} mat={glow("#cfe8a8", "lamp", 2)} cast={false} />
       <NodeHologram at={[0, room.h + 0.85, -0.6]} />
@@ -487,7 +487,7 @@ export function ProposalRoom({ room, accent }: RoomProps) {
 
       {/* the presentation screen on an easel */}
       <group position={[2.3, 0, -1.3]} rotation={[0, -0.55, 0]}>
-        <Screen at={[0, 1.45, 0]} w={1.15} h={0.72} kind="cost" />
+        <Screen at={[0, 1.45, 0]} w={1.15} h={0.72} kind="live-cost" />
         <Box size={[0.05, 1.9, 0.05]} at={[-0.45, 0.95, -0.08]} rot={[0.08, 0, 0]} mat={wood()} />
         <Box size={[0.05, 1.9, 0.05]} at={[0.45, 0.95, -0.08]} rot={[0.08, 0, 0]} mat={wood()} />
         <Box size={[1.0, 0.05, 0.08]} at={[0, 1.04, 0]} mat={wood()} />
@@ -505,9 +505,9 @@ export function ManagersOffice({ room, accent }: RoomProps) {
   return (
     <Base room={room} accent={accent} back="plaster" left="glass" deskW={2.2}>
       {/* the wall of live screens: jobs, cost, recent runs */}
-      <Screen at={[-1.75, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="jobs" />
-      <Screen at={[0, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="cost" />
-      <Screen at={[1.75, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="runs" />
+      <Screen at={[-1.75, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="live-jobs" />
+      <Screen at={[0, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="live-cost" />
+      <Screen at={[1.75, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="live-watch" />
       <Box size={[5.0, 0.02, 0.03]} at={[0, 1.24, z0 + 0.05]} mat={glow("#cfe8a8", "lamp", 2)} cast={false} />
       <VineRow from={[-2.4, 2.4, z0 + 0.08]} to={[2.4, 2.4, z0 + 0.08]} count={6} seed={81} min={0.12} max={0.3} />
 
@@ -530,8 +530,8 @@ export function ManagersOffice({ room, accent }: RoomProps) {
       ))}
 
       {/* cushions for visitors */}
-      <Box size={[0.5, 0.07, 0.5]} at={[-1.9, 0.04, 1.3]} rot={[0, 0.2, 0]} mat={paper(INK.sakuraDeep, { folded: true })} />
-      <Box size={[0.5, 0.07, 0.5]} at={[-1.2, 0.04, 1.75]} rot={[0, -0.3, 0]} mat={paper(INK.indigo, { folded: true })} />
+      <Box size={[0.5, 0.07, 0.5]} at={[0.7, 0.04, 1.75]} rot={[0, 0.2, 0]} mat={paper(INK.sakuraDeep, { folded: true })} />
+      <Box size={[0.5, 0.07, 0.5]} at={[1.5, 0.04, 2.0]} rot={[0, -0.3, 0]} mat={paper(INK.indigo, { folded: true })} />
       <TallPlant at={[2.45, 0, -2.35]} height={1.6} seed={83} potColor={INK.indigo} />
       {/* her clipboard */}
       <OnDesk room={room}>
@@ -619,8 +619,8 @@ export function RepairWorkshop({ room, accent, alert }: RoomProps & { alert: Han
           <Box size={[0.36, 0.05, 0.02]} at={[1.02, -0.35, 0.04]} mat={steel} />
           <Box size={[0.05, 0.36, 0.02]} at={[0.86, -0.2, 0.04]} mat={steel} />
         </group>
-        <Screen at={[1.75, 1.95, z0 + 0.03]} w={0.85} h={0.53} kind="runs" />
-        <Screen at={[1.75, 1.32, z0 + 0.03]} w={0.85} h={0.53} kind="status" />
+        <Screen at={[1.75, 1.95, z0 + 0.03]} w={0.85} h={0.53} kind="live-watch" />
+        <Screen at={[1.75, 1.32, z0 + 0.03]} w={0.85} h={0.53} kind="live-team" />
         {/* the room's status light: green, amber or red with Hana's open problems */}
         <Box size={[room.w - 0.6, 0.035, 0.03]} at={[0, 0.56, z0 + 0.05]} mat={status} cast={false} />
         <Box size={[1.78, 0.02, 0.03]} at={[room.seat[0], 0.65, room.seat[1] + 1.03]} mat={status} cast={false} />

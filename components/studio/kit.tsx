@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import * as THREE from "three";
 import { Box, Cyl, type V3 } from "./bits";
 import { Fern, PlanterRow, Pot, Vine, VineRow } from "./Greenery";
+import { LIVE_KINDS, liveScreenMat, type LiveKind } from "./liveScreens";
 import { dataGlassMat, glassMat, mossMat, panelTexture, screenMat, sheetMat, type PanelKind } from "./mats";
 import { INK, glow, loft, matte, paper, screenTexture, seeded, type ScreenKind } from "./paper";
 
@@ -40,9 +41,11 @@ export function Shoji({ at, rotY = 0, w, h, cols = 4, rows = 6 }: { at: V3; rotY
 
 const OLD_KINDS = ["status", "chart", "nodes", "welcome"];
 
-/** A wall screen in a slim dark frame. */
-export function Screen({ at, rotY = 0, w = 0.62, h = 0.4, kind }: { at: V3; rotY?: number; w?: number; h?: number; kind: ScreenKind | PanelKind }) {
-  const mat = OLD_KINDS.includes(kind) ? glow(INK.screen, "screen", 0.9, screenTexture(kind as ScreenKind)) : screenMat(kind as PanelKind);
+/** A wall screen in a slim dark frame. The "live-" kinds show what is really going on in the office. */
+export function Screen({ at, rotY = 0, w = 0.62, h = 0.4, kind }: { at: V3; rotY?: number; w?: number; h?: number; kind: ScreenKind | PanelKind | LiveKind }) {
+  const mat = (LIVE_KINDS as string[]).includes(kind)
+    ? liveScreenMat(kind as LiveKind)
+    : OLD_KINDS.includes(kind) ? glow(INK.screen, "screen", 0.9, screenTexture(kind as ScreenKind)) : screenMat(kind as PanelKind);
   return (
     <group position={at} rotation={[0, rotY, 0]}>
       <Box size={[w + 0.05, h + 0.05, 0.03]} at={[0, 0, 0]} mat={matte("#2b2b30")} />

@@ -7,11 +7,14 @@ import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { AGENTS, type AgentId } from "@/config/agents";
 import { OVERVIEW, ROOM_BY_ID, introAt, labelOf, seatOf, type CameraSpot } from "@/lib/studio/building";
+import type { SceneFeed } from "@/lib/studio/live";
 import { CAST } from "@/lib/studio/cast";
 import { keyLightDirection } from "@/lib/studio/clock";
 import { Building } from "./Building";
+import { Choreographer, type Walkers } from "./Choreo";
 import { EnvProvider, useEnv, type StudioEnv } from "./env";
 import { Garden } from "./Garden";
+import { drawLiveScreens } from "./liveScreens";
 import { INK, driveGlow } from "./paper";
 import { PaperPerson, type Mood } from "./PaperPerson";
 import type { HanaAlert } from "./rooms";
@@ -173,14 +176,17 @@ function LampPool({ focus }: { focus: AgentId | null }) {
 }
 
 /** Keeps DOM labels glued to their people in the scene. */
-function AnchorSync({ els }: { els: RefObject<Record<string, HTMLElement | null>> }) {
+function AnchorSync({ els, walkers }: { els: RefObject<Record<string, HTMLElement | null>>; walkers: Walkers }) {
   const v = useMemo(() => new THREE.Vector3(), []);
   const points = useMemo(() => AGENTS.map((a) => ({ id: a.id, at: labelOf(a.id) })), []);
   useFrame(({ camera, size }) => {
     for (const p of points) {
       const el = els.current?.[p.id];
       if (!el) continue;
-      v.set(p.at[0], p.at[1], p.at[2]);
+      // the label follows a person who is walking, and rises when they stand
+      const m = walkers[p.id].m;
+      if (m) v.set(m.pos[0], m.pos[1] + 1.52 + 0.4 * m.stand, m.pos[2]);
+      else v.set(p.at[0], p.at[1], p.at[2]);
       const dist = camera.position.distanceTo(v);
       v.project(camera);
       const px = ((v.x + 1) / 2) * size.width;
@@ -262,13 +268,13 @@ const SkyOnce = memo(Sky);
 const GardenOnce = memo(Garden);
 
 /** All ten people. Each is redrawn only when their own state changes. */
-const People = memo(function People({ moods, attention, habit, onPickAgent }: { moods: Record<AgentId, Mood>; attention: Partial<Record<AgentId, number>>; habit: Habit | null; onPickAgent: (id: AgentId) => void }) {
+const People = memo(function People({ moods, attention, habit, walkers, onPickAgent }: { moods: Record<AgentId, Mood>; attention: Partial<Record<AgentId, number>>; habit: Habit | null; walkers: Walkers; onPickAgent: (id: AgentId) => void }) {
   const picks = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, () => onPickAgent(a.id)])) as Record<AgentId, () => void>, [onPickAgent]);
   const seats = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, seatOf(a.id)])) as Record<AgentId, [number, number, number]>, []);
   return (
     <>
       {AGENTS.map((a) => (
-        <PaperPerson key={a.id} at={seats[a.id]} look={CAST[a.id]} mood={moods[a.id]} attention={attention[a.id] ?? 0} act={habit?.id === a.id ? habit : undefined} onPick={picks[a.id]} />
+        <PaperPerson key={a.id} at={seats[a.id]} look={CAST[a.id]} mood={moods[a.id]} attention={attention[a.id] ?? 0} act={habit?.id === a.id ? habit : undefined} walk={walkers[a.id]} onPick={picks[a.id]} />
       ))}
     </>
   );
@@ -294,6 +300,10 @@ export interface StudioSceneProps {
   /** Play the opening glide through the gate. */
   intro: boolean;
   onIntroDone: () => void;
+  /** What the office shows: who does what, who has the job, what the wall screens say. Real or sample. */
+  feed: SceneFeed;
+  /** Changes when another job (or sample moment) is looked at: people and folders then jump into place. */
+  jobKey: string;
   moods: Record<AgentId, Mood>;
   attention: Partial<Record<AgentId, number>>;
   bonsaiGrowth: number;
@@ -306,6 +316,9 @@ export interface StudioSceneProps {
 }
 
 export default function StudioScene(p: StudioSceneProps) {
+  const walkers = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, { m: null }])) as Walkers, []);
+  // the wall screens are redrawn whenever what they show changes
+  useEffect(() => drawLiveScreens(p.feed), [p.feed]);
   return (
     <SceneBoundary onError={p.onFailed}>
       <Canvas
@@ -326,8 +339,9 @@ export default function StudioScene(p: StudioSceneProps) {
           <SkyOnce />
           <GardenOnce />
           <Building accents={ACCENTS} bonsaiGrowth={p.bonsaiGrowth} hanaAlert={p.hanaAlert} onPickRoom={p.onPickRoom} />
-          <People moods={p.moods} attention={p.attention} habit={p.habit} onPickAgent={p.onPickAgent} />
-          <AnchorSync els={p.anchors} />
+          <People moods={p.moods} attention={p.attention} habit={p.habit} walkers={walkers} onPickAgent={p.onPickAgent} />
+          <Choreographer jobKey={p.jobKey} holder={p.feed.holder} copy={p.feed.copy} waiting={p.feed.holder !== null && p.feed.waiting.includes(p.feed.holder)} walkers={walkers} />
+          <AnchorSync els={p.anchors} walkers={walkers} />
           <AdaptiveSharpness />
           <FpsMeter onFps={p.onFps} />
         </EnvProvider>

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AGENT_BY_ID, type AgentId } from "@/config/agents";
 import { ROOM_BY_ID } from "@/lib/studio/building";
@@ -14,6 +15,19 @@ import type { Mood } from "./PaperPerson";
 
 type Tab = "output" | "history" | "chat";
 export type ToastKind = "ok" | "info" | "bad";
+
+/** What an agent really did on the job in focus (Live). The full documents and the buttons come in Phase C. */
+export interface RealWork {
+  jobTitle: string | null;
+  summary: string | null;
+  runs: Array<{ status: string; started_at: string; cost_usd: number; summary: string | null }>;
+}
+
+const RUN_LABEL: Record<string, string> = { thinking: "Working", waiting: "Waiting for you", done: "Finished", error: "Stopped with a problem", idle: "Idle" };
+const whenLabel = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Sydney", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(d);
+};
 
 export interface ConfirmAsk {
   title: string;
@@ -81,7 +95,7 @@ function Skeleton() {
 }
 
 export function AgentCard({
-  agent, mood, says, hasWork, nowMinutes, chatEmpty, startTab, onClose, onToast, onConfirm, onBusy,
+  agent, mood, says, hasWork, real, nowMinutes, chatEmpty, startTab, onClose, onToast, onConfirm, onBusy,
 }: {
   agent: AgentId;
   mood: Mood;
@@ -89,6 +103,8 @@ export function AgentCard({
   says: string;
   /** False when this agent has nothing yet for the job: the output tab shows its empty state. */
   hasWork: boolean;
+  /** Set in Live: the panel then shows what really happened instead of sample content. */
+  real?: RealWork | null;
   nowMinutes: number;
   chatEmpty?: boolean;
   startTab?: Tab;
@@ -99,7 +115,7 @@ export function AgentCard({
 }) {
   const a = AGENT_BY_ID[agent];
   const room = ROOM_BY_ID[agent];
-  const [tab, setTab] = useState<Tab>(startTab ?? (agent === "maya" ? "chat" : "output"));
+  const [tab, setTab] = useState<Tab>(startTab ?? (agent === "maya" && !real ? "chat" : "output"));
   const [loading, setLoading] = useState(false);
   const [retried, setRetried] = useState(false);
 
@@ -118,7 +134,17 @@ export function AgentCard({
     else go();
   };
   const out = OUTPUT[agent];
-  const tabs: [Tab, string][] = [["output", agent === "sam" ? "Job log & costs" : "Latest output"], ["history", `History (${hasWork ? HISTORY.length : 0})`], ["chat", "Chat"]];
+  const tabs: [Tab, string][] = [["output", agent === "sam" ? "Job log & costs" : "Latest output"], ["history", `History (${real ? real.runs.length : hasWork ? HISTORY.length : 0})`], ["chat", "Chat"]];
+  const in2d = (
+    <p className="st-note st-real-note">
+      <span>
+        This is your real office, read-only. The full documents, the chat and the buttons are in the 2D office until Phase C.{" "}
+        <Link href="/" className="st-link">
+          Open the 2D office
+        </Link>
+      </span>
+    </p>
+  );
 
   return (
     <section className="st-card st-agent" style={{ ["--accent" as string]: a.color }} aria-label={`${a.name}, ${a.role}`}>
@@ -149,7 +175,52 @@ export function AgentCard({
         ))}
       </div>
 
-      {tab === "chat" ? (
+      {real ? (
+        <div id="st-tabpanel" role="tabpanel" aria-labelledby={`st-tab-${tab}`} className="st-agent-body" tabIndex={0}>
+          {loading && tab !== "chat" ? (
+            <Skeleton />
+          ) : tab === "chat" ? (
+            <div className="st-empty">
+              <Portrait id={agent} size={64} />
+              <h3 className="st-title">Chat with {a.name}</h3>
+              <p className="st-body-2">The chat moves into this panel in Phase C. Until then it is in the 2D office, exactly as before.</p>
+              <Link href="/" className="st-btn st-btn-primary">
+                Open the 2D office
+              </Link>
+            </div>
+          ) : real.runs.length === 0 ? (
+            <div className="st-empty">
+              <Portrait id={agent} size={64} />
+              <h3 className="st-title">Nothing here yet</h3>
+              <p className="st-body-2">
+                {real.jobTitle ? `${a.name} has not worked on “${real.jobTitle}” yet.` : "No job is in focus."} {room.about}
+              </p>
+              <p className="st-caption">What to do next: {real.jobTitle ? "the job reaches this desk when the steps before it are done." : "start a job with Maya in the 2D office."}</p>
+            </div>
+          ) : tab === "output" ? (
+            <>
+              <p className="st-file">{real.jobTitle}</p>
+              <h3 className="st-section">{RUN_LABEL[real.runs[0].status] ?? real.runs[0].status}</h3>
+              <p className="st-real-summary">{real.summary ?? "No summary was written for this step."}</p>
+              {in2d}
+            </>
+          ) : (
+            <>
+              <ol className="st-runs">
+                {real.runs.map((r, i) => (
+                  <li key={i}>
+                    <span className={`st-dot st-dot-${r.status === "done" ? "ok" : r.status === "error" ? "bad" : "busy"}`} aria-hidden />
+                    <span className="st-run-what">{RUN_LABEL[r.status] ?? r.status}</span>
+                    <span className="st-caption">{whenLabel(r.started_at)}</span>
+                    <span className="st-run-cost">{r.cost_usd > 0 ? `$${r.cost_usd.toFixed(2)}` : ""}</span>
+                  </li>
+                ))}
+              </ol>
+              {in2d}
+            </>
+          )}
+        </div>
+      ) : tab === "chat" ? (
         <div id="st-tabpanel" role="tabpanel" aria-labelledby="st-tab-chat" className="st-agent-chat">
           <ChatPanel key={`${agent}:${chatEmpty ? "empty" : "sample"}`} agent={agent} onBusy={onBusy} onToast={onToast} nowMinutes={nowMinutes} startEmpty={chatEmpty} />
         </div>
@@ -203,7 +274,7 @@ export function AgentCard({
         </div>
       )}
 
-      {tab !== "chat" && ACTIONS[agent].length > 0 && (
+      {!real && tab !== "chat" && ACTIONS[agent].length > 0 && (
         <footer className="st-agent-foot">
           {ACTIONS[agent].map((act) => (
             <button key={act.label} type="button" className={`st-btn ${act.kind === "primary" ? "st-btn-primary" : act.kind === "danger" ? "st-btn-danger" : ""}`} disabled={!hasWork && agent !== "hana"} onClick={() => run(act)}>

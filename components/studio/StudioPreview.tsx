@@ -2,25 +2,34 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AGENTS, AGENT_BY_ID, type AgentId } from "@/config/agents";
 import { OVERVIEW, PIPELINE, ROOM_BY_ID, deskSpot, roomSpot, type CameraSpot } from "@/lib/studio/building";
 import {
   SEASONS, daylightFor, japanSeason, seasonLabel, seasonLook, sunOverSydney, sydneyDateAt, sydneyHour, sydneyTimeLabel, type Season, type SeasonNow,
 } from "@/lib/studio/clock";
-import { AgentCard, type ConfirmAsk, type ToastKind } from "./AgentCard";
+import {
+  MOMENTS, MOMENT_LABEL, REPLAY_SECONDS, defaultJobId, liveFeed, momentFeed, replayFeed, type HanaAlert, type HanaLike, type Moment, type Mood, type SceneFeed,
+} from "@/lib/studio/live";
+import { AgentCard, type ConfirmAsk, type RealWork, type ToastKind } from "./AgentCard";
 import type { StudioEnv } from "./env";
 import { CommandPalette, ConfirmDialog, HelpPanel, type PaletteItem } from "./Overlays";
 import { Portrait } from "./PaperAvatar";
-import type { Mood } from "./PaperPerson";
-import type { HanaAlert } from "./rooms";
 import { startAmbience, type Ambience } from "./sound";
 import type { Habit } from "./StudioScene";
 
 const StudioScene = dynamic(() => import("./StudioScene"), { ssr: false, loading: () => <p className="st-loading">Opening the office…</p> });
 
+/** What the page hands over from the database: the same rows the 2D office reads, without the large documents. */
+export interface LiteJob { id: string; client_id: string; title: string; stage: string; status: string; cost_usd: number; cost_cap_usd: number; created_at: string }
+export interface LiteClient { id: string; name: string; jobs: LiteJob[] }
+export interface LiteRun { id: string; job_id: string; agent_id: string; status: string; summary: string | null; cost_usd: number; started_at: string; finished_at: string | null }
+/** The part of a job's live state the scene needs (from the same address the 2D office asks). */
+interface LiveState { gate: null | string; question: null | { agentId: string; question: string }; error: null | { agentId: string; message: string } }
+
 type Nav = { kind: "overview" } | { kind: "room"; id: AgentId } | { kind: "desk"; id: AgentId };
-type Moment = "quiet" | "building" | "waiting" | "problem" | "finished";
+type Mode = "live" | "sample";
 
 const PHASE_LABEL = { night: "Night", dawn: "Dawn", day: "Day", sunset: "Sunset" } as const;
 const MOOD_SAYS: Record<Mood, string> = { idle: "Ready when you are", working: "Working…", done: "Done", problem: "Needs your help" };
@@ -28,37 +37,7 @@ const MOOD_LABEL: [Mood, string][] = [["idle", "Idle"], ["working", "Working"], 
 /** The order of the faces in the row at the bottom: the way a job travels, then Sam and Hana. */
 const ORDER: AgentId[] = [...PIPELINE, "sam", "hana"];
 const INTRO_KEY = "ai-office.studio-intro-day";
-
-/** Sample moments, so every state of the office can be seen without running a job. */
-const MOMENTS: Record<Moment, { label: string; stage: string; cost: string; moods: Partial<Record<AgentId, Mood>>; says: Partial<Record<AgentId, string>>; hana: HanaAlert }> = {
-  quiet: { label: "Quiet office", stage: "No job yet", cost: "$0.00", moods: {}, says: {}, hana: "clear" },
-  building: {
-    label: "Kai is building", stage: "Build + QA", cost: "$0.42",
-    moods: { maya: "done", arjun: "done", lena: "done", kai: "working" },
-    says: { maya: "Brief approved", arjun: "Requirements ready", lena: "Architecture approved", kai: "Building the workflow…", rosa: "Up next: tests" }, hana: "clear",
-  },
-  waiting: {
-    label: "Waiting for you", stage: "Architecture: waiting for your approval", cost: "$0.31",
-    moods: { maya: "done", arjun: "done", lena: "done" },
-    says: { maya: "Brief approved", arjun: "Requirements ready", lena: "Waiting for your approval" }, hana: "amber",
-  },
-  problem: {
-    label: "A problem", stage: "Build + QA (round 2)", cost: "$0.68",
-    moods: { maya: "done", arjun: "done", lena: "done", kai: "working", rosa: "problem", hana: "working" },
-    says: { kai: "Fixing 2 issues…", rosa: "Found 2 issues", hana: "1 live workflow is failing" }, hana: "red",
-  },
-  finished: {
-    label: "Job finished", stage: "Done", cost: "$0.85",
-    moods: { maya: "done", arjun: "done", lena: "done", kai: "done", rosa: "done", omar: "done", priya: "done", leo: "done", sam: "done" },
-    says: { leo: "Proposal ready", sam: "Package ready to download" }, hana: "clear",
-  },
-};
-const HANA_LABEL: Record<HanaAlert, string> = { clear: "Hana: all clear", amber: "Hana: 1 warning", red: "Hana: 1 problem" };
-/** Who already has something to show at each moment. */
-const HAS_WORK: Record<Moment, AgentId[]> = {
-  quiet: ["hana"], building: ["maya", "arjun", "lena", "kai", "sam", "hana"], waiting: ["maya", "arjun", "lena", "sam", "hana"],
-  problem: ["maya", "arjun", "lena", "kai", "rosa", "sam", "hana"], finished: AGENTS.map((a) => a.id),
-};
+const HANA_SHORT = (h: SceneFeed["hana"]) => (h.alert === "red" ? `Hana: ${h.red} live ${h.red === 1 ? "problem" : "problems"}` : h.alert === "amber" ? `Hana: ${h.amber} ${h.amber === 1 ? "warning" : "warnings"}` : "Hana: all clear");
 
 interface Toast {
   id: number;
@@ -68,7 +47,7 @@ interface Toast {
 
 const isAgent = (v: string | null): v is AgentId => !!v && v in AGENT_BY_ID;
 
-/** Preview settings can come from the address, so a view can be opened (and photographed) directly. */
+/** Settings can come from the address, so a view can be opened (and photographed) directly. */
 function readParams() {
   const q = new URLSearchParams(window.location.search);
   const num = (key: string) => (q.has(key) && !Number.isNaN(Number(q.get(key))) ? Number(q.get(key)) : null);
@@ -76,9 +55,9 @@ function readParams() {
   const cam = (q.get("cam") ?? "").split(",").map(Number);
   const room = q.get("room");
   return {
-    hour: num("time"), season: pick("season", SEASONS), progress: num("progress"), growth: num("growth"),
-    room: isAgent(room) ? room : null, view: pick("view", ["overview", "room", "desk"] as const),
-    moment: pick("moment", Object.keys(MOMENTS) as Moment[]), mood: pick("mood", ["idle", "working", "done", "problem"] as const),
+    hour: num("time"), season: pick("season", SEASONS), progress: num("progress"), growth: num("growth"), replay: num("replay"),
+    room: isAgent(room) ? room : null, view: pick("view", ["overview", "room", "desk"] as const), mode: pick("mode", ["live", "sample"] as const),
+    moment: pick("moment", MOMENTS), mood: pick("mood", ["idle", "working", "done", "problem"] as const),
     hana: pick("hana", ["clear", "amber", "red"] as const), tab: pick("tab", ["output", "history", "chat"] as const), act: pick("act", ["sip", "water"] as const),
     still: q.has("still"), chat: q.get("chat"), tools: q.has("tools"), intro: q.get("intro"), palette: q.has("palette"), help: q.has("help"), panel: q.get("panel"),
     cam: cam.length === 6 && cam.every((v) => !Number.isNaN(v)) ? ({ pos: [cam[0], cam[1], cam[2]], target: [cam[3], cam[4], cam[5]] } as CameraSpot) : null,
@@ -86,10 +65,12 @@ function readParams() {
 }
 
 /**
- * Phase A preview of the 3D office: ten rooms, ten people, and the redesigned chat and panels.
- * Everything here is sample data. Nothing is sent, saved or changed.
+ * The 3D office. In "Live" it shows the real office: the job in focus, who is working, who waits for
+ * you, the cost, Hana's status. It only reads. "Sample" shows the same scene with made-up data,
+ * including a sample job that walks through the whole building, so everything can be seen without cost.
  */
-export function StudioPreview() {
+export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClient[]; runs: LiteRun[]; stepsByJob: Record<string, string[]> }) {
+  const router = useRouter();
   const [now, setNow] = useState<Date | null>(null);
   const [hour, setHour] = useState<number | null>(null);
   const [seasonPick, setSeasonPick] = useState<SeasonNow | null>(null);
@@ -97,12 +78,17 @@ export function StudioPreview() {
   const [resetSignal, setResetSignal] = useState(0);
   const [customCam, setCustomCam] = useState<CameraSpot | null>(null);
   const [intro, setIntro] = useState(false);
+  const [mode, setMode] = useState<Mode>("live");
   const [moment, setMoment] = useState<Moment>("building");
+  const [replay, setReplay] = useState<null | { run: number; seconds: number }>(null);
+  const [jobPick, setJobPick] = useState<string | null>(null);
+  const [live, setLive] = useState<LiveState | null>(null);
+  const [hana, setHana] = useState<HanaLike | null>(null);
   const [moodPick, setMoodPick] = useState<Partial<Record<AgentId, Mood>>>({});
   const [busy, setBusy] = useState<AgentId | null>(null);
   const [hanaPick, setHanaPick] = useState<HanaAlert | null>(null);
   const [attention, setAttention] = useState<Partial<Record<AgentId, number>>>({});
-  const [growth, setGrowth] = useState(0.5);
+  const [growthPick, setGrowthPick] = useState<number | null>(null);
   const [reduced, setReduced] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
@@ -130,8 +116,11 @@ export function StudioPreview() {
     setNow(new Date());
     if (p.hour !== null) setHour(p.hour);
     if (p.season) setSeasonPick({ season: p.season, progress: p.progress ?? 0.5 });
-    if (p.growth !== null) setGrowth(p.growth);
+    if (p.growth !== null) setGrowthPick(p.growth);
+    // Asking for a sample moment, a sample replay or a sample mood means sample mode.
+    if (p.mode === "sample" || p.moment || p.replay !== null || p.mood || p.hana) setMode("sample");
     if (p.moment) setMoment(p.moment);
+    if (p.replay !== null) setReplay({ run: 1, seconds: p.replay });
     if (p.hana) setHanaPick(p.hana);
     if (p.room) setNav({ kind: p.view === "desk" ? "desk" : "room", id: p.room });
     if (p.room && p.mood) setMoodPick({ [p.room]: p.mood });
@@ -155,7 +144,7 @@ export function StudioPreview() {
     } catch {
       seenToday = true;
     }
-    const directView = !!(p.room || p.cam || p.view || p.still);
+    const directView = !!(p.room || p.cam || p.view || p.still || p.replay !== null);
     if (p.intro === "1" || (p.intro !== "0" && !seenToday && !directView && !mq.matches)) {
       setNav({ kind: "room", id: "maya" });
       setIntro(true);
@@ -182,6 +171,112 @@ export function StudioPreview() {
     setToasts((cur) => [...cur.slice(-2), { id, message, kind }]);
     window.setTimeout(() => setToasts((cur) => cur.filter((t) => t.id !== id)), 3800);
   }, []);
+
+  // ----- the real office: read what the 2D office reads, change nothing -----
+  const jobId = jobPick && clients.some((c) => c.jobs.some((j) => j.id === jobPick)) ? jobPick : defaultJobId(clients);
+
+  // Hana watches n8n whatever job is in focus: ask for her overview once a minute.
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const res = await fetch("/api/hana");
+        if (res.ok && alive) setHana((await res.json()) as HanaLike);
+      } catch {
+        /* offline: keep the last state */
+      }
+    };
+    load();
+    const t = setInterval(load, 60_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
+
+  // The job in focus: its state now, and every change the team reports while it works.
+  useEffect(() => {
+    setLive(null);
+    if (!jobId || mode !== "live") return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refresh = async () => {
+      router.refresh(); // new runs, stages and costs come in through the page
+      try {
+        const res = await fetch(`/api/jobs/${jobId}/state`);
+        if (res.ok && alive) {
+          const s = (await res.json()) as LiveState;
+          setLive({ gate: s.gate, question: s.question, error: s.error });
+        }
+      } catch {
+        /* offline: keep the last state */
+      }
+    };
+    refresh();
+    const es = new EventSource(`/api/jobs/${jobId}/stream`);
+    es.onmessage = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(refresh, 250);
+    };
+    // A job can also move on from another tab (the 2D office): look again every 20 seconds.
+    const poll = setInterval(refresh, 20_000);
+    return () => {
+      alive = false;
+      es.close();
+      clearInterval(poll);
+      if (timer) clearTimeout(timer);
+    };
+  }, [jobId, mode, router]);
+
+  // ----- the sample job: a clock that the replay follows -----
+  useEffect(() => {
+    if (!replay || mode !== "sample") return;
+    const t = setInterval(() => setReplay((r) => (r && r.seconds < REPLAY_SECONDS + 60 ? { ...r, seconds: r.seconds + 0.5 } : r)), 500);
+    return () => clearInterval(t);
+  }, [replay?.run, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ----- what the office shows -----
+  // The sample job's clock ticks twice a second, but the scene only changes when it reaches a new step.
+  const replayStep = replay && mode === "sample" ? replayFeed(replay.seconds).step : null;
+  const base = useMemo<SceneFeed>(() => {
+    if (mode === "live") return liveFeed({ clients, runs, jobId, live, hana, nodes: jobId ? stepsByJob[jobId] : [] });
+    return replay ? replayFeed(replay.seconds) : momentFeed(moment);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, clients, runs, jobId, live, hana, stepsByJob, replayStep, replay?.run, moment]);
+  const feed = useMemo<SceneFeed>(() => {
+    if (!busy && (mode === "live" || (!Object.keys(moodPick).length && !hanaPick))) return base;
+    const moods = { ...base.moods };
+    const says = { ...base.says };
+    if (mode === "sample") {
+      for (const [id, mood] of Object.entries(moodPick) as [AgentId, Mood][]) {
+        moods[id] = mood;
+        says[id] = MOOD_SAYS[mood];
+      }
+    }
+    if (busy) {
+      moods[busy] = "working";
+      says[busy] = "Writing…";
+    }
+    const alert = mode === "sample" && hanaPick ? hanaPick : base.hana.alert;
+    return { ...base, moods, says, hana: { ...base.hana, alert, red: alert === "red" ? Math.max(1, base.hana.red) : 0, amber: alert === "amber" ? Math.max(1, base.hana.amber) : alert === "red" ? base.hana.amber : 0 } };
+  }, [base, mode, moodPick, hanaPick, busy]);
+  const jobKey = mode === "live" ? `live:${jobId ?? "none"}` : replay ? `replay:${replay.run}` : `moment:${moment}`;
+  const doneJobs = useMemo(() => clients.reduce((n, c) => n + c.jobs.filter((j) => j.stage === "done").length, 0), [clients]);
+  // The reception bonsai grows a little with every finished job.
+  const growth = growthPick ?? (mode === "live" ? Math.min(1, 0.15 + doneJobs * 0.05) : 0.5);
+  const anyWorking = Object.values(feed.moods).includes("working");
+
+  // A job that has just finished: the wind chime, and a word about it.
+  const lastStage = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${jobKey}:${feed.job?.stage ?? ""}`;
+    const was = lastStage.current;
+    lastStage.current = key;
+    if (was && was !== key && was.startsWith(`${jobKey}:`) && feed.job?.stage === "done") {
+      ambience.current?.chime();
+      toast(mode === "live" ? `Job finished: ${feed.job.title}. The package is ready.` : "Job finished (sample): the package is ready.", "ok");
+    }
+  }, [jobKey, feed.job, mode, toast]);
 
   // ----- going places -----
   const goOverview = useCallback(() => { setCustomCam(null); setNav({ kind: "overview" }); }, []);
@@ -216,7 +311,7 @@ export function StudioPreview() {
     };
   }, [showPanel, focus]);
 
-  // ----- time, season, what everyone is doing -----
+  // ----- time and season -----
   const when = useMemo(() => (now ? (hour === null ? now : sydneyDateAt(now, hour)) : null), [now, hour]);
   const env = useMemo<StudioEnv | null>(() => {
     if (!now || !when) return null;
@@ -224,16 +319,6 @@ export function StudioPreview() {
     const season = seasonPick ?? japanSeason(now);
     return { sun, light: daylightFor(sun), season, look: seasonLook(season), still: reduced };
   }, [now, when, seasonPick, reduced]);
-  const m = MOMENTS[moment];
-  const moods = useMemo(() => {
-    const out = Object.fromEntries(AGENTS.map((a) => [a.id, (m.moods[a.id] ?? "idle") as Mood])) as Record<AgentId, Mood>;
-    for (const [id, mood] of Object.entries(moodPick)) out[id as AgentId] = mood as Mood;
-    if (busy) out[busy] = "working";
-    return out;
-  }, [m, moodPick, busy]);
-  const saysOf = (id: AgentId) => (busy === id ? "Writing…" : moodPick[id] ? MOOD_SAYS[moodPick[id]!] : (m.says[id] ?? MOOD_SAYS[moods[id]]));
-  const hanaAlert = hanaPick ?? m.hana;
-  const anyWorking = Object.values(moods).includes("working");
 
   // ----- sound: off until asked for -----
   useEffect(() => {
@@ -246,16 +331,22 @@ export function StudioPreview() {
     };
   }, [soundOn, toast]);
   useEffect(() => ambience.current?.setTyping(anyWorking), [anyWorking, soundOn]);
-  const pickMoment = (next: Moment) => {
+
+  const showSample = (next: Moment) => {
+    setMode("sample");
+    setReplay(null);
     setMoment(next);
     setMoodPick({});
     setHanaPick(null);
-    if (next === "finished") {
-      ambience.current?.chime();
-      setGrowth((g) => Math.min(1, g + 0.05));
-      toast("Job finished: the package is ready (sample). The reception bonsai grew a little.", "ok");
-    }
   };
+  const playSampleJob = (from = 0) => {
+    setMode("sample");
+    setMoodPick({});
+    setHanaPick(null);
+    setReplay((r) => ({ run: (r?.run ?? 0) + 1, seconds: from }));
+    toast("The sample job is running: watch the folder travel from desk to desk.", "info");
+  };
+  const replayNow = replay && mode === "sample" ? replayFeed(replay.seconds) : null;
 
   // ----- the frame rate goes straight to the page, without redrawing anything -----
   const onFps = useCallback((fps: number) => {
@@ -282,38 +373,48 @@ export function StudioPreview() {
       else if (e.key.toLowerCase() === "m") setSoundOn((s) => !s);
       else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         const i = focus ? ORDER.indexOf(focus) : -1;
-        const next = ORDER[(i + (e.key === "ArrowRight" ? 1 : -1) + ORDER.length) % ORDER.length];
-        goRoom(next);
+        goRoom(ORDER[(i + (e.key === "ArrowRight" ? 1 : -1) + ORDER.length) % ORDER.length]);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [intro, endIntro, stepBack, goOverview, goRoom, focus]);
 
+  const realJobs = useMemo(() => clients.flatMap((c) => c.jobs.map((j) => ({ ...j, client: c.name }))), [clients]);
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = ORDER.map((id) => ({ id: `agent:${id}`, label: `${AGENT_BY_ID[id].name} · ${AGENT_BY_ID[id].role}`, hint: ROOM_BY_ID[id].title, group: "Rooms and people", run: () => goDesk(id) }));
     items.push(
       { id: "v:floor", label: "Whole floor", hint: "See all ten rooms", group: "Views", run: goOverview },
-      ...([["Dawn", 5.9], ["Day", 13], ["Sunset", 19.4], ["Night", 22.5]] as [string, number][]).map(([label, h]) => ({ id: `v:${label}`, label: `${label} light`, hint: "Preview a time of day", group: "Views" as const, run: () => setHour(h) })),
+      ...([["Dawn", 5.9], ["Day", 13], ["Sunset", 19.4], ["Night", 22.5]] as [string, number][]).map(([label, h]) => ({ id: `v:${label}`, label: `${label} light`, hint: "Try a time of day", group: "Views" as const, run: () => setHour(h) })),
       { id: "v:now", label: "Light as it is now", hint: "Follow Sydney's real time", group: "Views", run: () => setHour(null) },
-      ...SEASONS.map((s) => ({ id: `v:${s}`, label: `${s[0].toUpperCase()}${s.slice(1)}`, hint: "Preview a season", group: "Views" as const, run: () => setSeasonPick({ season: s, progress: s === "spring" ? 0.4 : s === "autumn" ? 0.75 : 0.5 }) })),
-      { id: "j:1", label: "Booking confirmations", hint: "Calm Yoga Studio · sample job", group: "Jobs", run: () => goDesk("kai") },
-      { id: "j:2", label: "Invoice reminders", hint: "Harbour Dental · sample job", group: "Jobs", run: () => goDesk("lena") },
+      ...SEASONS.map((s) => ({ id: `v:${s}`, label: `${s[0].toUpperCase()}${s.slice(1)}`, hint: "Try a season", group: "Views" as const, run: () => setSeasonPick({ season: s, progress: s === "spring" ? 0.4 : s === "autumn" ? 0.75 : 0.5 }) })),
+      ...realJobs.slice(0, 12).map((j) => ({ id: `j:${j.id}`, label: j.title, hint: `${j.client} · your job`, group: "Jobs" as const, run: () => { setMode("live"); setReplay(null); setJobPick(j.id); } })),
+      { id: "j:live", label: "Show the real office", hint: "Live data", group: "Jobs", run: () => { setMode("live"); setReplay(null); } },
+      { id: "j:sample", label: "Play the sample job", hint: "Watch a made-up job walk through the building", group: "Jobs", run: () => playSampleJob() },
       { id: "s:cabinet", label: "Settings, models and keys", hint: "Sam's cabinet (Phase C)", group: "Settings", run: () => goRoom("sam") },
       { id: "s:sound", label: soundOn ? "Turn sound off" : "Turn sound on", hint: "Rain, water, soft keys, a chime", group: "Settings", run: () => setSoundOn((s) => !s) },
-      { id: "s:motion", label: reduced ? "Allow motion" : "Reduce motion", hint: "Stops swaying, drifting and camera flights", group: "Settings", run: () => setReduced((r) => !r) },
+      { id: "s:motion", label: reduced ? "Allow motion" : "Reduce motion", hint: "Stops swaying, drifting, walking and camera flights", group: "Settings", run: () => setReduced((r) => !r) },
       { id: "s:intro", label: "Replay the entrance", hint: "Through the gate, past the koi pond", group: "Settings", run: () => { setNav({ kind: "room", id: "maya" }); setIntro(true); } },
       { id: "s:help", label: "Help and keyboard shortcuts", hint: "Press ? at any time", group: "Settings", run: () => setHelpOpen(true) },
     );
     return items;
-  }, [goDesk, goOverview, goRoom, soundOn, reduced]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [goDesk, goOverview, goRoom, soundOn, reduced, realJobs]);
+
+  /** What the focused agent really did on the job in focus (live mode only). */
+  const realWork = useMemo<RealWork | null>(() => {
+    if (mode !== "live" || !focus) return null;
+    const mine = runs.filter((r) => r.job_id === jobId && r.agent_id === focus);
+    return { jobTitle: feed.job?.title ?? null, summary: mine[0]?.summary ?? null, runs: mine.slice(0, 12).map((r) => ({ status: r.status, started_at: r.started_at, cost_usd: r.cost_usd, summary: r.summary })) };
+  }, [mode, focus, runs, jobId, feed.job]);
 
   if (!env || !when || !now) return <div className="studio-root" />;
   const todaySeason = japanSeason(now);
   const focusName = focus ? AGENT_BY_ID[focus].name : null;
+  const dot = (id: AgentId) => (feed.moods[id] === "problem" ? "bad" : feed.moods[id] === "working" || feed.waiting.includes(id) ? "busy" : feed.moods[id] === "done" ? "ok" : "idle");
 
   return (
-    <div ref={root} className={`studio-root ${env.light.night > 0.5 ? "st-night" : ""} ${intro ? "st-intro" : ""}`} data-failed={failed ?? ""} style={{ ["--panel" as string]: `${panelPx}px` }}>
+    <div ref={root} className={`studio-root ${env.light.night > 0.5 ? "st-night" : ""} ${intro ? "st-intro" : ""}`} data-failed={failed ?? ""} data-mode={mode} style={{ ["--panel" as string]: `${panelPx}px` }}>
       {failed ? (
         <div className="st-failed st-card" role="alert">
           <h2 className="st-title">The 3D office could not start</h2>
@@ -326,13 +427,13 @@ export function StudioPreview() {
       ) : (
         <StudioScene
           env={env} spot={spot} flightKey={flightKey} focus={focus} shiftPx={panelPx} intro={intro} onIntroDone={endIntro}
-          moods={moods} attention={attention} habit={habit} bonsaiGrowth={growth} hanaAlert={hanaAlert}
+          feed={feed} jobKey={jobKey} moods={feed.moods} attention={attention} habit={habit} bonsaiGrowth={growth} hanaAlert={feed.hana.alert}
           onPickAgent={goDesk} onPickRoom={goRoom} onFps={onFps} onFailed={setFailed} anchors={anchors}
         />
       )}
       <div className="st-vignette" aria-hidden />
 
-      {/* name labels that follow each person */}
+      {/* name labels that follow each person, also when they walk */}
       <div className="st-anchors">
         {AGENTS.map((a) => (
           <div key={a.id} ref={(el) => void (anchors.current[a.id] = el)} className={`st-anchor ${nav.kind === "desk" && (a.id !== focus || showPanel) ? "st-anchor-off" : ""} ${focus && a.id !== focus ? "st-anchor-small" : ""}`}>
@@ -341,14 +442,14 @@ export function StudioPreview() {
               className={`st-plate ${focus === a.id ? "st-plate-on" : ""}`}
               style={{ ["--accent" as string]: a.color }}
               onClick={() => goDesk(a.id)}
-              aria-label={`${a.name}, ${a.role}, in the ${ROOM_BY_ID[a.id].title.toLowerCase()}. ${saysOf(a.id)}. Open their panel.`}
+              aria-label={`${a.name}, ${a.role}, in the ${ROOM_BY_ID[a.id].title.toLowerCase()}. ${feed.says[a.id]}. Open their panel.`}
             >
               <Portrait id={a.id} size={28} />
               <span className="st-plate-text">
                 <span className="st-plate-name">{a.name}</span>
                 <span className="st-plate-says">
-                  <span className={`st-dot st-dot-${moods[a.id] === "problem" ? "bad" : moods[a.id] === "working" ? "busy" : "ok"}`} aria-hidden />
-                  {saysOf(a.id)}
+                  <span className={`st-dot st-dot-${dot(a.id)}`} aria-hidden />
+                  {feed.says[a.id]}
                 </span>
               </span>
             </button>
@@ -356,7 +457,7 @@ export function StudioPreview() {
         ))}
       </div>
 
-      {/* slim top bar: the active job, its cost, Hana's status, and the time in the office */}
+      {/* slim top bar: live or sample, the job in focus, its cost, Hana's status, the time in the office */}
       <header className="st-top">
         <div className="st-brand">
           <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden>
@@ -364,24 +465,43 @@ export function StudioPreview() {
             <circle cx="25" cy="8" r="2.6" fill="#e27a98" />
           </svg>
           <span className="st-brand-name">AI Office</span>
-          <span className="st-tag">3D preview · sample data</span>
+          <span className="st-switch" role="group" aria-label="Which data the office shows">
+            <button type="button" className={mode === "live" ? "st-switch-on" : ""} aria-pressed={mode === "live"} onClick={() => { setMode("live"); setReplay(null); }} title="Your real jobs, read from the office. Nothing is changed.">
+              Live
+            </button>
+            <button type="button" className={mode === "sample" ? "st-switch-on" : ""} aria-pressed={mode === "sample"} onClick={() => setMode("sample")} title="Made-up data, to look around without running a job.">
+              Sample
+            </button>
+          </span>
         </div>
         <div className="st-top-mid">
           <span className="st-pill">
-            <span className="st-pill-k">Job</span> {moment === "quiet" ? "None yet" : "Booking confirmations"}
+            <span className="st-pill-k">Job</span> {feed.job?.title ?? "None yet"}
           </span>
-          <span className="st-pill">
-            <span className="st-pill-k">Client</span> {moment === "quiet" ? "None yet" : "Calm Yoga Studio"}
-          </span>
-          <span className="st-pill">
-            <span className="st-pill-k">Cost so far</span> {m.cost} <span className="st-pill-dim">of $2.00</span>
-          </span>
+          {feed.job && (
+            <span className="st-pill">
+              <span className="st-pill-k">Client</span> {feed.job.client}
+            </span>
+          )}
+          {feed.job && (
+            <span className="st-pill">
+              <span className="st-pill-k">Cost so far</span> ${feed.job.cost.toFixed(2)} <span className="st-pill-dim">of ${feed.job.cap.toFixed(2)}</span>
+            </span>
+          )}
           <button type="button" className="st-pill st-pill-btn" onClick={() => goDesk("hana")}>
-            <span className={`st-dot st-dot-${hanaAlert === "red" ? "bad" : hanaAlert === "amber" ? "busy" : "ok"}`} aria-hidden /> {HANA_LABEL[hanaAlert]}
+            <span className={`st-dot st-dot-${feed.hana.alert === "red" ? "bad" : feed.hana.alert === "amber" ? "busy" : "ok"}`} aria-hidden /> {HANA_SHORT(feed.hana)}
           </button>
-          <span className="st-pill">
-            <span className="st-pill-k">Stage</span> {m.stage}
-          </span>
+          {feed.job && (
+            <span className="st-pill">
+              <span className="st-pill-k">Stage</span> {feed.job.stageLabel}
+              {feed.job.paused ? " · paused" : ""}
+            </span>
+          )}
+          {mode === "live" && !feed.job && (
+            <button type="button" className="st-pill st-pill-btn st-pill-cta" onClick={() => playSampleJob()}>
+              Play the sample job
+            </button>
+          )}
         </div>
         <div className="st-top-end">
           <span className="st-pill st-pill-time" title="The light in the office follows the real time in Sydney. The season follows Japan's calendar.">
@@ -426,23 +546,36 @@ export function StudioPreview() {
         <button type="button" className="st-btn" onClick={() => { setCustomCam(null); setResetSignal((n) => n + 1); }}>
           Reset view
         </button>
-        <span className="st-hint st-cam-hint">Drag to look around · scroll to zoom · click a room or a person</span>
+        {replayNow ? (
+          <span className="st-hint st-cam-hint st-replay">
+            Sample job · {replayNow.finished ? "finished" : `${replayNow.job?.stageLabel}`}
+            <button type="button" className="st-link" onClick={() => playSampleJob()}>
+              Restart
+            </button>
+            <button type="button" className="st-link" onClick={() => { setReplay(null); setMoment("quiet"); }}>
+              Stop
+            </button>
+          </span>
+        ) : (
+          <span className="st-hint st-cam-hint">Drag to look around · scroll to zoom · click a room or a person</span>
+        )}
       </nav>
 
       {/* the team, in the order a job visits them */}
       <nav className="st-dock" aria-label="Rooms">
         {ORDER.map((id) => (
-          <button key={id} type="button" className={`st-dock-btn ${focus === id ? "st-dock-on" : ""}`} style={{ ["--accent" as string]: AGENT_BY_ID[id].color }} onClick={() => (focus === id && nav.kind === "room" ? goDesk(id) : goRoom(id))} aria-label={`Go to ${AGENT_BY_ID[id].name} in the ${ROOM_BY_ID[id].title.toLowerCase()}`} aria-current={focus === id ? "location" : undefined}>
+          <button key={id} type="button" className={`st-dock-btn ${focus === id ? "st-dock-on" : ""}`} style={{ ["--accent" as string]: AGENT_BY_ID[id].color }} onClick={() => (focus === id && nav.kind === "room" ? goDesk(id) : goRoom(id))} aria-label={`Go to ${AGENT_BY_ID[id].name} in the ${ROOM_BY_ID[id].title.toLowerCase()}. ${feed.says[id]}.`} aria-current={focus === id ? "location" : undefined}>
             <Portrait id={id} size={34} />
-            <span className={`st-dock-dot st-dot st-dot-${moods[id] === "problem" ? "bad" : moods[id] === "working" ? "busy" : moods[id] === "done" ? "ok" : "idle"}`} aria-hidden />
+            <span className={`st-dock-dot st-dot st-dot-${dot(id)}`} aria-hidden />
+            {feed.holder === id && <span className="st-dock-folder" aria-hidden />}
             <span className="st-dock-tip">
-              {AGENT_BY_ID[id].name} · {ROOM_BY_ID[id].title}
+              {AGENT_BY_ID[id].name} · {feed.says[id]}
             </span>
           </button>
         ))}
       </nav>
 
-      {/* preview tools: not part of the final office */}
+      {/* tools to try things out */}
       <aside className={`st-tools st-card ${toolsOpen ? "" : "st-tools-closed"}`} aria-label="Preview tools">
         <button type="button" className="st-tools-toggle" onClick={() => setToolsOpen((o) => !o)} aria-expanded={toolsOpen}>
           <span className="st-section">Preview tools</span>
@@ -452,7 +585,6 @@ export function StudioPreview() {
         </button>
         {toolsOpen && (
           <div className="st-tools-body">
-            <p className="st-caption">Only for this preview: try any time, season and moment without waiting for it.</p>
             <label className="st-field">
               <span>
                 Time of day <b>{sydneyTimeLabel(when)}</b>
@@ -492,54 +624,74 @@ export function StudioPreview() {
                 Today ({seasonLabel(todaySeason).toLowerCase()})
               </button>
             </div>
+
             <div className="st-field">
-              <span>What is happening in the office</span>
+              <span>The sample job (made-up data, no cost)</span>
               <div className="st-row">
-                {(Object.keys(MOMENTS) as Moment[]).map((k) => (
-                  <button key={k} type="button" className={`st-chip ${moment === k ? "st-chip-primary" : ""}`} onClick={() => pickMoment(k)}>
-                    {MOMENTS[k].label}
+                <button type="button" className={`st-chip ${replayNow ? "" : "st-chip-primary"}`} onClick={() => playSampleJob()}>
+                  {replayNow ? "Restart the sample job" : "Play the sample job"}
+                </button>
+                {replayNow && !replayNow.finished && (
+                  <button type="button" className="st-chip" onClick={() => setReplay((r) => (r ? { ...r, seconds: r.seconds + 12 } : r))}>
+                    Skip ahead
+                  </button>
+                )}
+              </div>
+              {replayNow && <p className="st-caption">Step {replayNow.step + 1} of 12: {replayNow.job?.stageLabel}. About 5 minutes in all.</p>}
+            </div>
+            <div className="st-field">
+              <span>Sample moments</span>
+              <div className="st-row">
+                {MOMENTS.map((k) => (
+                  <button key={k} type="button" className={`st-chip ${mode === "sample" && !replay && moment === k ? "st-chip-primary" : ""}`} onClick={() => showSample(k)}>
+                    {MOMENT_LABEL[k]}
                   </button>
                 ))}
               </div>
             </div>
-            {focus && (
-              <div className="st-row">
-                <button type="button" className="st-chip" onClick={() => { setMoodPick((cur) => ({ ...cur, [focus]: "idle" })); setHabit((h) => ({ id: focus, kind: "sip", n: (h?.n ?? 0) + 1 })); }}>
-                  {focusName} sips tea
-                </button>
-                <button type="button" className="st-chip" onClick={() => { setMoodPick((cur) => ({ ...cur, [focus]: "idle" })); setHabit((h) => ({ id: focus, kind: "water", n: (h?.n ?? 0) + 1 })); }}>
-                  {focusName} waters the plant
-                </button>
-              </div>
-            )}
-            {focus && (
-              <div className="st-field">
-                <span>{focusName} is…</span>
+            {mode === "sample" && focus && (
+              <>
                 <div className="st-row">
-                  {MOOD_LABEL.map(([id, label]) => (
-                    <button key={id} type="button" className={`st-chip ${moods[focus] === id ? "st-chip-primary" : ""}`} onClick={() => setMoodPick((cur) => ({ ...cur, [focus]: id }))}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div className="st-field">
-              <span>Hana&apos;s workshop light</span>
-              <div className="st-row">
-                {(["clear", "amber", "red"] as HanaAlert[]).map((k) => (
-                  <button key={k} type="button" className={`st-chip ${hanaAlert === k ? "st-chip-primary" : ""}`} onClick={() => setHanaPick(k)}>
-                    {k === "clear" ? "All clear" : k === "amber" ? "Warning" : "Problem"}
+                  <button type="button" className="st-chip" onClick={() => { setMoodPick((cur) => ({ ...cur, [focus]: "idle" })); setHabit((h) => ({ id: focus, kind: "sip", n: (h?.n ?? 0) + 1 })); }}>
+                    {focusName} sips tea
                   </button>
-                ))}
-              </div>
-            </div>
-            <label className="st-field">
-              <span>
-                Reception bonsai <b>{Math.round(growth * 20)} finished jobs</b>
-              </span>
-              <input type="range" min={0} max={1} step={0.05} value={growth} onChange={(e) => setGrowth(Number(e.target.value))} />
-            </label>
+                  <button type="button" className="st-chip" onClick={() => { setMoodPick((cur) => ({ ...cur, [focus]: "idle" })); setHabit((h) => ({ id: focus, kind: "water", n: (h?.n ?? 0) + 1 })); }}>
+                    {focusName} waters the plant
+                  </button>
+                </div>
+                <div className="st-field">
+                  <span>{focusName} is…</span>
+                  <div className="st-row">
+                    {MOOD_LABEL.map(([id, label]) => (
+                      <button key={id} type="button" className={`st-chip ${feed.moods[focus] === id ? "st-chip-primary" : ""}`} onClick={() => setMoodPick((cur) => ({ ...cur, [focus]: id }))}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+            {mode === "sample" && (
+              <>
+                <div className="st-field">
+                  <span>Hana&apos;s workshop light</span>
+                  <div className="st-row">
+                    {(["clear", "amber", "red"] as HanaAlert[]).map((k) => (
+                      <button key={k} type="button" className={`st-chip ${feed.hana.alert === k ? "st-chip-primary" : ""}`} onClick={() => setHanaPick(k)}>
+                        {k === "clear" ? "All clear" : k === "amber" ? "Warning" : "Problem"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <label className="st-field">
+                  <span>
+                    Reception bonsai <b>{Math.round(growth * 20)} finished jobs</b>
+                  </span>
+                  <input type="range" min={0} max={1} step={0.05} value={growth} onChange={(e) => setGrowthPick(Number(e.target.value))} />
+                </label>
+              </>
+            )}
+            {mode === "live" && <p className="st-caption">Live shows your real jobs and changes nothing. Moods, Hana&apos;s light and the bonsai can only be set by hand in Sample.</p>}
             <label className="st-check">
               <input type="checkbox" checked={reduced} onChange={(e) => setReduced(e.target.checked)} /> Reduce motion
             </label>
@@ -559,11 +711,12 @@ export function StudioPreview() {
       {showPanel && focus && (
         <div ref={panel} className="st-panel">
           <AgentCard
-            key={focus}
+            key={`${focus}:${mode}`}
             agent={focus}
-            mood={moods[focus]}
-            says={saysOf(focus)}
-            hasWork={HAS_WORK[moment].includes(focus)}
+            mood={feed.moods[focus]}
+            says={feed.says[focus]}
+            hasWork={feed.hasWork.includes(focus)}
+            real={realWork}
             nowMinutes={Math.round(sydneyHour(when) * 60)}
             chatEmpty={chatEmpty}
             startTab={startTab}

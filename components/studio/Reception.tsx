@@ -91,7 +91,7 @@ function MossWall() {
           <Fern at={[0, 0, 0]} scale={0.34} seed={i + 20} fronds={7} />
         </group>
       ))}
-      <Screen at={[-0.85, 0.3, 0.07]} kind="status" />
+      <Screen at={[-0.85, 0.3, 0.07]} kind="live-team" />
       <Screen at={[0.1, -0.22, 0.07]} kind="chart" w={0.56} h={0.36} />
       <Screen at={[0.95, 0.42, 0.07]} kind="nodes" w={0.56} h={0.36} />
       <Box size={[2.9, 0.02, 0.03]} at={[0, -1.03, 0.06]} mat={glow("#cfe8a8", "lamp", 2)} cast={false} />
