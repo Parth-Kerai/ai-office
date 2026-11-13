@@ -28,7 +28,7 @@ function OfficeLoading() {
 const Office3D = dynamic(() => import("./office3d/Office3D"), { ssr: false, loading: OfficeLoading });
 
 export function useOfficeViewPref(): OfficeViewPref {
-  return useSyncExternalStore(subscribeOfficeViewPref, readOfficeViewPref, () => "auto" as const);
+  return useSyncExternalStore(subscribeOfficeViewPref, readOfficeViewPref, () => "2d" as const);
 }
 
 /**

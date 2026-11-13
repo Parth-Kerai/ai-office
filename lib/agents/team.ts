@@ -1,7 +1,8 @@
 import { PRICING_CONFIG } from "../../config/pricing";
 import { getClient, getFlow, getJob, latestOutput, type DB } from "../db";
 import { exampleNodesFor } from "../examples";
-import { catalogSummary, nodeTypeDocs } from "../knowledge";
+import { TEST_CREDENTIALS } from "../../config/test-run";
+import { catalogSummary, loadCatalog, nodeTypeDocs } from "../knowledge";
 import { removeJobFile, writeJobFile } from "../project-files";
 import {
   renderArchitectureMd, renderBuildMd, renderProposalMd, renderRequirementsMd, renderSecurityMd, renderTestPlanMd, roiMonthlySaving,
@@ -80,6 +81,10 @@ export function loadJobFiles(db: DB, jobId: string): JobFiles {
   };
 }
 
+const AI_NODE_PREFIX = "@n8n/n8n-nodes-langchain.";
+/** Words in a plan that mean "this step asks an AI model for something". */
+const AI_WORDS = /gemini|openai|gpt-|anthropic|claude|mistral|\bllm\b|language model|ai model|chat model|generateContent|chat\/completions/i;
+
 const file = (name: string, data: unknown) => `## File: ${name}\n\`\`\`json\n${JSON.stringify(data, null, 1)}\n\`\`\``;
 const text = (title: string, body: string) => `## ${title}\n${body}`;
 
@@ -124,7 +129,12 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
 
     case "kai": {
       const a = f.architecture!;
-      const types = [...a.steps.map((s) => s.nodeType), "n8n-nodes-base.stickyNote", ...(a.separateErrorWorkflow ? ["n8n-nodes-base.errorTrigger"] : [])];
+      // A plan that calls an AI model gets the built-in AI nodes' definitions and the owner's saved AI logins,
+      // whatever node type the plan chose for that step (Kai's rule: never a raw HTTP Request to a model).
+      const usesAi = a.steps.some((s) => s.nodeType.startsWith(AI_NODE_PREFIX)) || AI_WORDS.test(JSON.stringify(a.steps));
+      const aiTypes = usesAi ? loadCatalog().map((n) => n.type).filter((t) => t.startsWith(AI_NODE_PREFIX)) : [];
+      const aiLogins = TEST_CREDENTIALS.filter((c) => c.nodeTypes.some((t) => t.startsWith(AI_NODE_PREFIX)));
+      const types = [...a.steps.map((s) => s.nodeType), ...aiTypes, "n8n-nodes-base.stickyNote", ...(a.separateErrorWorkflow ? ["n8n-nodes-base.errorTrigger"] : [])];
       const fixes = extra.qaRound && extra.qaRound > 1 && f.qa && f.build
         ? join(
             text(`QA round ${extra.qaRound - 1} FAILED. Rosa's issues to fix`, f.qa.issues.map((i) => `- [${i.severity}]${i.nodeName ? ` (${i.nodeName})` : ""} ${i.problem}\n  Fix: ${i.fix}`).join("\n")),
@@ -138,6 +148,10 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
         text("Acceptance criteria (from requirements.json)", f.requirements!.userStories.map((s) => `${s.id}:\n${s.acceptanceCriteria.map((c) => `- ${c}`).join("\n")}`).join("\n")),
         text("Node catalog (type and typeVersion to use)", catalogSummary()),
         paramDocs(types),
+        usesAi && aiLogins.length > 0 && text(
+          "The owner's saved AI logins in n8n (use these exact credential types and names on the chat model node)",
+          aiLogins.map((c) => `- ${c.nodeTypes.join(", ")}: "credentials": { "${c.credentialType}": { "id": "REPLACE_ME", "name": ${JSON.stringify(c.name)} } }`).join("\n"),
+        ),
         ((ex) => ex && text("Real nodes from the owner's own workflows (copy their parameter style where it fits)", ex))(exampleNodesFor(types)),
         fixes,
         notes,

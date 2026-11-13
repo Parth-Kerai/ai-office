@@ -1,12 +1,14 @@
-import type { N8nClient, N8nExecution, N8nWorkflowInput } from "./n8n-client";
+import { TEST_CREDENTIALS } from "../config/test-run";
+import type { N8nClient, N8nCredential, N8nExecution, N8nWorkflowInput } from "./n8n-client";
 
 /**
  * Test run (Rosa, Phase 4). The owner's rules, enforced in code:
  *  - only workflows that start with a Webhook or Manual trigger are tested
  *  - no real emails/messages to real customers: every email goes to the
  *    owner's own address; messaging nodes and write HTTP calls are switched off
+ *  - Google Sheets nodes read and write only the owner's test sheet
  *  - nothing is ever published/activated (the n8n client cannot do it)
- *  - pass/fail is reported per test
+ *  - pass/fail is reported per test, decided from node-level execution data
  *
  * n8n's public API cannot start a workflow. So the test copy is uploaded
  * inactive, the owner clicks "Execute workflow" in n8n (which makes the test
@@ -17,6 +19,14 @@ export class TestRunError extends Error {}
 
 const WEBHOOK = "n8n-nodes-base.webhook";
 const MANUAL = "n8n-nodes-base.manualTrigger";
+const SHEETS = "n8n-nodes-base.googleSheets";
+const HTTP = "n8n-nodes-base.httpRequest";
+const SHEETS_CRED = "googleSheetsOAuth2Api";
+
+/** Helper nodes the app adds to the test copy (clear old rows, header row). */
+export const SETUP_PREFIX = "[TEST setup]";
+/** Query parameter the app adds to the test call when old rows should be cleared first. */
+export const CLEAR_PARAM = "aiOfficeClear";
 
 /** Email nodes: where the recipient and cc/bcc live. */
 const EMAIL_NODES: Record<string, { to: string; ccBcc: string[]; ccBccIn?: string }> = {
@@ -29,9 +39,27 @@ const MESSAGING_NODES = new Set([
   "n8n-nodes-base.slack", "n8n-nodes-base.telegram", "n8n-nodes-base.whatsApp", "n8n-nodes-base.twilio",
   "n8n-nodes-base.discord", "n8n-nodes-base.googleChat", "n8n-nodes-base.mandrill", "n8n-nodes-base.sendGrid",
 ]);
-const HTTP = "n8n-nodes-base.httpRequest";
 
-type Node = Record<string, unknown> & { name: string; type: string; parameters?: Record<string, unknown>; disabled?: boolean };
+/** AI model steps only read and answer; they are safe to run with a real login. */
+const AI_PREFIX = "@n8n/n8n-nodes-langchain.";
+/** Steps that act on the real world even without a login. */
+/** The non-"main" connection type a step is plugged into another step with (e.g. "ai_languageModel"), or null. */
+function aiConnectionOf(wf: N8nWorkflowInput, name: string): string | null {
+  const outs = (wf.connections ?? {})[name] as Record<string, unknown> | undefined;
+  return Object.keys(outs ?? {}).find((type) => type !== "main") ?? null;
+}
+
+const RISKY_WITHOUT_LOGIN = new Set(["n8n-nodes-base.executeWorkflow", "n8n-nodes-base.executeCommand", "n8n-nodes-base.ssh", "n8n-nodes-base.ftp"]);
+
+type Node = Record<string, unknown> & {
+  name: string; type: string; parameters?: Record<string, unknown>; disabled?: boolean;
+  credentials?: Record<string, { id?: string; name: string }>; position?: [number, number];
+};
+
+export interface TestSheet {
+  id: string;
+  tab: string;
+}
 
 const isTriggerType = (t: string) => /trigger$/i.test(t) || t === WEBHOOK;
 const isWriteHttp = (n: Node) => n.type === HTTP && String(n.parameters?.method ?? "GET").toUpperCase() !== "GET";
@@ -44,6 +72,8 @@ const sendsEmail = (n: Node) =>
       : false;
 /** A Gmail reply goes to whoever wrote the original email: the recipient can't be redirected. */
 const repliesByEmail = (n: Node) => n.type === "n8n-nodes-base.gmail" && String(n.parameters?.operation ?? "") === "reply";
+/** Sheets operations that add a row. */
+const appendsRow = (n: Node) => n.type === SHEETS && ["append", "appendOrUpdate"].includes(String(n.parameters?.operation ?? ""));
 
 export function testTrigger(wf: N8nWorkflowInput): { kind: "webhook" | "manual"; node: Node } {
   const triggers = (wf.nodes as Node[]).filter((n) => isTriggerType(n.type) || n.type === MANUAL);
@@ -55,28 +85,105 @@ export function testTrigger(wf: N8nWorkflowInput): { kind: "webhook" | "manual";
   return { kind: node.type === WEBHOOK ? "webhook" : "manual", node };
 }
 
+/**
+ * The header columns the workflow's Google Sheets nodes expect: mapped
+ * columns in Kai's order, then "column to match on" and lookup columns.
+ */
+export function expectedSheetColumns(wf: N8nWorkflowInput): string[] {
+  const cols: string[] = [];
+  const add = (c: unknown) => {
+    if (typeof c === "string" && c.trim() && !c.trim().startsWith("=") && !cols.includes(c.trim())) cols.push(c.trim());
+  };
+  type Columns = { value?: Record<string, unknown>; matchingColumns?: unknown[]; schema?: Array<{ id?: unknown }> };
+  const sheets = (wf.nodes as Node[]).filter((n) => n.type === SHEETS && !n.name.startsWith(SETUP_PREFIX));
+  for (const n of sheets) {
+    const columns = n.parameters?.columns as Columns | undefined;
+    Object.keys(columns?.value ?? {}).forEach(add);
+    (columns?.schema ?? []).forEach((s) => add(s?.id));
+  }
+  for (const n of sheets) {
+    ((n.parameters?.columns as Columns | undefined)?.matchingColumns ?? []).forEach(add);
+    const filters = n.parameters?.filtersUI as { values?: Array<{ lookupColumn?: unknown }> } | undefined;
+    (filters?.values ?? []).forEach((f) => add(f?.lookupColumn));
+  }
+  return cols;
+}
+
+export interface TestCopyOptions {
+  /** The owner's test sheet. When set, every Google Sheets node points at it. */
+  sheet?: TestSheet;
+  /** The owner's existing n8n credentials (id, name, type), read from n8n. */
+  credentials?: N8nCredential[];
+  /**
+   * The source is one of the owner's real workflows (Hana's fixes), not a
+   * workflow Kai built. Its steps keep their real credentials, so any step
+   * that could change a real system is switched off for the test.
+   */
+  liveWorkflow?: boolean;
+}
+
 export interface TestCopy {
   workflow: N8nWorkflowInput;
   trigger: "webhook" | "manual";
   /** Path of the test webhook (webhook trigger only). */
   webhookPath: string | null;
   httpMethod: string;
-  /** What was changed for safety, in plain English. */
+  /** What was changed, in plain English. */
   changes: string[];
+  /** Things the owner still has to do by hand in n8n (empty = nothing). */
+  todo: string[];
+  /** Steps switched off because they could reach real people or change real data. They must stay off. */
+  switchedOff: string[];
 }
 
 /** Builds the safe "[TEST]" copy. Pure. */
-export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId: string): TestCopy {
+export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId: string, opts: TestCopyOptions = {}): TestCopy {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(ownerEmail)) throw new TestRunError("OWNER_TEST_EMAIL in .env is not a valid email address.");
+  if (opts.sheet && !/^[A-Za-z0-9_-]{20,}$/.test(opts.sheet.id)) throw new TestRunError("TEST_SHEET_ID in .env doesn't look like a Google Sheet ID (the long code in the sheet's address).");
   const copy = structuredClone(wf) as N8nWorkflowInput;
+  // The source may itself be a [TEST] copy (Hana fixing one): take out the helper nodes it already has,
+  // so they are added once, not twice (n8n refuses a workflow with two nodes of the same id or name).
+  removeSetupNodes(copy);
   const { kind, node: trigger } = testTrigger(copy);
   const changes: string[] = [];
+  const todo: string[] = [];
   let webhookPath: string | null = null;
   let httpMethod = "POST";
+  const columns = expectedSheetColumns(wf);
 
+  const findCredential = (nodeType: string, placeholderTypes: string[]) => {
+    const rule = TEST_CREDENTIALS.find((r) => r.nodeTypes.includes(nodeType));
+    if (!rule) return { rule: null, cred: null, mismatch: false };
+    // Kai built the node for another kind of credential (e.g. a service account): don't force ours on it.
+    const mismatch = placeholderTypes.length > 0 && !placeholderTypes.includes(rule.credentialType);
+    const cred = mismatch ? null : ((opts.credentials ?? []).find((c) => c.name === rule.name && c.type === rule.credentialType) ?? null);
+    return { rule, cred, mismatch };
+  };
+  const attached = new Map<string, string[]>();
+  const missing = new Map<string, string[]>();
+
+  const switchedOff: string[] = [];
   for (const n of copy.nodes as Node[]) {
-    delete n.credentials; // the owner picks credentials in n8n
+    const own = n.credentials;
+    const placeholderTypes = Object.keys(own ?? {});
+    delete n.credentials;
     n.parameters ??= {};
+    const keepsOwn = opts.liveWorkflow === true && placeholderTypes.length > 0 && n !== trigger;
+
+    // Existing credentials, matched by node type and credential name.
+    const { rule, cred, mismatch } = keepsOwn ? { rule: null, cred: null, mismatch: false } : findCredential(n.type, placeholderTypes);
+    if (keepsOwn) {
+      n.credentials = own; // a real workflow already has the owner's real credentials
+    } else if (cred && rule) {
+      n.credentials = { [rule.credentialType]: { id: cred.id, name: cred.name } };
+      attached.set(cred.name, [...(attached.get(cred.name) ?? []), n.name]);
+    } else if (rule) {
+      const why = mismatch ? `needs a "${placeholderTypes.join("/")}" credential` : `no credential named "${rule.name}" (${rule.credentialType}) in your n8n`;
+      missing.set(why, [...(missing.get(why) ?? []), n.name]);
+    } else if (placeholderTypes.length && n !== trigger) {
+      const why = `needs a "${placeholderTypes.join("/")}" credential`;
+      missing.set(why, [...(missing.get(why) ?? []), n.name]);
+    }
 
     if (n === trigger && kind === "webhook") {
       webhookPath = `ai-office-test-${uniqueId}`;
@@ -91,6 +198,17 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
     if (n !== trigger && (isTriggerType(n.type) || n.type === MANUAL)) {
       n.disabled = true;
       changes.push(`"${n.name}": extra trigger switched off for the test.`);
+      switchedOff.push(n.name);
+      continue;
+    }
+    if (n.type === SHEETS) {
+      if (opts.sheet) {
+        // Only the document and tab change. Column mappings, "column to match on" and values stay as Kai built them.
+        n.parameters.documentId = { __rl: true, mode: "id", value: opts.sheet.id };
+        n.parameters.sheetName = { __rl: true, mode: "name", value: opts.sheet.tab };
+      } else {
+        todo.push(`"${n.name}": choose a test spreadsheet (set TEST_SHEET_ID in .env to have this done for you).`);
+      }
       continue;
     }
     const email = EMAIL_NODES[n.type];
@@ -103,7 +221,46 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
     }
     if (MESSAGING_NODES.has(n.type) || isWriteHttp(n) || repliesByEmail(n)) {
       n.disabled = true;
+      switchedOff.push(n.name);
       changes.push(`"${n.name}": switched off for the test (it could message real people or change another system).`);
+      continue;
+    }
+    // A real workflow's other steps would act on real systems with real logins.
+    // The chat model of an AI step is the one exception: it only answers. Its memory, tools and
+    // stores are plugged in through other connection types and could read or write real data.
+    const aiPart = keepsOwn && n.type.startsWith(AI_PREFIX) ? aiConnectionOf(copy, n.name) : null;
+    const safeAi = keepsOwn && n.type.startsWith(AI_PREFIX) && (aiPart === null || aiPart === "ai_languageModel");
+    if (opts.liveWorkflow && ((keepsOwn && !safeAi) || RISKY_WITHOUT_LOGIN.has(n.type))) {
+      n.disabled = true;
+      switchedOff.push(n.name);
+      changes.push(aiPart && n.type.startsWith(AI_PREFIX)
+        ? `"${n.name}": switched off for the test (it is an AI step's memory, tool or data store, and uses a real login).`
+        : `"${n.name}": switched off for the test (it uses a real login and could change real data).`);
+    }
+  }
+
+  const sheetNodes = (copy.nodes as Node[]).filter((n) => n.type === SHEETS).map((n) => n.name);
+  if (opts.sheet && sheetNodes.length) {
+    changes.push(`Google Sheets nodes (${sheetNodes.join(", ")}) now use your test sheet, tab "${opts.sheet.tab}". Column mappings are unchanged.`);
+  }
+  for (const [name, nodes] of attached) changes.push(`Your credential "${name}" attached to: ${nodes.join(", ")}.`);
+  for (const [why, nodes] of missing) todo.push(`Pick a credential by hand in: ${nodes.join(", ")} (${why}).`);
+
+  // Test-sheet housekeeping: helper nodes on their own branch from the trigger.
+  const sheetCred = (opts.credentials ?? []).find((c) => c.type === SHEETS_CRED && TEST_CREDENTIALS.some((r) => r.credentialType === SHEETS_CRED && r.name === c.name));
+  if (opts.sheet && sheetNodes.length) {
+    const usable = columns.length > 0 && columns.every((c) => !c.includes("{{") && !c.includes("}}"));
+    if (!sheetCred) {
+      todo.push(`Create a tab named "${opts.sheet.tab}" in the test sheet and add this header row yourself (no Google Sheets credential to do it with): ${columns.join(", ") || "the columns the workflow uses"}.`);
+    } else {
+      addSheetSetup(copy, trigger, kind, opts.sheet, usable ? columns : [], sheetCred);
+      changes.push(`This job has its own tab in the test sheet: "${opts.sheet.tab}". Helper nodes ("${SETUP_PREFIX} …") create it if it is missing.`);
+      if (usable) {
+        changes.push(`The helpers write this header row into the tab when it is empty${kind === "webhook" ? ", or wrong at the start of a happy-path run" : ""}: ${columns.join(", ")}.`);
+        if (kind === "webhook") changes.push("Before a happy-path run the helpers clear old test rows and keep the header.");
+      } else {
+        todo.push(`Add the header row to the tab "${opts.sheet.tab}" yourself: the app can't tell which columns this workflow expects.`);
+      }
     }
   }
 
@@ -111,15 +268,142 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   // Keep test executions so the result can be read back. No error workflow in tests.
   const { errorWorkflow: _drop, ...rest } = (copy.settings ?? {}) as Record<string, unknown>;
   copy.settings = { ...rest, executionOrder: "v1", saveManualExecutions: true, saveDataSuccessExecution: "all", saveDataErrorExecution: "all" };
-  return { workflow: copy, trigger: kind, webhookPath, httpMethod, changes };
+  return { workflow: copy, trigger: kind, webhookPath, httpMethod, changes, todo, switchedOff };
+}
+
+/** Removes every "[TEST setup] ..." helper node and every connection from or to one. */
+function removeSetupNodes(wf: N8nWorkflowInput): void {
+  const isSetup = (name: unknown) => String(name ?? "").startsWith(SETUP_PREFIX);
+  if (!(wf.nodes as Node[]).some((n) => isSetup(n.name))) return;
+  wf.nodes = (wf.nodes as Node[]).filter((n) => !isSetup(n.name));
+  const conns = (wf.connections ?? {}) as Record<string, Record<string, Array<Array<{ node?: string }> | null>>>;
+  for (const from of Object.keys(conns)) {
+    if (isSetup(from)) {
+      delete conns[from];
+      continue;
+    }
+    for (const type of Object.keys(conns[from] ?? {})) {
+      conns[from][type] = (conns[from][type] ?? []).map((branch) => (branch ? branch.filter((t) => !isSetup(t?.node)) : branch));
+    }
+  }
+}
+
+/** Names of the helper nodes (also used when judging a run). */
+export const SETUP = {
+  createTab: `${SETUP_PREFIX} Create test tab`,
+  readHeader: `${SETUP_PREFIX} Read header row`,
+  headerCorrect: `${SETUP_PREFIX} Header correct?`,
+  clearAsked: `${SETUP_PREFIX} Clear old rows?`,
+  clearRows: `${SETUP_PREFIX} Clear old rows`,
+  resetAsked: `${SETUP_PREFIX} Reset tab?`,
+  clearTab: `${SETUP_PREFIX} Clear whole tab`,
+  headerColumns: `${SETUP_PREFIX} Header columns`,
+  writeHeader: `${SETUP_PREFIX} Write header row`,
+} as const;
+
+/**
+ * Adds the housekeeping branch, built only from Google Sheets, IF and Set
+ * nodes (n8n blocks Google credentials inside HTTP Request nodes):
+ *
+ *   trigger → Create test tab → Read header row → Header correct?
+ *     yes → Clear old rows? ─yes→ Clear old rows (header kept)
+ *     no  → Reset tab?      ─yes→ Clear whole tab → Header columns → Write header row
+ *
+ * "Clear old rows?" is yes when the app asked for it (happy-path run).
+ * "Reset tab?" is yes when row 1 is empty, or when the header is wrong and
+ * the app asked for a clean start. A wrong header on any other run is left
+ * alone and reported as a header mismatch.
+ *
+ * The branch hangs off the trigger and sits above every other node: with
+ * execution order v1, n8n finishes the topmost branch first, so the tab is
+ * ready before the workflow's own Sheets nodes run. The workflow's own data
+ * path is untouched. Every Sheets helper continues on error.
+ */
+function addSheetSetup(copy: N8nWorkflowInput, trigger: Node, kind: "webhook" | "manual", sheet: TestSheet, columns: string[], cred: N8nCredential): void {
+  const nodes = copy.nodes as Node[];
+  const [tx, ty] = trigger.position ?? [0, 0];
+  const top = Math.min(ty, ...nodes.map((n) => n.position?.[1] ?? 0)) - 480;
+  const credentials = { [SHEETS_CRED]: { id: cred.id, name: cred.name } };
+  const doc = { __rl: true, mode: "id", value: sheet.id };
+  const onTab = { resource: "sheet", authentication: "oAuth2", documentId: doc, sheetName: { __rl: true, mode: "name", value: sheet.tab } };
+  const isTrue = (id: string, expression: string) => ({
+    conditions: {
+      options: { caseSensitive: true, leftValue: "", typeValidation: "strict", version: 2 },
+      conditions: [{ id, leftValue: expression, rightValue: "", operator: { type: "boolean", operation: "true", singleValue: true } }],
+      combinator: "and",
+    },
+    options: {},
+  });
+  const sheetsNode = (id: string, name: string, x: number, y: number, parameters: Record<string, unknown>, extra: Record<string, unknown> = {}): Node => ({
+    id, name, type: SHEETS, typeVersion: 4.7, position: [tx + x, top + y], credentials, parameters, onError: "continueRegularOutput", alwaysOutputData: true, ...extra,
+  });
+  const ifNode = (id: string, name: string, x: number, y: number, expression: string): Node => ({
+    id, name, type: "n8n-nodes-base.if", typeVersion: 2.4, position: [tx + x, top + y], parameters: isTrue(id, expression),
+  });
+  const to = (name: string) => [{ node: name, type: "main", index: 0 }];
+  const conns = copy.connections as Record<string, { main?: Array<Array<{ node: string; type: string; index: number }>> }>;
+
+  // The app adds ?aiOfficeClear=1 to the test call for a happy-path run only.
+  const asked = kind === "webhook" ? `$(${JSON.stringify(trigger.name)}).first().json.query?.${CLEAR_PARAM} === '1'` : "false";
+  const headerKeys = "Object.keys($json).filter((k) => k !== 'row_number')";
+  const SEP = "|~|";
+  // "Read header row" returns every row in the tab; the steps after it must still run only once.
+  const once = { executeOnce: true };
+
+  nodes.push(sheetsNode("test-setup-create", SETUP.createTab, 220, 0, { resource: "sheet", operation: "create", authentication: "oAuth2", documentId: doc, title: sheet.tab, options: {} }, { executeOnce: true }));
+
+  if (columns.length === 0) {
+    // Columns unknown: only make sure the tab exists and clear old rows when asked.
+    if (kind === "webhook") {
+      nodes.push(
+        ifNode("test-setup-clear-q", SETUP.clearAsked, 440, 0, `={{ ${asked} }}`),
+        sheetsNode("test-setup-clear", SETUP.clearRows, 660, 0, { ...onTab, operation: "clear", clear: "wholeSheet", keepFirstRow: true }, once),
+      );
+      conns[SETUP.createTab] = { main: [to(SETUP.clearAsked)] };
+      conns[SETUP.clearAsked] = { main: [to(SETUP.clearRows), []] };
+    }
+  } else {
+    nodes.push(
+      // Row 1 read as data: its keys are the tab's real column names; nothing comes back when row 1 is empty.
+      sheetsNode("test-setup-read", SETUP.readHeader, 440, 0, { ...onTab, operation: "read", options: { dataLocationOnSheet: { values: { rangeDefinition: "specifyRange", headerRow: 1, firstDataRow: 1 } } } }, { executeOnce: true }),
+      ifNode("test-setup-correct-q", SETUP.headerCorrect, 660, 0, `={{ ${headerKeys}.join('${SEP}') === ${JSON.stringify(columns.join(SEP))} }}`),
+      ifNode("test-setup-clear-q", SETUP.clearAsked, 880, -100, `={{ ${asked} }}`),
+      sheetsNode("test-setup-clear", SETUP.clearRows, 1100, -100, { ...onTab, operation: "clear", clear: "wholeSheet", keepFirstRow: true }, once),
+      ifNode("test-setup-reset-q", SETUP.resetAsked, 880, 100, `={{ ${headerKeys}.length === 0 || ${asked} }}`),
+      sheetsNode("test-setup-clear-tab", SETUP.clearTab, 1100, 100, { ...onTab, operation: "clear", clear: "wholeSheet", keepFirstRow: false }, once),
+      {
+        id: "test-setup-cols", name: SETUP.headerColumns, type: "n8n-nodes-base.set", typeVersion: 3.4, position: [tx + 1320, top + 100],
+        // One item whose keys are the column names (blank values).
+        parameters: { mode: "raw", jsonOutput: JSON.stringify(Object.fromEntries(columns.map((c) => [c, ""]))), options: {} },
+        executeOnce: true,
+      },
+      // On an empty tab, appending with automatic mapping writes the item's keys as the header row.
+      sheetsNode("test-setup-write", SETUP.writeHeader, 1540, 100, { ...onTab, operation: "append", columns: { mappingMode: "autoMapInputData", value: {}, matchingColumns: [], schema: [] }, options: { handlingExtraData: "insertInNewColumn" } }, { alwaysOutputData: false, ...once }),
+    );
+    conns[SETUP.createTab] = { main: [to(SETUP.readHeader)] };
+    conns[SETUP.readHeader] = { main: [to(SETUP.headerCorrect)] };
+    conns[SETUP.headerCorrect] = { main: [to(SETUP.clearAsked), to(SETUP.resetAsked)] };
+    conns[SETUP.clearAsked] = { main: [to(SETUP.clearRows), []] };
+    conns[SETUP.resetAsked] = { main: [to(SETUP.clearTab), []] };
+    conns[SETUP.clearTab] = { main: [to(SETUP.headerColumns)] };
+    conns[SETUP.headerColumns] = { main: [to(SETUP.writeHeader)] };
+  }
+
+  const out = ((conns[trigger.name] ??= {}).main ??= [[]]);
+  (out[0] ??= []).unshift({ node: SETUP.createTab, type: "main", index: 0 });
 }
 
 /**
  * Re-checks the workflow as it is in n8n right now (the owner may have edited
- * it): refuses to test if anything could reach someone other than the owner.
+ * it): refuses to test if anything could reach someone other than the owner,
+ * or touch a spreadsheet other than the test sheet.
  */
-export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string): string[] {
+export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string, opts: { sheet?: TestSheet; mustStayOff?: string[] } = {}): string[] {
   const problems: string[] = [];
+  for (const name of opts.mustStayOff ?? []) {
+    const n = (live.nodes as Node[]).find((x) => x.name === name);
+    if (n && n.disabled !== true) problems.push(`"${name}" was switched off for safety but is switched on again.`);
+  }
   for (const n of live.nodes as Node[]) {
     if (n.disabled === true) continue;
     const email = EMAIL_NODES[n.type];
@@ -131,9 +415,97 @@ export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string): string[
       if (extra.length) problems.push(`"${n.name}" has cc/bcc recipients.`);
     } else if (MESSAGING_NODES.has(n.type) || repliesByEmail(n)) problems.push(`"${n.name}" (messaging node) is switched on.`);
     else if (isWriteHttp(n)) problems.push(`"${n.name}" (HTTP ${String(n.parameters?.method)}) is switched on.`);
+    else if (n.type === SHEETS && opts.sheet) {
+      const doc = n.parameters?.documentId as { value?: unknown } | string | undefined;
+      const id = typeof doc === "string" ? doc : String(doc?.value ?? "");
+      if (id !== opts.sheet.id) problems.push(`"${n.name}" points at a spreadsheet that is not your test sheet.`);
+      else if (n.parameters?.operation !== "create") {
+        const tab = n.parameters?.sheetName as { value?: unknown } | string | undefined;
+        const name = typeof tab === "string" ? tab : String(tab?.value ?? "");
+        if (name !== opts.sheet.tab) problems.push(`"${n.name}" points at the tab "${name}", not this job's test tab "${opts.sheet.tab}".`);
+      } else if (String(n.parameters?.title ?? "") !== opts.sheet.tab) {
+        problems.push(`"${n.name}" would create a tab that is not this job's test tab.`);
+      }
+    }
   }
   if (live.name && !live.name.startsWith("[TEST]")) problems.push("The workflow's name no longer starts with [TEST].");
   return problems;
+}
+
+// ---------- what to send ----------
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * What the app actually posts. A payload written the way n8n *shows* webhook
+ * data ({ body: {...}, headers?, query?, params? }) is unwrapped: the inner
+ * body is posted, so the workflow sees $json.body.name, not $json.body.body.name.
+ */
+export function webhookRequest(payload: unknown): { body: unknown; query: Record<string, string> } {
+  if (isObject(payload) && isObject(payload.body) && Object.keys(payload).every((k) => ["body", "headers", "query", "params"].includes(k))) {
+    const query = isObject(payload.query)
+      ? Object.fromEntries(Object.entries(payload.query).filter(([, v]) => ["string", "number", "boolean"].includes(typeof v)).map(([k, v]) => [k, String(v)]))
+      : {};
+    return { body: payload.body, query };
+  }
+  return { body: payload, query: {} };
+}
+
+// ---------- what a pass requires ----------
+
+export interface TestExpectations {
+  /** True for the happy-path test: stricter rules apply. */
+  happyPath: boolean;
+  /** Nodes that must have run without error and produced output. */
+  mustRun: string[];
+  /** Nodes that add a row to the sheet. */
+  rowNodes: string[];
+  /** Contact details sent in the payload that the new row must contain. */
+  rowValues: Array<{ field: string; value: string }>;
+  /** The header the workflow's Sheets nodes expect, and the tab it is checked against (when a test sheet is set). */
+  sheetColumns?: string[];
+  sheetTab?: string;
+}
+
+const CONTACT_FIELD = /name|phone|mobile|tel|email/i;
+
+function contactValues(value: unknown, path = "", out: Array<{ field: string; value: string }> = []) {
+  if (isObject(value)) for (const [k, v] of Object.entries(value)) contactValues(v, k, out);
+  else if ((typeof value === "string" || typeof value === "number") && CONTACT_FIELD.test(path) && String(value).trim()) out.push({ field: path, value: String(value).trim() });
+  return out;
+}
+
+/**
+ * Works out what this test must show, from the workflow Kai built, Rosa's
+ * test cases and the payload. Happy path: every email node that writes to
+ * the customer (recipient comes from the data) must run, and the row added
+ * to the sheet must contain the contact details that were sent.
+ */
+export function buildExpectations(
+  original: N8nWorkflowInput,
+  test: string,
+  payload: unknown,
+  testCases: Array<{ kind: string; payloadFile: string | null; mustRunNodes?: string[] }> = [],
+  sheet?: TestSheet,
+): TestExpectations {
+  const mine = testCases.filter((t) => t.payloadFile === test);
+  const happyCase = mine.find((t) => t.kind === "happy_path");
+  const happyPath = !!happyCase || (mine.length === 0 && /happy/i.test(test));
+  const header = sheet ? { sheetColumns: expectedSheetColumns(original), sheetTab: sheet.tab } : {};
+  if (!happyPath) return { happyPath, mustRun: [], rowNodes: [], rowValues: [], ...header };
+
+  const nodes = original.nodes as Node[];
+  const named = (happyCase?.mustRunNodes ?? []).filter((n) => nodes.some((x) => x.name === n));
+  const customerEmails = nodes
+    .filter((n) => n.disabled !== true && EMAIL_NODES[n.type] && sendsEmail(n) && String(n.parameters?.[EMAIL_NODES[n.type].to] ?? "").trim().startsWith("="))
+    .map((n) => n.name);
+  return {
+    happyPath,
+    mustRun: named.length ? named : customerEmails,
+    rowNodes: nodes.filter((n) => n.disabled !== true && appendsRow(n)).map((n) => n.name),
+    rowValues: contactValues(webhookRequest(payload).body),
+    ...header,
+  };
 }
 
 export interface TestResult {
@@ -146,27 +518,128 @@ export interface TestResult {
   at: string;
 }
 
-/** Pass/fail from one n8n execution. Pure. */
-export function judgeExecution(test: string, ex: N8nExecution, now = new Date().toISOString()): TestResult {
+const digits = (s: string) => s.replace(/\D/g, "");
+const norm = (s: string) => s.trim().toLowerCase();
+
+/** Pass/fail from one n8n execution, read at node level. Pure. */
+export function judgeExecution(test: string, ex: N8nExecution, now = new Date().toISOString(), expect?: TestExpectations): TestResult {
   const result = ex.data?.resultData;
   const runData = result?.runData ?? {};
-  const nodesRun = Object.keys(runData);
+  // The app's own helper nodes are not part of the workflow under test.
+  const nodesRun = Object.keys(runData).filter((n) => !n.startsWith(SETUP_PREFIX));
+  // A node set to "continue on error" is marked success by n8n; its failure only
+  // shows as an output item that is exactly { error: "..." }. Count both forms.
+  const continuedError = (runs: (typeof runData)[string]) => {
+    for (const run of runs) {
+      for (const branch of run.data?.main ?? []) {
+        for (const item of branch ?? []) {
+          const json = item?.json ?? {};
+          if (Object.keys(json).length === 1 && typeof json.error === "string") return { message: json.error as string, description: undefined as string | undefined };
+        }
+      }
+    }
+    return undefined;
+  };
+  const errors = Object.entries(runData)
+    // "Create test tab" fails on every run after the first (the tab exists): that is expected.
+    .filter(([name]) => name !== SETUP.createTab)
+    .map(([name, runs]) => ({ name, error: runs.find((r) => r.error)?.error ?? continuedError(runs) }))
+    .filter((x) => x.error);
   // A node that failed but continued (onError) still counts as a failure of the test.
-  const nodeError = Object.entries(runData)
-    .map(([name, runs]) => ({ name, error: runs.find((r) => r.error)?.error }))
-    .find((x) => x.error);
+  const nodeError = errors.find((x) => !x.name.startsWith(SETUP_PREFIX));
+  const setupError = errors.find((x) => x.name.startsWith(SETUP_PREFIX));
+  const setupNote = setupError
+    ? ` Note: the test-sheet helper "${setupError.name}" failed (${setupError.error?.message ?? "error"}). Check the job's tab in the test sheet yourself.`
+    : "";
   const base = { test, executionId: ex.id ?? null, nodesRun, at: now };
+  const last = result?.lastNodeExecuted && !result.lastNodeExecuted.startsWith(SETUP_PREFIX) ? result.lastNodeExecuted : nodesRun.at(-1);
 
-  if (ex.status === "success" && !nodeError) {
-    return { ...base, status: "pass", message: `Finished without errors. ${nodesRun.length} node${nodesRun.length === 1 ? "" : "s"} ran.`, failedNode: null };
-  }
   if (ex.status === "running" || ex.status === "new" || ex.status === "waiting") {
     return { ...base, status: "not_run", message: `The run has not finished yet (status: ${ex.status}). Check again in a moment.`, failedNode: null };
   }
-  const failedNode = result?.error?.node?.name ?? nodeError?.name ?? result?.lastNodeExecuted ?? null;
-  const why = result?.error?.message ?? nodeError?.error?.message ?? `Execution status: ${ex.status ?? "unknown"}`;
-  const hint = result?.error?.description ?? nodeError?.error?.description;
-  return { ...base, status: "fail", message: `${failedNode ? `Failed at "${failedNode}": ` : ""}${why}${hint ? ` (${hint})` : ""}`, failedNode };
+
+  // Test sheet header mismatch: say exactly that, with both column lists, instead of a generic failure.
+  const firstJson = (node: string) => (runData[node] ?? []).flatMap((run) => (run.data?.main ?? []).flatMap((branch) => branch ?? []))[0]?.json;
+  if (expect?.sheetColumns?.length) {
+    const read = firstJson(SETUP.readHeader);
+    const readFailed = !!read && Object.keys(read).length === 1 && typeof read.error === "string";
+    const actual = read && !readFailed ? Object.keys(read).filter((k) => k !== "row_number") : null;
+    const headerRewritten = !!runData[SETUP.writeHeader] && !errors.some((e) => e.name === SETUP.writeHeader || e.name === SETUP.clearTab);
+    const wrong = actual !== null && actual.length > 0 && actual.join("|~|") !== expect.sheetColumns.join("|~|");
+    const n8nSaysSo = /column names were updated/i.test(`${result?.error?.message ?? ""} ${nodeError?.error?.message ?? ""}`);
+    if ((wrong && !headerRewritten) || n8nSaysSo) {
+      const failedNode = result?.error?.node?.name ?? nodeError?.name ?? null;
+      return {
+        ...base, status: "fail", failedNode,
+        message:
+          `Test sheet header mismatch${expect.sheetTab ? ` in the tab "${expect.sheetTab}"` : ""}. ` +
+          `Expected columns: ${expect.sheetColumns.join(", ")}. ` +
+          `Actual columns: ${actual === null ? "could not be read" : actual.length ? actual.join(", ") : "(row 1 is empty)"}. ` +
+          `Run the happy-path test to reset the tab, or correct row 1 yourself.${failedNode ? ` (Stopped at "${failedNode}".)` : ""}`,
+      };
+    }
+  }
+  if (ex.status !== "success" || nodeError) {
+    const failedNode = result?.error?.node?.name ?? nodeError?.name ?? result?.lastNodeExecuted ?? null;
+    const why = result?.error?.message ?? nodeError?.error?.message ?? `Execution status: ${ex.status ?? "unknown"}`;
+    const hint = result?.error?.description ?? nodeError?.error?.description;
+    return { ...base, status: "fail", message: `${failedNode ? `Failed at "${failedNode}": ` : ""}${why}${hint ? ` (${hint})` : ""}${setupNote}`, failedNode };
+  }
+
+  // No errors. For the happy path that is not enough: check what actually happened.
+  // Every kind of output counts: a chat model plugged into an AI step answers on "ai_languageModel", not on "main".
+  const outputs = (node: string) =>
+    (runData[node] ?? []).flatMap((run) =>
+      Object.values((run.data ?? {}) as Record<string, Array<Array<{ json?: Record<string, unknown> }> | null> | undefined>).flatMap((branches) =>
+        (branches ?? []).flatMap((branch) => (branch ?? []).map((item) => item?.json ?? {})),
+      ),
+    );
+  if (expect?.happyPath) {
+    const problems: string[] = [];
+    let failedNode: string | null = null;
+
+    for (const node of expect.mustRun) {
+      if (!runData[node]) {
+        problems.push(`"${node}" did not run${last ? ` (the run stopped at "${last}")` : ""}.`);
+        failedNode ??= node;
+      } else if (outputs(node).length === 0) {
+        problems.push(`"${node}" ran but produced nothing.`);
+        failedNode ??= node;
+      }
+    }
+
+    if (expect.rowNodes.length && expect.rowValues.length) {
+      const ran = expect.rowNodes.filter((n) => runData[n]);
+      if (ran.length === 0) {
+        problems.push(`No row was added to the sheet (${expect.rowNodes.map((n) => `"${n}"`).join(", ")} did not run).`);
+        failedNode ??= expect.rowNodes[0];
+      } else {
+        const written = ran.flatMap((n) => outputs(n)).flatMap((json) => Object.values(json)).filter((v) => typeof v === "string" || typeof v === "number").map((v) => String(v));
+        const has = (value: string) =>
+          written.some((w) => norm(w) === norm(value)) || (digits(value).length >= 6 && written.some((w) => digits(w) === digits(value)));
+        const missing = expect.rowValues.filter((v) => !has(v.value)).map((v) => v.field);
+        if (missing.length) {
+          problems.push(`The row added by "${ran[0]}" is missing the ${[...new Set(missing)].join(", ")} that was sent.`);
+          failedNode ??= ran[0];
+        }
+      }
+    }
+
+    if (problems.length) return { ...base, status: "fail", message: `No errors, but the happy path did not complete: ${problems.join(" ")}${setupNote}`, failedNode };
+    const checked = [
+      expect.mustRun.length ? `${expect.mustRun.map((n) => `"${n}"`).join(", ")} ran` : "",
+      expect.rowNodes.length && expect.rowValues.length ? `the new row contains the ${[...new Set(expect.rowValues.map((v) => v.field))].join(", ")} that was sent` : "",
+    ].filter(Boolean);
+    return {
+      ...base, status: "pass", failedNode: null,
+      message: `Happy path completed: ${checked.join(", and ") || "no errors"}. ${nodesRun.length} node${nodesRun.length === 1 ? "" : "s"} ran.${setupNote}`,
+    };
+  }
+
+  return {
+    ...base, status: "pass", failedNode: null,
+    message: `Finished without errors; ${nodesRun.length} node${nodesRun.length === 1 ? "" : "s"} ran${last ? `, ending at "${last}"` : ""}. Only errors are checked for this test: compare the outcome with the test plan.${setupNote}`,
+  };
 }
 
 /** Newest execution of the workflow that started at or after `sinceIso`, with data. */
@@ -187,6 +660,16 @@ export async function latestExecutionSince(
   return null;
 }
 
+/** What to say when the test webhook ran out of time and no finished run was found afterwards. `button` is the caller's own test button. */
+export function slowWebhookMessage(button: string): string {
+  return (
+    "n8n took longer than 30 seconds to answer the test, and the run had not finished when I looked. " +
+    "That usually means a slow step (an AI model, for example), not a connection problem. " +
+    'Open the [TEST] workflow in n8n and look under "Executions" to see how the run ended. ' +
+    `To test again: click "Execute workflow" in n8n, then press ${button}.`
+  );
+}
+
 /**
  * Sends one payload to the test webhook. The address only answers while the
  * owner has clicked "Execute workflow" in the n8n editor.
@@ -197,18 +680,25 @@ export async function sendToTestWebhook(
   method: string,
   payload: unknown,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ ok: true } | { ok: false; message: string }> {
-  const url = `${baseUrl.replace(/\/+$/, "")}/webhook-test/${path}`;
+  extraQuery: Record<string, string> = {},
+): Promise<{ ok: true } | { ok: false; message: string; /** n8n was reached but did not answer in time: the run may still be going */ timedOut?: boolean }> {
+  const { body, query } = webhookRequest(payload);
+  const url = new URL(`${baseUrl.replace(/\/+$/, "")}/webhook-test/${path}`);
+  for (const [k, v] of Object.entries({ ...query, ...extraQuery })) url.searchParams.set(k, v);
   const hasBody = !["GET", "HEAD"].includes(method);
   let res: Response;
   try {
-    res = await fetchImpl(url, {
+    res = await fetchImpl(url.toString(), {
       method,
       headers: hasBody ? { "content-type": "application/json" } : {},
-      body: hasBody ? JSON.stringify(payload) : undefined,
+      body: hasBody ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(30_000),
     });
-  } catch {
+  } catch (e) {
+    // Out of time is not "unreachable": a webhook that answers when its last step is done can simply be slow.
+    if ((e as { name?: string } | null)?.name === "TimeoutError") {
+      return { ok: false, timedOut: true, message: "n8n took longer than 30 seconds to answer the test. That usually means a slow step (an AI model, for example), not a connection problem." };
+    }
     return { ok: false, message: "Could not reach the test webhook on your n8n. Check your internet connection." };
   }
   if (res.status === 404) {

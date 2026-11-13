@@ -28,7 +28,8 @@ export interface OfficeViewChoice {
 }
 
 export function parseOfficeViewPref(raw: unknown): OfficeViewPref {
-  return OFFICE_VIEW_PREFS.includes(raw as OfficeViewPref) ? (raw as OfficeViewPref) : "auto";
+  // The classic 2D office stays the default until the owner approves the 3D office as finished.
+  return OFFICE_VIEW_PREFS.includes(raw as OfficeViewPref) ? (raw as OfficeViewPref) : "2d";
 }
 
 /** Why "Auto" would avoid 3D on this device, or null when the device looks fine. */
@@ -72,7 +73,7 @@ export function readOfficeViewPref(): OfficeViewPref {
   try {
     return parseOfficeViewPref(window.localStorage.getItem(OFFICE_VIEW_KEY));
   } catch {
-    return "auto";
+    return "2d";
   }
 }
 

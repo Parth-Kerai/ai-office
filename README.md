@@ -1,0 +1,233 @@
+# AI Office
+
+A local web app for an AI automation agency. You describe a client's business problem by chat or voice. A team of AI agents, shown as cartoon characters in an office, turns it into an n8n automation package that you test and deliver. A tenth agent, Hana, watches the workflows already in your n8n and helps you fix them when they break.
+
+The app runs only on your own computer (http://127.0.0.1:3000). Your keys stay in the `.env` file and are never shown, logged or uploaded.
+
+All commands below are for **PowerShell** on Windows.
+
+## Contents
+
+- [What you get for each job](#what-you-get-for-each-job)
+- [First-time setup](#first-time-setup)
+- [Start and stop the app](#start-and-stop-the-app)
+- [Daily use: one job from start to finish](#daily-use-one-job-from-start-to-finish)
+- [Hana: when a workflow breaks](#hana-when-a-workflow-breaks)
+- [Your settings](#your-settings)
+- [What it costs](#what-it-costs)
+- [Safety rules the app enforces](#safety-rules-the-app-enforces)
+- [When something goes wrong](#when-something-goes-wrong)
+- [Commands](#commands)
+- [For developers](#for-developers)
+
+## What you get for each job
+
+Each job is saved in `projects\<client>\<job-id>\`:
+
+| File | Written by | What it is |
+| --- | --- | --- |
+| `brief.md`, `brief.json` | Maya | The client's problem, in your words |
+| `requirements.md` | Arjun | User stories, acceptance criteria, ROI estimate |
+| `architecture.md` | Lena | The design, a flowchart and a node-by-node plan |
+| `workflow.json`, `error-workflow.json` | Kai | The n8n workflow(s) to import |
+| `build-notes.md` | Kai | Credentials to connect and things Kai was unsure about |
+| `test-plan.md`, `test-payloads\` | Rosa | Automatic checks, test cases and sample data |
+| `test-results.md` | Rosa | Pass/fail from real test runs in your n8n |
+| `security-review.md` | Omar | Security and privacy findings |
+| `setup-guide.md`, `handover.md`, `video-script.md` | Priya | Documents for the client |
+| `proposal.md`, `proposal.pdf` | Leo | The proposal, with your prices |
+| `job-log.json` | Sam | Everything that happened, with cost per agent |
+
+The package is a strong, checked starting point. Before you deliver it you still connect the client's real accounts in n8n and run the tests.
+
+## First-time setup
+
+You need Node.js 20 or newer, Git, and an n8n instance (n8n Cloud or your own). Check Node with:
+
+```powershell
+node --version
+```
+
+1. Open PowerShell in the project folder and install the packages:
+
+   ```powershell
+   cd "C:\Users\Asus\OneDrive\Desktop\muti-agent"
+   npm install
+   ```
+
+2. Create your settings file from the example, then open it:
+
+   ```powershell
+   Copy-Item .env.example .env
+   notepad .env
+   ```
+
+3. Fill in the values after the `=` signs and save:
+
+   | Line | Where to get it |
+   | --- | --- |
+   | `ANTHROPIC_API_KEY=` | console.anthropic.com → API Keys. Add credit under Billing and set a monthly limit. |
+   | `N8N_BASE_URL=` | Your n8n address, for example `https://yourname.app.n8n.cloud` |
+   | `N8N_API_KEY=` | In n8n: Settings → n8n API → Create an API key |
+   | `OWNER_TEST_EMAIL=` | Your own email. Test runs only ever send email to this address. |
+   | `TEST_SHEET_ID=` | The long code in the address of a Google Sheet you keep for tests. Each job gets its own tab in it, created for you. |
+   | `OPENAI_API_KEY=` | Optional. Not used yet. |
+
+4. Check the keys work (values are never printed):
+
+   ```powershell
+   npm run check:keys
+   ```
+
+5. Download your n8n's API description, so the app only uses fields your n8n version accepts:
+
+   ```powershell
+   npm run n8n:openapi
+   ```
+
+## Start and stop the app
+
+```powershell
+cd "C:\Users\Asus\OneDrive\Desktop\muti-agent"
+npm run dev
+```
+
+Open http://127.0.0.1:3000 in Chrome or Edge. To stop the app, press `Ctrl+C` in that PowerShell window.
+
+Changes to `.env` are picked up while the app runs. After changing a file in `config\`, stop and start the app.
+
+## Daily use: one job from start to finish
+
+1. **Start a job.** Click **+ New** in the left sidebar. Type the client's problem in the chat at the bottom, or use the 🎙 button (tap to start, tap to stop, or hold while you speak; English, Hindi or Gujarati). Voice needs Chrome or Edge.
+2. **Answer Maya.** She asks at most three questions at a time, then writes the brief.
+3. **Approve the brief.** Click **View brief**, then **Approve brief**, or tell Maya what to change.
+4. **Let the team work.** Arjun writes the requirements and Lena designs the workflow. The bottom bar shows who is working. You can close the tab; work continues.
+5. **Approve the architecture.** Click **View architecture**, then **Approve**, or **Request changes** and say what to change. Sam sends your request to the right person.
+6. **Build and checks.** Kai builds the workflow and Rosa reviews it, up to three rounds. Then Omar reviews security, and Priya and Leo write the documents and the proposal. If Kai and Rosa can't agree, you choose: deliver as is, or give Kai guidance.
+7. **Answer questions.** If a character shows "waiting for you", the bottom bar shows their question. Type your answer there.
+8. **Push to n8n.** When the job is done, click **Push to my n8n**. The workflow is uploaded switched off, and you get a link. The app never switches a workflow on.
+9. **Test it.** Click **Test run**, then **Upload [TEST] copy**. Open the link, click **Execute workflow** in n8n, then press **Send** next to a test in the app. You get PASS or FAIL for each test. Repeat "Execute workflow" then "Send" for each one. Run **happy-path first**: it prepares the job's tab in your test sheet (named like `TEST bright-smile-dental 2cb9`) with the right header and clears old test rows.
+10. **Deliver.** Click **Download package** for a zip of everything, and **Proposal PDF** → **Export as PDF** for the proposal.
+
+Click any character at any time to read their latest work, see their history, or chat with them about the job. Chat answers questions; to change their work, use **Request changes** at an approval step. Click **Sam** for the job log and the cost per agent.
+
+### Teaching Kai your style
+
+In **Settings → Kai's examples**, click **Show my n8n workflows** and **Import** one you built and trust. Kai can then use its node types and copies its parameter style. Passwords and tokens are removed before the copy is saved, and the files stay out of git.
+
+## Hana: when a workflow breaks
+
+Hana sits on the left side of the office, above Maya. The light above her desk is **green** (all good), **amber** (warning) or **red** (a switched-on workflow is failing). She checks your n8n every 2 minutes while the app is running. Checking is free. When you start the app she first catches up on the runs that happened while it was closed.
+
+**What she watches.** Every workflow in your n8n: switched on or not, `[TEST]` copies, built by the office or by you. And every kind of run: live runs, the test runs you start by hand, retries, and runs of sub-workflows and error workflows. Each card says **Live** or **Test run** (or **Not switched on** for a setup problem in a workflow that isn't published).
+
+**What she catches.** Nothing below is written for one app. She reads n8n's own error texts, step types and logins, so any app n8n supports is covered:
+- failed runs, traced back to the step that really caused them (a "Stop and Error" step only reports; the card names the earlier step)
+- steps that are switched off but sit on the path the data takes
+- errors hidden by "continue on fail"
+- runs that finish without errors but where nothing happened (using Rosa's test plan when the office built the workflow), and AI steps that answered nothing
+- saved logins that are missing, expired, revoked or deleted, and steps with no login attached
+- values never filled in (`REPLACE_WITH_...`, example IDs, an empty chooser)
+- usage limits (429 and the like), wrong IDs, and "signed in but not allowed" problems
+- links to sub-workflows or error workflows that were deleted or archived
+- switched-on workflows that stopped running, and schedules that look wrong
+- runs that are stuck, waiting too long, or far slower than usual
+- switched-on workflows with no error workflow
+- webhooks: a test address used for real, a path nothing listens on, two webhooks on one address, no secret header
+
+**Three colours.** Red: a switched-on workflow is failing. Amber: a warning. Blue: advice about how a workflow is set up. Blue cards are listed apart under "Advice" and never change the light.
+
+1. Click Hana. Each problem is a card: workflow, step, what went wrong in plain English, when, how often, and how serious. The same problem seen again adds to the count on its card; it does not make a new card. **Check now** looks again straight away. A card closes by itself when the next run is clean.
+2. Open a card and click **Diagnose**. Hana reads the workflow and the run and explains the cause (this uses the AI, a few cents; the card shows the cost). A switched-off step needs no AI, so that diagnosis is free. If she has solved something similar before, that lesson is shown first.
+3. Pick a mode:
+   - **Teach me**: numbered steps saying where to click, what to change and why. **Read the steps aloud** speaks them in English, Hindi or Gujarati. After you make the change in n8n and run the workflow once, click **Did it work?**
+   - **Fix it for me**: Hana changes a copy named `[TEST] ...`, never your real workflow. Open the copy in n8n, click **Execute workflow**, then **Run test** here. You see a before/after table and PASS or FAIL. Only after a PASS can you click **Approve: apply to my workflow**. If the workflow is switched on, the fix is live straight away. **Roll back** puts the old version back.
+4. **Known / ignore** puts a card away for good, even if the problem is seen again. **Reopen** (under "Closed, known and ignored") brings it back.
+
+**AI called by HTTP Request.** If a workflow asks an AI model for an answer with a plain HTTP Request, Hana shows a blue card: use n8n's AI nodes instead. Workflows the office builds now always do (see "AI steps" under Safety rules).
+
+**Switching a step back on.** If the cause is a step that was switched off, Hana can switch it back on for you, with the same test, Approve and Roll back as any other fix. She will not do it when the step has no saved login (it would only fail), when it is a trigger, or in a `[TEST]` copy for a step the office switched off on purpose (in a test copy, every step that could message real people or change another system is switched off; an HTTP call that is not a plain read counts as one).
+
+**Many clients.** Hana watches every workflow the office has built and pushed to n8n, plus anything else in your n8n. Each card shows the client and job it belongs to. Use the **Client** and **Job** dropdowns at the top of her panel to see one client or one job at a time.
+
+**Every kind of build.** For an AI agent she names the part that failed (its chat model, memory or a tool). For a step that runs another workflow she points you to that workflow's own card. If an error workflow is broken she tells you whose failures are going unnoticed. She also warns you ("Broken link") when a switched-on workflow points at a workflow that was deleted or archived.
+
+**She passes work to the team.** You see it on the card under "Handed to the team", and in that agent's panel under "From Hana":
+- **Omar** gets every saved-login problem, with the other workflows that use the same login.
+- **Lena and Kai** get anything that needs a redesign instead of a setting change. **Start redesign job** (on Hana's card, and in Lena's and Kai's "From Hana" list) creates a new job for that client, gives Maya the brief in that job's chat, and opens the job. Maya answers with her questions (one short reply, a cent or two). From there it is a normal job. Pressing the button again opens the same job.
+- **Priya** is asked to update that client's guides after a fix changed their workflow.
+- **Sam** shows open problems client by client.
+
+**Lessons carry over.** What fixed a problem for one client is shown first when another client's workflow has the same kind of error on the same kind of step.
+
+What Hana will not fix for you: expired logins, usage limits, and outages at another service (only you can sign in again or raise a limit), and workflows that don't start with a Webhook or Manual trigger, which includes sub-workflows and error workflows (they can't be tested safely). For those she teaches you the steps.
+
+## Your settings
+
+| File | What you set there |
+| --- | --- |
+| `.env` | Keys, your n8n address, your test email and test sheet |
+| `config\pricing.ts` | Your currency, setup-fee tiers, monthly care plan and payment terms. Leo never invents a price. |
+| `config\agency.ts` | Your agency name and contact line for the proposal PDF |
+| `config\test-run.ts` | Which of your n8n credentials a [TEST] copy uses, by name |
+| `config\models.ts` | Which Claude model each kind of agent uses |
+| `agents\*.md` | Each agent's instructions |
+
+After you change prices, open Leo's panel on a job and click **Redo proposal** if its setup fee shows "to be confirmed".
+
+## What it costs
+
+You pay Anthropic for the AI calls. A full job has cost between about US$0.85 (a simple workflow) and US$1.70 (the dental-clinic test with reminders) in tests; a chat message with an agent costs a cent or less. Each job has a US$2.00 cost cap. When a job reaches it, the job pauses and the bottom bar offers **Raise cap and continue**. The top bar shows the cost so far, and Sam's panel shows it per agent.
+
+n8n hosting and any apps the workflow uses are separate.
+
+## Safety rules the app enforces
+
+- It only listens on your own computer (127.0.0.1) and sends no usage data anywhere.
+- Keys come only from `.env`. Settings shows "Set" or "Not set", never the value.
+- It never switches a workflow on in n8n. The code has no function that could.
+- It changes a workflow that already exists in n8n in one case only: you clicked Approve on a fix from Hana that passed its test. The old version is saved first, and Roll back restores it. Nothing is ever deleted.
+- It never creates or changes an n8n credential. It only reads their names.
+- AI steps: a workflow the office builds calls an AI model (Gemini, OpenAI, Anthropic and others) with n8n's own AI nodes (a Basic LLM Chain or AI Agent with a chat model) and your saved AI login, never with a plain HTTP Request. Lena plans it that way, Kai builds it that way, and Rosa's automatic checks reject a build that does not. In a `[TEST]` copy your login named "Google Gemini(PaLM) Api account" is attached to a Gemini chat model for you (the names are in `config/test-run.ts`).
+- It deletes only its own test copies: workflows whose name starts with `[TEST]`.
+- Kai may only use node types listed in `knowledge\n8n-node-catalog.json`, which comes from your own n8n.
+- Workflows contain no passwords or tokens, only credential placeholders.
+- Test runs: only workflows that start with a Webhook or Manual trigger; every email goes to your own address; messaging nodes are switched off; Google Sheets nodes use only that job's own tab in your test sheet. The app re-checks this in n8n before every test.
+
+## When something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| The page doesn't load | Start the app again with `npm run dev`. If it says the port is in use, the app is already running: just open the address. |
+| "The team isn't working right now" | The app was restarted in the middle of a job. Click **Continue the job**. |
+| "Paused: this job reached its cost cap" | Click **Raise cap and continue**. |
+| An agent "hit a problem" | Read the message, then click **Try again**. |
+| Keys rejected | Run `npm run check:keys`. It says which key failed and how to fix it. |
+| The mic shows a red message | The message says what to do. The code in brackets, such as `(not-allowed)`, names the problem. |
+| Test says "Test sheet header mismatch" | The job's tab has different columns than the workflow expects. Run the happy-path test: it resets the tab. |
+| Test says "n8n isn't listening" | In n8n, click **Execute workflow** on the [TEST] workflow, then press **Send** again within about two minutes. |
+| "Export as PDF" fails | The app uses Microsoft Edge or Google Chrome to make the PDF. Click **Preview**, then press `Ctrl+P` and choose "Save as PDF". |
+| Push to n8n fails with "additional properties" | Your n8n version changed. Run `npm run n8n:openapi` and tell the developer. |
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Start the app at http://127.0.0.1:3000 |
+| `npm run check:keys` | Test the keys in `.env` without showing them |
+| `npm test` | Run the automated tests |
+| `npm run typecheck` | Check the code for type errors |
+| `npm run build` | Build the app for `npm start` |
+| `npm run n8n:openapi` | Download your n8n's API description (read-only) |
+| `npm run smoke:maya` | Try Maya against the real AI, without touching your data (about US$0.02) |
+| `npm run smoke:pipeline` | Try the whole team on a sample job, without touching your data (about US$0.85) |
+| `npm run e2e:dental` | Full end-to-end test through the running app with the dental-clinic sample brief. Creates a real job and an inactive workflow in your n8n (about US$1.25 to US$1.70). |
+| `npm run rebuild:job -- <job id>` | Kai rebuilds the workflow of a finished job and Rosa checks it again (about US$0.30 to US$0.60, under the job's cost cap). Nothing is pushed to n8n; use "Push again" afterwards. The security review, guides and proposal are not redone. |
+
+## For developers
+
+- Stack: Next.js 16 (App Router), TypeScript, Tailwind v4, SQLite (better-sqlite3), `@anthropic-ai/sdk`, Zod, Vitest. The database is `data\ai-office.db`.
+- `CLAUDE.md` holds the project rules. `docs\SPEC.md` is the original specification and `docs\PROGRESS.md` is the build log with every decision.
+- Pipeline order is in `lib\orchestrator.ts`; allowed stage changes are in `lib\job-state.ts`. Every agent returns structured output validated by a Zod schema in `lib\schemas\`.
+- `lib\n8n-client.ts` is the only code that talks to n8n. Its accepted fields come from `knowledge\n8n-openapi.yml`.
+- An unfinished 3D office view is parked on the git branch `3d-office`.

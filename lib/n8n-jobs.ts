@@ -1,11 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { loadJobFiles } from "./agents/team";
-import { addEvent, getFlow, setFlow, type DB, type JobFlowState } from "./db";
+import { addEvent, getClient, getFlow, getJob, setFlow, type DB, type JobFlowState } from "./db";
 import { cleanValue } from "./key-checks";
 import { loadCatalog } from "./knowledge";
-import { N8nError, pushAndVerify, type N8nClient, type N8nWorkflowInput } from "./n8n-client";
+import { N8nError, pushAndVerify, type N8nClient, type N8nCredential, type N8nWorkflowInput } from "./n8n-client";
 import { writeJobFile } from "./project-files";
-import { TestRunError, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, unsafeNodes, type TestResult } from "./test-run";
+import {
+  CLEAR_PARAM, TestRunError, buildExpectations, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, slowWebhookMessage, unsafeNodes,
+  type TestExpectations, type TestResult, type TestSheet,
+} from "./test-run";
 import { validateWorkflows } from "./validator";
 
 export { N8nError, TestRunError };
@@ -59,17 +62,61 @@ export function ownerTestEmail(env: Record<string, string | undefined> = process
   return email;
 }
 
-/** Uploads the safe [TEST] copy (inactive) for this job's workflow. */
-export async function createTestCopy(db: DB, jobId: string, client: N8nClient, ownerEmail: string) {
+/** "TEST bright-smile-dental 2cb9": one tab per job, so jobs never share a header row. */
+export function testTabName(clientSlug: string, jobId: string): string {
+  return `TEST ${clientSlug.slice(0, 60)} ${jobId.slice(0, 4)}`;
+}
+
+/** The owner's test spreadsheet (TEST_SHEET_ID in .env) and this job's own tab in it. Undefined if not set. */
+export function testSheet(db: DB, jobId: string, env: Record<string, string | undefined> = process.env): TestSheet | undefined {
+  const id = cleanValue(env.TEST_SHEET_ID);
+  const job = getJob(db, jobId);
+  if (!id || !job) return undefined;
+  return { id, tab: testTabName(getClient(db, job.client_id)!.slug, jobId) };
+}
+
+/**
+ * Uploads a fresh, ready-to-run [TEST] copy (inactive): test sheet set,
+ * existing credentials attached, header-row helper added. The job's previous
+ * [TEST] copy is deleted from n8n first (only ever a workflow named [TEST]).
+ */
+export async function createTestCopy(
+  db: DB,
+  jobId: string,
+  client: N8nClient,
+  ownerEmail: string,
+  sheet: TestSheet | undefined = testSheet(db, jobId),
+) {
   const files = validatedBuild(db, jobId);
-  const copy = makeTestCopy(files.build!.workflow as N8nWorkflowInput, ownerEmail, randomBytes(6).toString("hex"));
+  const notes: string[] = [];
+
+  let credentials: N8nCredential[] = [];
+  try {
+    credentials = await client.listCredentials();
+  } catch (err) {
+    notes.push(`Could not read your credentials from n8n (${err instanceof Error ? err.message : "error"}), so none were attached.`);
+  }
+  const copy = makeTestCopy(files.build!.workflow as N8nWorkflowInput, ownerEmail, randomBytes(6).toString("hex"), { sheet, credentials });
+
+  const previous = getFlow(db, jobId).testRun?.workflowId;
+  if (previous) {
+    try {
+      if (await client.deleteTestWorkflow(previous)) {
+        notes.push("The previous [TEST] copy was deleted from n8n.");
+        addEvent(db, jobId, "rosa", "test", `Deleted the previous [TEST] copy from n8n (${previous}).`);
+      }
+    } catch (err) {
+      notes.push(`The previous [TEST] copy was not deleted: ${err instanceof Error ? err.message : "error"}`);
+    }
+  }
+
   const pushed = await pushAndVerify(client, copy.workflow);
   const testRun: NonNullable<JobFlowState["testRun"]> = {
     workflowId: pushed.id, url: pushed.url, trigger: copy.trigger, webhookPath: copy.webhookPath, httpMethod: copy.httpMethod,
-    changes: copy.changes, createdAt: new Date().toISOString(), results: {},
+    changes: [...copy.changes, ...notes], todo: copy.todo, createdAt: new Date().toISOString(), results: {},
   };
   patch(db, jobId, (f) => { f.testRun = testRun; });
-  addEvent(db, jobId, "rosa", "test", `Uploaded the [TEST] copy to n8n (inactive): ${pushed.url}`);
+  addEvent(db, jobId, "rosa", "test", `Uploaded a fresh [TEST] copy to n8n (inactive): ${pushed.url}`);
   return testRun;
 }
 
@@ -89,7 +136,7 @@ function saveResult(db: DB, jobId: string, result: TestResult): TestResult {
     "| --- | --- | --- | --- |",
     ...rows.map(([name, r]) => `| ${name} | ${r.status === "pass" ? "✅ PASS" : r.status === "fail" ? "❌ FAIL" : "⏳ not run"} | ${r.message.replace(/\|/g, "\\|").replace(/\n/g, " ")} | ${r.executionId ?? "-"} |`),
     "",
-    "## Safety changes in the test copy",
+    "## Changes in the test copy",
     ...(flow.testRun?.changes.length ? flow.testRun.changes.map((c) => `- ${c}`) : ["- None needed."]),
     "",
   ].join("\n");
@@ -113,34 +160,45 @@ export async function runTest(
   client: N8nClient,
   ownerEmail: string,
   test: string,
-  deps: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; tries?: number } = {},
+  deps: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; tries?: number; /** null = no test sheet */ sheet?: TestSheet | null } = {},
 ): Promise<TestResult> {
   const flow = getFlow(db, jobId);
   const tr = flow.testRun;
   if (!tr) throw new TestRunError("Upload the [TEST] copy first.");
 
   const live = await client.getWorkflow(tr.workflowId);
-  const unsafe = unsafeNodes(live, ownerEmail);
+  const sheet = deps.sheet === undefined ? testSheet(db, jobId) : (deps.sheet ?? undefined);
+  const unsafe = unsafeNodes(live, ownerEmail, { sheet });
   if (unsafe.length) {
     throw new TestRunError(`Test not sent, because the [TEST] workflow in n8n could reach someone other than you:\n- ${unsafe.join("\n- ")}\nFix this in n8n, or upload a fresh [TEST] copy.`);
   }
 
   const now = new Date().toISOString();
+  const files = loadJobFiles(db, jobId);
+  let expect: TestExpectations | undefined;
+  let slow = false;
   if (tr.trigger === "webhook") {
-    const payloads = loadJobFiles(db, jobId).qa?.payloads ?? [];
-    const payload = payloads.find((p) => p.fileName === test);
+    const payload = (files.qa?.payloads ?? []).find((p) => p.fileName === test);
     if (!payload) throw new TestRunError(`No sample payload named "${test}".`);
-    const sent = await sendToTestWebhook(client.baseUrl, tr.webhookPath!, tr.httpMethod, payload.payload, deps.fetchImpl);
-    if (!sent.ok) return saveResult(db, jobId, { test, status: "not_run", message: sent.message, executionId: null, failedNode: null, nodesRun: [], at: now });
+    // What a pass requires is worked out from the workflow Kai built (not the test copy).
+    expect = buildExpectations(files.build!.workflow as N8nWorkflowInput, test, payload.payload, files.qa?.testCases ?? [], sheet);
+    // Happy path starts from a clean test sheet, so the duplicate check can't interfere.
+    const sent = await sendToTestWebhook(client.baseUrl, tr.webhookPath!, tr.httpMethod, payload.payload, deps.fetchImpl, expect.happyPath ? { [CLEAR_PARAM]: "1" } : {});
+    // A slow answer is not a connection problem: the run may well be going, so its result is read like any other.
+    slow = !sent.ok && sent.timedOut === true;
+    if (!sent.ok && !slow) return saveResult(db, jobId, { test, status: "not_run", message: sent.message, executionId: null, failedNode: null, nodesRun: [], at: now });
   }
 
   const since = tr.trigger === "webhook" ? now : new Date(Date.now() - 10 * 60_000).toISOString();
   const ex = await latestExecutionSince(client, tr.workflowId, since, { sleep: deps.sleep, tries: deps.tries });
   if (!ex) {
-    const message = tr.trigger === "webhook"
-      ? "n8n received the payload, but no finished execution was found yet. Press Check result in a few seconds."
-      : 'No run found in the last 10 minutes. Open the [TEST] workflow in n8n, click "Execute workflow", then press Check result.';
+    const message = slow
+      ? slowWebhookMessage("Send")
+      : tr.trigger === "webhook"
+        // n8n listens for one test event per "Execute workflow" click, so Send alone would not be heard.
+        ? 'n8n received the payload, but the run had not finished when I looked. Open the [TEST] workflow in n8n and look under "Executions" to see how it ended. To test again: click "Execute workflow" in n8n, then press Send.'
+        : 'No run found in the last 10 minutes. Open the [TEST] workflow in n8n, click "Execute workflow", then press Check result.';
     return saveResult(db, jobId, { test, status: "not_run", message, executionId: null, failedNode: null, nodesRun: [], at: now });
   }
-  return saveResult(db, jobId, judgeExecution(test, ex, now));
+  return saveResult(db, jobId, judgeExecution(test, ex, now, expect));
 }

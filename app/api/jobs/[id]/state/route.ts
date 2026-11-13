@@ -1,5 +1,8 @@
 import { loadJobFiles } from "@/lib/agents/team";
-import { costByAgent, getClient, getDb, getFlow, getJob, listEvents } from "@/lib/db";
+import { costByAgent, getClient, getDb, getFlow, getJob, latestOutput, listEvents } from "@/lib/db";
+import { existingJobDir } from "@/lib/package";
+import { proposalTierIsCurrent } from "@/lib/render";
+import type { Proposal } from "@/lib/schemas/team";
 import { keyStatus } from "@/lib/key-checks";
 import type { N8nWorkflowInput } from "@/lib/n8n-client";
 import { TestRunError, testTrigger } from "@/lib/test-run";
@@ -19,6 +22,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   const client = getClient(db, job.client_id)!;
   // What the n8n buttons need: is there a build, can it be test-run, which payloads exist.
   const files = loadJobFiles(db, id);
+  const proposal = latestOutput<Proposal>(db, id, "leo");
   let testable: { ok: true; trigger: "webhook" | "manual" } | { ok: false; reason: string } = { ok: false, reason: "Kai hasn't built a workflow yet." };
   if (files.build) {
     try {
@@ -29,11 +33,14 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   }
   return Response.json({
     hasBuild: files.build !== null,
+    hasFiles: existingJobDir(client.slug, job.id) !== null,
+    proposal: proposal ? { tierIsCurrent: proposalTierIsCurrent(proposal) } : null,
     n8n: flow.n8n ?? null,
     testRun: flow.testRun ?? null,
     testable,
     payloads: (files.qa?.payloads ?? []).map((p) => ({ fileName: p.fileName, description: p.description })),
     ownerEmailSet: keyStatus(process.env).OWNER_TEST_EMAIL,
+    testSheetSet: keyStatus(process.env).TEST_SHEET_ID,
     job: { id: job.id, stage: job.stage, status: job.status, cost_usd: job.cost_usd, cost_cap_usd: job.cost_cap_usd, title: job.title },
     running: isRunning(id),
     gate: flow.gate,

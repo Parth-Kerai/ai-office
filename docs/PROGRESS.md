@@ -103,9 +103,187 @@ The full original spec (all phases, agents, quality rules) is summarised in CLAU
 - User asked whether the system will produce fully working, sellable automations for any problem. Answer given: it produces a real, validated package, but limited to what n8n can automate. Expect the user to connect credentials and test before delivery. Simple/medium flows work after small fixes; complex ones are a strong starting point.
 - Phase 4 "test run" step: approved 2026-11-12 (rules in CLAUDE.md).
 
-## Open questions for the user
-1. Add your email as OWNER_TEST_EMAIL in `.env` (needed for test runs).
-2. First real "Push to my n8n" and a test run: report any error text.
+## Live results and ready-to-run [TEST] copies (2026-11-12)
+- The owner pushed the Dental Wu job to n8n and ran two tests through the app; both reported PASS. So push, the [TEST] upload, the `/webhook-test/` call and reading executions all work against the real n8n.
+- Owner's request: never fix test nodes by hand. Now, when a [TEST] copy is uploaded (`lib/test-run.ts`, `lib/n8n-jobs.ts`):
+  - `TEST_SHEET_ID` / `TEST_SHEET_TAB` (.env; tab defaults to Sheet1): every Google Sheets node's document and tab are set to the test sheet. Column mappings, "column to match on", filters and values are untouched.
+  - Existing n8n credentials are attached by node type and exact name (`config/test-run.ts`: Google Sheets → "Google Sheets account", Gmail → "Spot Gmail"), looked up read-only with `GET /credentials`. A missing name, or a node built for another credential type, goes on a "still to do by hand" list.
+  - Header row: the app has no Google login, so the copy gets three helper nodes named "[TEST setup] …" on a separate branch from the trigger, placed topmost so execution order v1 runs them first: GET row 1 of the test sheet (Sheets API) → IF empty → PUT the header (columns from Kai's mappings, then match/lookup columns). They use the Sheets credential, continue on error, and are ignored in pass/fail (a helper failure is shown as a note).
+  - The job's previous [TEST] copy is deleted from n8n first (`deleteTestWorkflow`: name must start with [TEST] and be inactive). Old results are cleared.
+  - The live re-check before each send also refuses a Sheets node that isn't on the test sheet, and any write HTTP call except the app's own helper on the test sheet.
+- Done live for Dental Wu: old [TEST] workflow deleted, fresh one uploaded and verified by reading it back (15 nodes, inactive, 4 Sheets nodes on the test sheet with the credential, 2 Gmail nodes to the owner's address, nothing left to do by hand).
+- NOT yet run: the three helper nodes have never executed in n8n. The owner's next happy-path run is their first real test (HTTP Request node parameters and the branch order).
+- Finding: `next dev` reloads `.env` on change, so a restart isn't needed for .env edits in development.
+- Tests: 149 passing on main.
 
-## Next: Phase 5
-Job package export ("Download package" zip), proposal PDF, README with setup and daily-use steps.
+## Test-run fixes after execution 52 (2026-11-13)
+The owner inspected execution 52 of the [TEST] Dental Wu workflow and reported three bugs. All were confirmed against the real execution data.
+1. Double-wrapped payload. Rosa's stored payloads were `{ "body": {...} }` and the app posted them as-is, so the workflow saw `$json.body.body.name`. Fixes: `webhookRequest()` unwraps a payload whose top-level keys are only body/headers/query/params and posts the inner body; Rosa's prompt and schema now say a payload is exactly the posted JSON; Kai's prompt requires reading webhook fields from `($json.body?.body ?? $json.body ?? $json)` in the first node after a Webhook. The Dental Wu build's "Normalize Fields" (the only node reading the raw body) was updated the same way by a one-off, validator-checked text replacement (job event logged; `workflow.json` rewritten). The copy pushed to n8n earlier (5jAm0L8ficPMPbjK) still has the old expressions; "Push again" makes a new copy.
+2. The header helper used HTTP Request nodes with the Google Sheets credential, which n8n blocks. Rebuilt with Google Sheets, IF and Set nodes only: "Read header row" (read with header row 1 = first data row 1, always output) → "Header row empty?" → "Header columns" (Set, raw JSON, column names with blank values) → "Add header row" (append, auto-map, insert in new columns).
+3. False PASS. `judgeExecution` now reads node-level data. For the happy-path test (Rosa's `happy_path` case for that payload file, or a file name containing "happy"), a PASS needs: no node error; every customer email node (recipient is an expression), or the nodes Rosa lists in the new `mustRunNodes`, ran and produced output; and the row output by the Sheets append node contains the name/phone/mobile/tel/email values that were posted (case, spaces and phone formatting ignored). Other tests pass on "no errors" and say that only errors were checked.
+   - Found on the way: a node set to continue on error is marked "success" by n8n and only outputs `{ "error": "..." }`. That now counts as a failure (a note for helper nodes).
+4. Clearing old rows: for a happy-path run the app adds `?aiOfficeClear=1` to the test call; helper nodes "Clear old rows?" → "Clear old rows" (Sheets clear, whole sheet, keep first row) run first. Other tests don't clear, so duplicate tests still work. Manual-trigger workflows get no clearing.
+- Live: old [TEST] copy deleted, fresh one uploaded and read back (18 nodes, inactive, no HTTP Request nodes, live safety check clean, nothing to do by hand).
+- NOT yet run in n8n: the new helper nodes. Two assumptions to confirm on the owner's next run: reading with "first data row = 1" returns row 1, and "append with auto-map" writes the header on an empty sheet. If the first is wrong the effect is a harmless blank append; the sheet already has its header.
+- Tests: 166 passing on main (new: tests/test-judge.test.ts built from execution 52's real data).
+
+## Phase 5: package export, proposal PDF, README (done, 2026-11-13)
+- The owner confirmed the happy-path test passed with the stricter rules and the Sheets-node helpers (so those work in the real n8n).
+- Download package: `GET /api/jobs/[id]/package` zips the job folder (`lib/package.ts`, `fflate`) under one top folder named `<client>-<job title>`. It refreshes `job-log.json` and `proposal.pdf` first. If the PDF can't be made, the zip is still delivered and the log says why. Buttons: the "Job done" bar and Sam's panel.
+- Export proposal as PDF: `GET /api/jobs/[id]/proposal-pdf` prints the page `/print/proposal/[id]` with the installed Edge or Chrome run headless (`lib/pdf.ts`; `PDF_BROWSER` in .env overrides the path). No PDF library: the PDF looks like the page and handles any language. It is saved as `proposal.pdf` in the job folder. Only this app's own pages can be printed. Buttons in Leo's panel: Preview, Redo proposal, Export as PDF.
+- The print page renders from Leo's structured output, so it always shows the current price list. `config/agency.ts` (name, contact line; both null until the owner fills them in) adds a "prepared by" header.
+- Redo proposal (`redoProposal` in the orchestrator, `POST /api/jobs/[id]/redo-proposal`): Leo rewrites the proposal on a finished job; the cost cap still applies. Needed when the price list's tiers change: a proposal naming a tier that no longer exists shows "to be confirmed" and a warning instead of a guessed price.
+- Timeline ranges ("Day 1-2") use non-breaking characters so they don't wrap in the PDF table.
+- README.md written: setup, start/stop, daily use step by step, settings files, costs, safety rules, troubleshooting, commands.
+- Tests: 183 passing. Typecheck and build clean.
+- Verified live: a 3-page proposal PDF for Dental Wu made through the app (6 s) and read back; the package zip downloaded (24 files); Redo proposal run against the real API on an in-memory copy of the job ($0.03; Leo chose Starter workflow, A$750). The owner's real Dental Wu proposal was NOT redone: it still names the old "Standard" tier and shows "to be confirmed" until they click Redo proposal.
+- Known: the `test-payloads/*.json` files of jobs made before the payload fix are still wrapped in "body" (the app unwraps them when sending).
+
+## Phase 6: end-to-end test (done, 2026-11-13)
+- `npm run e2e:dental` (`scripts/e2e-dental.ts`) drives the running app over the same HTTP endpoints as the browser, with the spec's sample brief. It plays the owner: answers Maya from a fixed fact sheet, approves the brief and the architecture, answers agent questions with "use your best judgment", and stops without deciding if QA gets stuck, the cap is hit or an agent fails.
+- Result: job "Bright Smile Dental" (2cb90f1e-7c4a-41b1-8a80-4905f97a922c) reached done in 628 s. Maya needed one round of 3 questions. QA passed in round 1; the code validator passed. No agent asked a question.
+- Workflow: 21 nodes (17 + 4 sticky notes), two triggers in one workflow: a webhook path (normalise and validate, duplicate check, save to sheet, confirmation, mark sent, receptionist alerts) and a 15-minute schedule path (find reminders due 24 h ahead in Australia/Sydney, send once, mark sent). Plus a separate 3-node Error Trigger workflow. Kai's first node reads the webhook data tolerantly; Rosa's 8 payloads are unwrapped.
+- Package: 24 files incl. proposal.pdf (Starter workflow A$750, care plan A$250/month, agency header). Omar: 2 items to fix (execution history keeps patient notes; the webhook secret must stay server-side).
+- Pushed to n8n, inactive, read back and matching: main mZI5M5BZy2g9hdz1, error workflow whbg0LPZJjjTpxQw. The owner also uploaded a [TEST] copy during the run (HEljagY8Pn101QZ8).
+- Cost: $1.70 of the $2.00 cap (Lena $0.87, Kai $0.34, Rosa $0.19, Priya $0.13, Omar $0.08, Arjun $0.03, Leo $0.03, Maya $0.03).
+- Finding fixed: Lena's first output was rejected only because its summary exceeded 300 characters, so she regenerated the whole architecture (about $0.45). Summaries no longer have a hard limit; long ones are clipped for display (`clipSummary`).
+- Not done in this phase: no test was run in n8n for this job (the owner clicks Execute for that), and the reminder path can't be test-run by the app (it starts from a schedule, not the webhook).
+
+## One tab per job in the test sheet (2026-11-13)
+- Problem (owner's report): the Phase 6 happy-path failed at "Save Request to Sheet" with "Column names were updated after the node's setup". The shared tab still had the Dental Wu header, and the helper only wrote a header when row 1 was empty.
+- Fix (`lib/test-run.ts`, `lib/n8n-jobs.ts`): each job gets its own tab, `TEST <client-slug> <first 4 of job id>` (`testTabName`). `TEST_SHEET_TAB` is no longer used. All Sheets nodes of the [TEST] copy point at that tab; the live safety check also refuses a Sheets node on another tab.
+- Helper branch (9 nodes, Google Sheets/IF/Set only): Create test tab → Read header row → Header correct? → yes: Clear old rows? → Clear old rows (keep first row) / no: Reset tab? → Clear whole tab → Header columns → Write header row. "Reset tab?" is yes when row 1 is empty, or when the header is wrong and the app asked for a clean start (happy-path run, `?aiOfficeClear=1`). A wrong header on any other run is left alone.
+- Rosa's verdict: if the header read from the tab differs from the workflow's expected columns (and the run didn't rewrite it), or n8n says "Column names were updated", the result is "Test sheet header mismatch" with expected and actual columns. "Tab already exists" from the create step is ignored.
+- Verified on the owner's real n8n with a throwaway "[TEST] AI Office helper check" workflow run through the n8n connector against a scratch tab: (1) tab missing → created, header written, row lands in row 2; (2) header correct, no clear → row added; (3) clear requested → rows cleared, header kept; (4) different expected columns → n8n's exact error, judged as header mismatch with both lists; (5) same with clear requested → tab reset to the new header, pass. The check workflows and the scratch tab were removed afterwards.
+- Facts learned: reading with header row 1 = first data row 1 returns the header as the first item and then every data row (so later helper steps use "execute once"); creating a tab that exists yields an empty item, not an error item; appending with auto-map on an empty tab writes the keys as the header and the blank row doesn't occupy row 2.
+- Fresh [TEST] copy uploaded for Bright Smile Dental: D6hT7uGjcUbm5mrQ, tab "TEST bright-smile-dental 2cb9", 30 nodes, nothing to do by hand. The reminder path's Schedule Trigger is switched off in the test copy.
+- Tests: 195 passing on main.
+
+## Hana, the Fixer: 10th agent (done, 2026-11-13)
+Asked for by the owner after Phase 6. Rules are in CLAUDE.md ("Hana, the Fixer"); the request is in SPEC.md (agent 10).
+- **Detection** (`lib/hana/detect.ts`, `watch.ts`): every 10 minutes (started from `instrumentation.ts`) and on "Check now". Read-only, no AI, free. Finds failed runs, steps that failed while the run carried on, scheduled workflows that stopped running (interval read from the Schedule Trigger; cron rules are not guessed), and three runs in a row that did nothing. `[TEST]` copies, archived workflows and the owner's manual runs are ignored. Red = a failed run on a switched-on workflow, or a schedule more than 6 intervals late; everything else amber. A problem that goes away by itself is closed as "recovered".
+- **Diagnosis** (`agents/hana.md`, `lib/schemas/hana.ts`, `lib/hana/diagnose.ts`): on demand, Sonnet, Zod-validated with one retry. Personal details are masked and credential ids / secret-looking values are removed before anything is sent. Credentials, quota and outage causes can never be marked auto-fixable (schema rule).
+- **Fix it for me** (`lib/hana/fix.ts`): parameter changes only -> inactive `[TEST]` copy (emails to OWNER_TEST_EMAIL, Sheets to tab "TEST hana <id>", steps with other logins switched off) -> test replays the failed run's data and requires the previously failing step to run -> before/after table -> Approve (gate `canApply`) -> backup -> `PUT /workflows/{id}` -> Roll back button. Refuses if the workflow changed in n8n since the fix was prepared.
+- **Teach me**: numbered steps (where, what, why), read aloud with the browser voice in English, Hindi or Gujarati (translation made once and cached), and "Did it work?" which looks for a clean run newer than the problem.
+- **Lessons**: `hana_lessons`, matched by cause category + node type; shown first on a similar issue and passed to Hana.
+- **UI**: Hana's desk (left side, above Maya) with a green/amber/red light; `HanaPanel`; Sam's Output tab and Sam's chat include her open issues.
+- **n8n client**: gained `updateWorkflow` (used only by approve/rollback) and `listExecutions` filters. Still no activate/publish function.
+- **Decisions**
+  - Each issue has its own $2 cap (issues are not jobs); "Raise cap by $2" up to $10.
+  - A workflow that does not start with a Webhook or Manual trigger cannot be test-run under the existing rule, so it gets "Teach me" only. Same when the failing step itself is one that must be switched off in a test.
+  - Approving a fix on a published workflow makes the fix live at once (n8n `publishIfActive=true`); on a switched-off workflow it stays off.
+- **Checked live (read-only)**: 16 workflows; found "Inbox cleaner (24/7)" failing at "Sort the email" (Gemini usage limit), shown amber because the workflow is switched off.
+- **Not yet checked live**: Approve and Roll back have only run against a fake n8n in tests. They need one trial on a throwaway `[TEST]` workflow, with the owner's go-ahead.
+- Tests: 265 passing (70 new: `hana-detect`, `hana-fix`, and the n8n client's update).
+
+## Hana for many clients and every kind of build (done, 2026-11-14)
+Follow-up asked for by the owner (SPEC.md, agent 10, "Follow-up").
+- **Client and job links** (`lib/hana/builds.ts`): each job already stores the n8n ids of its workflow and its error workflow; Hana reads those, so every office-built workflow carries its client and job. A sub-workflow or error workflow the office did not push itself inherits the link of the workflow that runs it. Hana's panel has Client and Job filters; workflows not built by the office are listed under "Other workflows in your n8n".
+- **Kinds of build**
+  - AI steps: when n8n reports the failure on the agent but a part plugged into it (chat model, memory, tool) has its own error, the card names that part. Seen live: "Inbox cleaner (24/7)" is now reported at "Gemini", the chat model of "Sort the email".
+  - Sub-workflows: the calling step's card points to the workflow it runs; the sub-workflow's own failure is red when a switched-on workflow depends on it.
+  - Error workflows: a broken one is red and says whose failures now go unnoticed.
+  - New warning "Broken link": a switched-on workflow whose error workflow, or a workflow it runs, was deleted or archived. Skipped when the workflow list from n8n is incomplete.
+  - Test copies of AI workflows: the chat model stays on; memory, tools and data stores with a real login are switched off.
+- **Handoffs** (`lib/hana/handoffs.ts`, `hana_handoffs`): saved-login problems go to Omar from the check itself, with the login's name and the other workflows that share it; a diagnosis with `needsRedesign` goes to Lena (architecture) and Kai (rebuild); after a fix on a client's workflow Priya gets the exact change and the folder of that client's guides. Each agent sees their tasks in their panel ("From Hana", Mark done) and in their chat. Sam's summary and chat list open problems per client and who has been handed work.
+- **Lessons**: columns `error_type`, `node_type`, `client_name`. Exact tag matches first, then the same error type on another step type (marked as the weaker match). Old lessons were tagged by the migration.
+- **Decisions**
+  - A handoff is a written task, not an automatic run. A redesign is rebuilt by starting a new job for that client, so it passes Rosa's tests and Omar's review and the owner controls the cost.
+  - Sub-workflows and error workflows are "Teach me" only (they have no Webhook/Manual trigger to test with).
+  - When a later check can describe the same failed run more precisely, the existing card is updated in place and keeps its diagnosis and cost.
+- Tests: 292 passing (27 new in `tests/hana-multi.test.ts`).
+
+## Hana upgrade: catch every problem in every workflow (done, 2026-11-13)
+Asked for by the owner (SPEC.md, agent 10, "Upgrade") after Hana missed a real failure: in "[TEST] Hana Test Cafe" the run ended at "Stop - AI Reply Failed" because "Ask Gemini for Reply" was deactivated, and she skipped it because she ignored [TEST] workflows and manual runs. Owner's rule for this work: only change Hana; ask before changing anything else.
+- **Nothing outside Hana was changed.** Touched: `lib/hana/*` (new `audit.ts`), `lib/schemas/hana.ts`, `agents/hana.md`, `components/HanaPanel.tsx`, `app/api/hana/*`, Hana's tests, and the docs. `lib/db.ts`, `lib/n8n-client.ts`, `lib/test-run.ts`, the pipeline and the other agents' files are untouched. Hana's new columns and table are added by `ready()` in `lib/hana/store.ts`.
+- **Scope**: every non-archived workflow (published or not, [TEST] copies, office-built or the owner's) and every execution mode. Cards say "Live", "Test run" or "Not switched on". Only Hana's own fix copies are skipped.
+- **Generic detection**: no rule names an app. `detect.ts` reads runs (error text, HTTP code, step type, connections); `audit.ts` reads a workflow's setup. The app's name on a card is worked out from the step type or the HTTP address (`serviceName`).
+- **The 13 items**: (1) failed runs traced upstream (`traceCause`), including "Stop and Error" endings and n8n's own "The 'X' node has issues" refusal; (2) switched-off steps on the path (incl. a part of an AI step, and a published workflow whose triggers are all off); (3) errors hidden by "continue on fail" in every form; (4) three clean runs in a row where the must-run steps (Rosa's happy-path `mustRunNodes`, else the steps that talk to an app) did nothing, and AI steps with an empty answer; (5) logins: error-based for any app, no login attached (the step says how it signs in, or other steps of that type in this n8n have logins), login deleted (not in n8n's list); (6) placeholders, example IDs, empty choosers, empty HTTP address; (7) limits by wording or HTTP 429; (8) broken links (as before); (9) stopped running by its own habit (no fixed interval needed), invalid or very frequent schedules; (10) stuck, overdue-waiting, long-waiting and slow runs; (11) no error workflow; (12) access ("signed in but not allowed") as its own category, wrong IDs, field mismatches; (13) webhooks: test address in use, path nothing listens on, target not switched on, two webhooks on one address, no secret.
+- **Behaviour**: check every 2 minutes; `hana_marks` per workflow for catch-up (oldest first, at most 60 runs opened per check, the rest at the next check, no run opened or counted twice); repeats are one card with a count; setup problems are one card per workflow and kind; a card closes when the next run of the same kind is clean; "Known / ignore"; red/amber/blue, with blue listed apart as advice and kept out of the light, the counts, Sam's summary and the handoffs.
+- **Switching a step back on** is now a possible fix (path `switchedOn`, value `true` only). Its diagnosis is a fixed rule, no AI, cost $0. It is "Teach me" only when the step has no saved login, is a trigger, or was switched off on purpose in a [TEST] copy.
+- **Start redesign job** on Hana's card: creates one new job for the same client (a new client when the office did not build the workflow), once per redesign, and shows the brief to paste to Maya. It runs nothing.
+- **Existing tests changed (2, both in `tests/hana-detect.test.ts`)**: the two that asserted the old rule "manual runs and [TEST] copies are ignored" now assert that they are caught as test runs. Nothing else in the existing tests changed.
+- **Tests**: 344 passing (52 new in `tests/hana-upgrade.test.ts`: the exact Cafe case from execution 71's real shape, items 1-13, Slack/Notion/HubSpot/Pipedrive/Stripe/Airtable examples, catch-up, grouping, auto-close, known/ignore, blue, switch-on fix end to end, redesign job). Typecheck clean.
+
+### Live results (owner's n8n, 2026-11-13)
+- **Check now finds the missed failure.** Card: "[TEST] Hana Test Cafe...", Test run, amber, seen 2 times (runs 70 and 71), real cause "Ask Gemini for Reply" (switched off), run ended at "Stop - AI Reply Failed", client Hana Test Cafe. The whole check: 20 workflows (3 [TEST] copies), 8 problems, 22 advice cards.
+- **Why that step was off (finding).** Nobody deactivated it by hand: the office's own test-copy rule switches off every HTTP call that is not a GET, and "Ask Gemini for Reply" is an HTTP POST. It also has no saved login, and there is no Header Auth login in n8n at all. So Hana's honest answer on that card is "Teach me" (free diagnosis, $0): she will not switch on a step the test rules switched off, and switching it on would fail anyway. A [TEST] copy of this workflow can never pass its happy path as things are.
+- **So the Approve / Roll back trial was not run on the Cafe copy.** It was run on a throwaway `[TEST] Hana check` workflow (Manual trigger, a switched-off Set step, IF, Stop and Error; no app, no login), which the owner had agreed to earlier. Through the app's own routes: failing run 72 found and traced to "Make Greeting"; free diagnosis offered the switch-on fix; Approve refused before a test; test copy run 73 PASS; Approve applied (step on, workflow still switched off, backup saved); Roll back: workflow identical to before the fix (name, nodes, connections, settings compared); fresh diagnosis, fresh copy, run 74 PASS; Approve again. Cost $0. The three trial workflows were then deleted (all named [TEST], switched off). The runs were started with the n8n connector (manual mode), because n8n's public API cannot start a workflow.
+- Found on the way and fixed: a stale fix copy was left in n8n when an issue was diagnosed again (now removed); an old duplicate card for run 42 of "Inbox cleaner (24/7)" is folded into the better one.
+- The first live check made one advice card per step (89). They were grouped per workflow, and those 89 rows, created minutes earlier by this session, were removed from the local database.
+
+### Limits (told to the owner)
+- Catch-up reaches the newest 250 runs overall plus the newest 250 failed runs (what n8n returns in one list; paging would need a change in `lib/n8n-client.ts`).
+- An expired login is only visible once a run fails with it: n8n's API does not say whether a saved login still works.
+- "Empty required fields" covers n8n's choosers (sheet, channel, database...) and an empty HTTP address. Other required fields are only known per node type; they surface as n8n's "node has issues" refusal when the workflow is run.
+- Item 4 needs three runs in a row, because one run that legitimately stops early (a blank form) looks the same.
+- "Start redesign job" does not message Maya for the owner, and the button is on Hana's card only, not in Lena's and Kai's "From Hana" list (both would mean changing files outside Hana).
+
+## AI steps use n8n's AI nodes; redesign button in Lena's and Kai's lists (done, 2026-11-13)
+The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 10, second "Follow-up"). Allowed to change: Kai, Rosa's validator, `lib/test-run.ts` as far as needed, and what the redesign button needs.
+- **Rule at the source.** `agents/kai.md`: an AI step is a Basic LLM Chain or AI Agent with a chat model sub-node and the owner's saved AI login, never an HTTP Request to the model's API, also when Lena's plan says HTTP Request (Kai keeps the plan's step name and says so in his summary). Kai's input (`lib/agents/team.ts`) now carries the AI nodes' definitions and the saved AI logins by name whenever the plan involves an AI model.
+- **Knowledge, read from the owner's n8n** (MCP `search_nodes` / `get_node_types`, 2026-11-13): catalog entries and `knowledge/node-types/` definitions for `@n8n/n8n-nodes-langchain.chainLlm` (Basic LLM Chain, v1.9) and `@n8n/n8n-nodes-langchain.lmChatGoogleGemini` (Google Gemini Chat Model, v1.2, credential type `googlePalmApi`). The definition n8n returned marks the chain `isTrigger: true`; the catalog has `false` (it sits on the main path and needs an input).
+- **Rosa's validator**: new check `ai_nodes`, "AI steps use n8n's built-in AI nodes, not an HTTP Request" (main and error workflow). It fails before her paid review, so the finding goes straight back to Kai. `lib/ai-http.ts` recognises such a call: known AI model addresses, or the shape of an OpenAI-compatible or Gemini call on any host.
+- **Test copies** (`config/test-run.ts`, `lib/test-run.ts`): the owner's login "Google Gemini(PaLM) Api account" is attached by name to a Gemini chat model. The one change in `lib/test-run.ts`: a step counts as having produced output on any connection type (a chat model answers on `ai_languageModel`, not `main`), so Rosa can list it as a must-run step.
+- **Hana**: blue advice card "AI by HTTP Request" for any workflow that calls an AI model with an HTTP Request. Cards of a workflow that is no longer in n8n are now closed as "removed".
+- **Rebuild tool** (`lib/rebuild.ts`, `npm run rebuild:job -- <job id>`): Kai and Rosa run again on a finished job, as in the pipeline's build step. Beside the pipeline: the job stays done, nothing is pushed, the cost cap applies, Omar/Priya/Leo are not rerun.
+- **Start redesign job**: also in Lena's and Kai's "From Hana" lists (`components/AgentPanel.tsx`). It now gives the brief to Maya as the first message in the new job's chat (one ordinary Maya turn, sent once, charged to the new job) and opens the job (`components/OfficeApp.tsx`: `openJob`).
+- **Tests**: 359 passing (15 new: `tests/ai-nodes.test.ts`, plus one in `tests/hana-upgrade.test.ts`). Three expectations in `tests/hana-upgrade.test.ts` were updated because the Cafe copy now also gets the new advice card. Typecheck clean.
+
+### Live (owner's n8n, 2026-11-13)
+- **Hana Test Cafe rebuilt** (job b7f4d817): `npm run rebuild:job` with the owner's rule as an instruction to Kai and Rosa. Kai built "Ask Gemini for Reply" as a Basic LLM Chain with a "Gemini Chat Model" sub-node (credential placeholder "Google Gemini(PaLM) Api account"); the steps after it read `$json.text`. Rosa passed it in round 1 (9 test cases, 6 payloads; her happy path lists the chat model as a must-run step). Cost $0.32; the job is at $1.07 of $2.00.
+- **Fresh [TEST] copy uploaded through the app**: Ei8j7ffYz7g73CiN, switched off, 25 nodes, no step switched off, "Google Gemini(PaLM) Api account" on the chat model and "Google Sheets account" on the sheet step, nothing to do by hand, safety re-check clean. The previous copy was deleted by the upload, and Hana closed its three cards as "removed".
+- NOT yet run: the happy path of the new copy (the owner clicks Execute workflow in n8n, then Run test). First real run of an AI chain built by Kai.
+- Open points told to the owner: (1) Kai used `models/gemini-2.5-flash` (the model in Lena's plan); n8n's own hint prefers Gemini 3.x, and the owner's working "Inbox cleaner" uses `models/gemini-3-flash-preview`. (2) The copy pushed to n8n earlier (71Ls0VG4Y4S1ekI6) is still the old HTTP build: "Push again" makes a new one. (3) architecture.md, security-review.md, setup-guide.md and handover.md of this job still describe the Header Auth login for Gemini; Omar and Priya were not rerun. (4) Lena's rules were not changed (not asked): she may still plan an HTTP Request for an AI call, which Kai then replaces.
+
+## After the AI-nodes rule (2026-11-13)
+- `706334d`: a test copy of a workflow that is already a [TEST] copy no longer gets its "[TEST setup]" helper nodes twice (`removeSetupNodes` in `lib/test-run.ts`; n8n had refused it with HTTP 400). Kai and Lena default to `models/gemini-3.8-flash` for Google Gemini.
+- `4c95070`: an agent's panel opened empty with "useEffect must not return anything besides a function": the chat's scroll effect returned the Promise newer browsers give from `scrollIntoView`. Braces added in `components/AgentPanel.tsx`.
+- `036ede1`: node catalog gained the Chat Trigger (1.5) and the parts of an AI Agent: Simple Memory (1.4), Call n8n Workflow Tool (2.2), Code Tool (1.3), Think Tool (1.1), with definitions read from the owner's n8n. 63 node types, 368 tests. A Chat Trigger workflow cannot be test-run by the office (not a Webhook or Manual trigger).
+- Known then, fixed later the same day (see "The two open questions"): Hana's fix test said "Could not reach the test webhook" when the webhook only took longer than 30 seconds (seen with a slow Gemini answer).
+
+## Clean start (2026-11-13, owner's request)
+- The owner cleaned up n8n themselves and asked for an empty office. No code was changed.
+- Deleted from the database: all 8 jobs with their chats, agent runs, costs and activity log, Hana's cards, handoffs and backups, and all 7 clients. Deleted from disk: the four client folders in `projects/` (113 files).
+- Kept: Hana's lessons and her last-checked markers, settings, models, `.env`.
+- Backups, kept out of git through `.git/info/exclude`: `backups/ai-office-2026-11-13.db` (the database before the reset, checked) and `backups/projects-2026-11-13/` (the job files, checked identical).
+- Earlier sections of this file that name jobs (Hana Test Cafe, Dental Wu, the YouTube AI news job) are history: those jobs no longer exist.
+
+## The two open questions, answered "yes" (2026-11-13)
+- **Lena plans AI steps with n8n's AI nodes** (`agents/lena.md`): a Basic LLM Chain or AI Agent, the chat model as its own entry in the plan right after the step it plugs into, the provider's own login on the chat model, never a Header Auth login, never an HTTP Request to a model. If the catalog has no chat model for the provider asked for, she asks the owner or lists the step under "cannot be reliably automated". Kai's rule for a plan that still says HTTP Request stays as a safety net. Prompt only: no schema or code change. Not yet seen in a live job: the first new job with an AI step is the check.
+- **Hana's fix test and a slow webhook** (`lib/hana/fix.ts` only): when the test webhook takes longer than 30 seconds to answer, Hana no longer says "Could not reach the test webhook". She reads the run's result as usual (same rules: no passing run, no Approve). If the run has not finished about 15 seconds later, the message says it was slow, not a connection problem, and what to do. A real connection failure keeps the old message.
+  - First done inside `lib/hana/fix.ts` only (commit `96360b9`), because the wording comes from `sendToTestWebhook` in `lib/test-run.ts`, shared with Rosa's test run.
+- **Rosa's test run, same fix** (owner said yes): `sendToTestWebhook` now reports a timeout as `timedOut` instead of "Could not reach". `runTest` in `lib/n8n-jobs.ts` then reads the run's result as usual; with no finished run it shows `slowWebhookMessage` (one wording for Rosa and Hana, each with her own button name). Hana's own timeout wrapper was removed in favour of the shared flag. Nothing else in the test-run rules changed: same safety re-check before sending, same pass/fail rules.
+  - Limit, for both: a run that needs more than about 45 seconds in total (30 waiting for the answer, then about 15 looking for the result) still cannot be tested from the office. Pressing the button again needs a fresh "Execute workflow" click and starts a new run.
+  - Not checked live: a real slow webhook in the owner's n8n. Tested against the fake n8n with the error `fetch` throws on a timeout.
+  - Also corrected (owner said yes): Rosa's message for a webhook test with no finished run said "Press Check result", but her button there is "Send". It now says to look under Executions, then click "Execute workflow" and press Send (Send alone would not be heard: n8n listens for one test event per Execute click).
+- Tests: 378 passing (10 new: 2 in `tests/ai-nodes.test.ts`, 4 in `tests/hana-fix.test.ts`, 4 in `tests/test-run.test.ts`). Typecheck clean.
+
+## 3D office work parked (2026-11-12)
+- A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
+- It does not typecheck yet. Finish it on that branch **after Phase 6**. Until then, `main` uses the 2D office.
+- `main` after the move: 125 tests pass (the 10 office-view tests live on the branch) and the typecheck is clean.
+- The three.js packages are still in `node_modules` (unused on main; `npm prune` removes them).
+
+## 3D office (branch `3d-office` only; owner's plan in `docs/SPEC-3D.md`)
+The owner's rules for this work: phases A (building, 10 characters, chat/panel redesign, preview only), B (live data and movement), C (chat, jobs, settings and approvals inside the office); stop after each phase; in Phase A build reception with Maya first and show screenshots before the other rooms; 2D stays the default screen; no merge into `main` until the owner says so; at least 30 frames per second; visual and layout change only; say how big a phase is before starting it.
+
+### Step 0: branch brought up to date (2026-11-13)
+- `main` merged into `3d-office` (21 commits). One conflict, in `components/OfficeApp.tsx`: resolved by keeping main's file, so the main screen is the 2D office exactly as on `main`.
+- `components/SettingsClient.tsx` is main's file again: the old "Office view" choice is left out until the 3D office can be chosen for real (nothing read that choice any more).
+- The three.js packages from the branch's `package.json` were installed into the project (`three`, `@react-three/fiber`, `@react-three/drei`, `@types/three`).
+- 2D is the default office view in `lib/office-view.ts` (was "auto", which picked 3D).
+- The old test that expected nine desks now expects one per agent (Hana makes ten).
+- Typecheck clean; 388 tests pass (the 378 of `main` plus the branch's 10 office-view tests).
+- The old 3D scene (`components/office3d/`: one open room, 9 cartoon characters, made before Hana) still compiles but is not shown anywhere. It does not match the new plan and is to be replaced; removing its files needs the owner's yes.
+
+## Open questions for the user
+1. (Done: agency name and contact email are set in `config/agency.ts`.)
+2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
+
+## Next
+The office is empty and ready for a first new job.
+
+Nothing is open.
+
+Next, by the owner's plan: the 3D office redesign on branch `3d-office` (the owner will give the plan).

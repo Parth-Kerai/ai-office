@@ -12,9 +12,10 @@ import {
 const good: DeviceCaps = { webgl: true, softwareRenderer: false, cores: 8, memoryGb: 8 };
 
 describe("office view preference", () => {
-  it("defaults to auto for missing or unknown values", () => {
-    expect(parseOfficeViewPref(null)).toBe("auto");
-    expect(parseOfficeViewPref("hologram")).toBe("auto");
+  it("defaults to the classic 2D office for missing or unknown values", () => {
+    expect(parseOfficeViewPref(null)).toBe("2d");
+    expect(parseOfficeViewPref("hologram")).toBe("2d");
+    expect(parseOfficeViewPref("auto")).toBe("auto");
     expect(parseOfficeViewPref("2d")).toBe("2d");
     expect(parseOfficeViewPref("3d")).toBe("3d");
   });
@@ -65,9 +66,9 @@ describe("chooseOfficeView", () => {
 });
 
 describe("deskToWorld", () => {
-  it("puts all nine desks on the floor, each in its own spot", () => {
+  it("puts every desk on the floor, each in its own spot", () => {
     const spots = AGENTS.map((a) => deskToWorld(a.desk));
-    expect(spots).toHaveLength(9);
+    expect(spots).toHaveLength(AGENTS.length);
     for (const s of spots) {
       expect(Math.abs(s.x)).toBeLessThan(FLOOR.width / 2 - 1);
       expect(Math.abs(s.z)).toBeLessThan(FLOOR.depth / 2 - 1);

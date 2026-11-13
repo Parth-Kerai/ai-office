@@ -97,7 +97,91 @@ export function migrate(db: DB): void {
       created_at  TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_events_job ON job_events(job_id);
+
+    -- Hana (the Fixer): problems found in the owner's live n8n workflows
+    CREATE TABLE IF NOT EXISTS hana_issues (
+      id             TEXT PRIMARY KEY,
+      fingerprint    TEXT NOT NULL UNIQUE,   -- same problem seen again = same row
+      workflow_id    TEXT NOT NULL,
+      workflow_name  TEXT NOT NULL,
+      kind           TEXT NOT NULL,          -- failed | node_error | silent | no_output
+      severity       TEXT NOT NULL,          -- red | amber
+      category       TEXT NOT NULL,
+      node           TEXT,
+      node_type      TEXT,
+      error_raw      TEXT,
+      message        TEXT NOT NULL,          -- plain English
+      execution_id   TEXT,
+      seen_count     INTEGER NOT NULL DEFAULT 1,
+      first_seen     TEXT NOT NULL,
+      last_seen      TEXT NOT NULL,
+      status         TEXT NOT NULL DEFAULT 'open',  -- open | resolved | ignored
+      resolved_how   TEXT,
+      diagnosis_json TEXT,
+      fix_json       TEXT,
+      teach_json     TEXT,
+      lesson_id      TEXT,
+      cost_usd       REAL NOT NULL DEFAULT 0,
+      cost_cap_usd   REAL NOT NULL DEFAULT 2,
+      updated_at     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hana_issues_status ON hana_issues(status);
+
+    -- What Hana learned: shown first when a similar problem comes back
+    CREATE TABLE IF NOT EXISTS hana_lessons (
+      id          TEXT PRIMARY KEY,
+      signature   TEXT NOT NULL,             -- category + node type
+      problem     TEXT NOT NULL,
+      cause       TEXT NOT NULL,
+      fix         TEXT NOT NULL,
+      how_fixed   TEXT NOT NULL,             -- fixed_by_hana | taught | recovered
+      workflow_name TEXT NOT NULL,
+      created_at  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hana_lessons_sig ON hana_lessons(signature);
+
+    -- The workflow exactly as it was before Hana changed it (for one-click rollback)
+    CREATE TABLE IF NOT EXISTS hana_backups (
+      id            TEXT PRIMARY KEY,
+      issue_id      TEXT NOT NULL,
+      workflow_id   TEXT NOT NULL,
+      workflow_json TEXT NOT NULL,
+      created_at    TEXT NOT NULL
+    );
+
+    -- Work Hana passes to another agent (Lena/Kai: redesign, Omar: saved logins, Priya: guides)
+    CREATE TABLE IF NOT EXISTS hana_handoffs (
+      id            TEXT PRIMARY KEY,
+      issue_id      TEXT NOT NULL,
+      to_agent      TEXT NOT NULL,
+      kind          TEXT NOT NULL,           -- redesign | rebuild | credential_review | update_guides
+      title         TEXT NOT NULL,
+      note          TEXT NOT NULL,
+      client_id     TEXT,
+      client_name   TEXT,
+      job_id        TEXT,
+      workflow_name TEXT NOT NULL,
+      status        TEXT NOT NULL DEFAULT 'open',  -- open | done
+      created_at    TEXT NOT NULL,
+      done_at       TEXT,
+      UNIQUE (issue_id, to_agent, kind)
+    );
+    CREATE INDEX IF NOT EXISTS idx_hana_handoffs_agent ON hana_handoffs(to_agent, status);
   `);
+  // Hana for many clients: what kind of build the problem is in, and tagged lessons.
+  const issueCols = (db.prepare("PRAGMA table_info(hana_issues)").all() as { name: string }[]).map((c) => c.name);
+  if (!issueCols.includes("context_json")) db.exec("ALTER TABLE hana_issues ADD COLUMN context_json TEXT");
+  const lessonCols = (db.prepare("PRAGMA table_info(hana_lessons)").all() as { name: string }[]).map((c) => c.name);
+  if (!lessonCols.includes("error_type")) {
+    db.exec(`
+      ALTER TABLE hana_lessons ADD COLUMN error_type TEXT;
+      ALTER TABLE hana_lessons ADD COLUMN node_type TEXT;
+      ALTER TABLE hana_lessons ADD COLUMN client_name TEXT;
+      UPDATE hana_lessons SET error_type = substr(signature, 1, instr(signature, '|') - 1),
+                              node_type = NULLIF(substr(signature, instr(signature, '|') + 1), '-');
+      CREATE INDEX IF NOT EXISTS idx_hana_lessons_error ON hana_lessons(error_type);
+    `);
+  }
 }
 
 const globalForDb = globalThis as unknown as { __aiOfficeDb?: DB };
@@ -342,7 +426,7 @@ export interface JobFlowState {
   /** Set after the [TEST] copy is uploaded; holds per-test pass/fail. */
   testRun?: {
     workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; httpMethod: string;
-    changes: string[]; createdAt: string;
+    changes: string[]; todo?: string[]; createdAt: string;
     results: Record<string, { status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; failedNode: string | null; nodesRun: string[]; at: string }>;
   };
 }
@@ -373,6 +457,16 @@ export function addEvent(db: DB, jobId: string, agentId: string, type: string, m
 
 export function listEvents(db: DB, jobId: string): JobEventRow[] {
   return db.prepare("SELECT * FROM job_events WHERE job_id = ? ORDER BY id ASC").all(jobId) as JobEventRow[];
+}
+
+/** The document (Markdown) from the agent's most recent finished run that has one. */
+export function latestDocument(db: DB, jobId: string, agentId: string): string | null {
+  const row = db
+    .prepare(
+      "SELECT output_md FROM agent_runs WHERE job_id = ? AND agent_id = ? AND status = 'done' AND output_md IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    )
+    .get(jobId, agentId) as { output_md: string } | undefined;
+  return row?.output_md ?? null;
 }
 
 /** Parsed output of the agent's most recent finished run that has one. */

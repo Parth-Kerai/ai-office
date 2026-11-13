@@ -16,14 +16,17 @@ export interface JobLive {
   costs: Array<{ agent_id: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number }>;
   folder: string;
   hasBuild: boolean;
+  hasFiles: boolean;
+  proposal: null | { tierIsCurrent: boolean };
   n8n: null | { workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string };
   testRun: null | {
-    workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; changes: string[]; createdAt: string;
+    workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; changes: string[]; todo?: string[]; createdAt: string;
     results: Record<string, { status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; failedNode: string | null; nodesRun: string[]; at: string }>;
   };
   testable: { ok: true; trigger: "webhook" | "manual" } | { ok: false; reason: string };
   payloads: Array<{ fileName: string; description: string }>;
   ownerEmailSet: boolean;
+  testSheetSet: boolean;
 }
 
 async function post(url: string, body?: unknown) {
@@ -211,6 +214,14 @@ export function TeamBar({
           {live.folder}
         </code>
         <span className="ml-auto flex flex-wrap gap-2">
+          <a className={primary} href={`${base}/package`} download>
+            Download package
+          </a>
+          {live.proposal && (
+            <button type="button" className={btn} onClick={() => onOpenAgent("leo")}>
+              Proposal PDF
+            </button>
+          )}
           <button type="button" className={btn} onClick={() => onOpenAgent("kai")}>
             {live.n8n ? "Pushed to n8n ✓" : "Push to my n8n"}
           </button>

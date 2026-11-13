@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createClient, createJob, getFlow, insertRun, listEvents, openDb, type DB } from "@/lib/db";
 import { toCreateBody, type N8nClient, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "@/lib/n8n-client";
 import { createTestCopy, ownerTestEmail, pushJobToN8n, runTest } from "@/lib/n8n-jobs";
-import { TestRunError, judgeExecution, makeTestCopy, testTrigger, unsafeNodes } from "@/lib/test-run";
+import { TestRunError, judgeExecution, makeTestCopy, slowWebhookMessage, testTrigger, unsafeNodes } from "@/lib/test-run";
 import { SAMPLE_BRIEF, SAMPLE_BUILD, SAMPLE_QA_PASS, SAMPLE_WORKFLOW } from "./fixtures";
 
 const ME = "owner@example.com";
@@ -109,9 +109,10 @@ describe("test copy safety rules", () => {
 describe("pass/fail from an n8n execution", () => {
   const ex = (status: string, resultData: object = {}): N8nExecution => ({ id: "42", status, data: { resultData } }) as N8nExecution;
 
-  it("passes a successful run and lists the nodes that ran", () => {
-    const r = judgeExecution("happy-path.json", ex("success", { runData: { Receive: [{}], "Save Row": [{}] } }));
+  it("without happy-path rules: passes a run with no errors, and says only errors were checked", () => {
+    const r = judgeExecution("missing-phone.json", ex("success", { lastNodeExecuted: "Save Row", runData: { Receive: [{}], "Save Row": [{}] } }));
     expect(r).toMatchObject({ status: "pass", executionId: "42", nodesRun: ["Receive", "Save Row"], failedNode: null });
+    expect(r.message).toBe('Finished without errors; 2 nodes ran, ending at "Save Row". Only errors are checked for this test: compare the outcome with the test plan.');
   });
 
   it("fails with the node and message when the run errors", () => {
@@ -134,6 +135,7 @@ describe("pass/fail from an n8n execution", () => {
 
 function fakeN8n(opts: { live?: (wf: N8nWorkflow) => N8nWorkflow; executions?: N8nExecution[] } = {}) {
   const created: N8nWorkflowInput[] = [];
+  const deleted: string[] = [];
   const store = new Map<string, N8nWorkflow>();
   const client = {
     baseUrl: "https://n8n.example.test",
@@ -150,10 +152,17 @@ function fakeN8n(opts: { live?: (wf: N8nWorkflow) => N8nWorkflow; executions?: N
       return opts.live ? opts.live(structuredClone(wf)) : wf;
     },
     async listWorkflows() { return { data: [...store.values()] }; },
+    async listCredentials() { return []; },
+    async deleteTestWorkflow(id: string) {
+      if (!store.has(id)) return false;
+      store.delete(id);
+      deleted.push(id);
+      return true;
+    },
     async listExecutions() { return { data: opts.executions ?? [] }; },
     async getExecution(id: string) { return (opts.executions ?? []).find((e) => e.id === id)!; },
   } as unknown as N8nClient;
-  return { client, created, store };
+  return { client, created, store, deleted };
 }
 
 function builtJob(db: DB, workflow: unknown = SAMPLE_WORKFLOW, errorWorkflow: unknown = null) {
@@ -218,7 +227,12 @@ describe("test run", () => {
   it("uploads the safe copy, sends the payload to the test webhook, and reports PASS", async () => {
     const db = openDb(":memory:");
     const job = builtJob(db, TESTABLE);
-    const f = fakeN8n({ executions: [{ id: "7", status: "success", startedAt: new Date(Date.now() + 1000).toISOString(), data: { resultData: { runData: { Receive: [{}], "Save Row": [{}], Confirm: [{}] } } } } as N8nExecution] });
+    const out = (json: object) => [{ data: { main: [[{ json }]] } }];
+    const f = fakeN8n({ executions: [{ id: "7", status: "success", startedAt: new Date(Date.now() + 1000).toISOString(), data: { resultData: { runData: {
+      Receive: out({ body: { customer: "Test Customer", email: "test@example.com" } }),
+      "Save Row": out({ Customer: "Test Customer", Email: "test@example.com" }),
+      Confirm: out({ id: "msg1", labelIds: ["SENT"] }),
+    } } } } as N8nExecution] });
     const tr = await createTestCopy(db, job.id, f.client, ME);
     expect(tr).toMatchObject({ trigger: "webhook", httpMethod: "POST" });
     expect(f.created[0].name).toBe("[TEST] Clinic: enquiries");
@@ -232,7 +246,8 @@ describe("test run", () => {
     const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl });
 
     expect(sent).toHaveLength(1);
-    expect(sent[0].url).toBe(`https://n8n.example.test/webhook-test/${tr.webhookPath}`);
+    // happy path: the app asks the test copy to clear old rows first
+    expect(sent[0].url).toBe(`https://n8n.example.test/webhook-test/${tr.webhookPath}?aiOfficeClear=1`);
     expect(sent[0].body).toEqual(SAMPLE_QA_PASS.payloads[0].payload);
     expect(r).toMatchObject({ test: "happy-path.json", status: "pass", executionId: "7" });
     expect(getFlow(db, job.id).testRun!.results["happy-path.json"].status).toBe("pass");
@@ -259,6 +274,54 @@ describe("test run", () => {
     const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl: notListening });
     expect(r.status).toBe("not_run");
     expect(r.message).toMatch(/Execute workflow/);
+  });
+
+  it("when n8n took the payload but no finished run is found, names the real button (Send) and the Execute click it needs", async () => {
+    const db = openDb(":memory:");
+    const job = builtJob(db, TESTABLE);
+    const f = fakeN8n();
+    await createTestCopy(db, job.id, f.client, ME);
+    const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl: okFetch });
+    expect(r.status).toBe("not_run");
+    expect(r.message).toContain('click "Execute workflow" in n8n, then press Send');
+    expect(r.message).not.toContain("Check result");
+  });
+
+  describe("a webhook that takes longer than 30 seconds to answer", () => {
+    // What fetch throws when AbortSignal.timeout() fires.
+    const timesOut = (async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); }) as unknown as typeof fetch;
+
+    it("is not called a connection problem: the finished run is read and judged as usual", async () => {
+      const db = openDb(":memory:");
+      const job = builtJob(db, TESTABLE);
+      const f = fakeN8n({ executions: [{ id: "8", status: "error", startedAt: new Date(Date.now() + 1000).toISOString(), data: { resultData: { error: { message: "Sheet not found", node: { name: "Save Row" } } } } } as N8nExecution] });
+      await createTestCopy(db, job.id, f.client, ME);
+      const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl: timesOut });
+      expect(r).toMatchObject({ status: "fail", failedNode: "Save Row", executionId: "8" });
+    });
+
+    it("with no finished run yet, says it was slow and what to do, without marking a failure", async () => {
+      const db = openDb(":memory:");
+      const job = builtJob(db, TESTABLE);
+      const f = fakeN8n();
+      await createTestCopy(db, job.id, f.client, ME);
+      const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl: timesOut });
+      expect(r.status).toBe("not_run");
+      expect(r.message).toBe(slowWebhookMessage("Send"));
+      expect(r.message).toContain("not a connection problem");
+      expect(r.message).not.toMatch(/could not reach|internet connection/i);
+    });
+
+    it("a real connection failure still says so", async () => {
+      const db = openDb(":memory:");
+      const job = builtJob(db, TESTABLE);
+      const f = fakeN8n();
+      await createTestCopy(db, job.id, f.client, ME);
+      const offline = (async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch;
+      const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl: offline });
+      expect(r.status).toBe("not_run");
+      expect(r.message).toContain("Could not reach the test webhook");
+    });
   });
 
   it("sends nothing if the test workflow was edited in n8n to email someone else", async () => {

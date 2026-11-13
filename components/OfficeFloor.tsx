@@ -23,10 +23,12 @@ export function OfficeFloor({
   statuses,
   selected,
   onSelect,
+  hanaLight,
 }: {
   statuses: Record<AgentId, AgentStatus>;
   selected: AgentId | null;
   onSelect: (id: AgentId) => void;
+  hanaLight?: { color: "green" | "amber" | "red"; open: number };
 }) {
   return (
     <div className="relative aspect-[5/3] w-full min-w-[760px] [container-type:inline-size]">
@@ -114,6 +116,7 @@ export function OfficeFloor({
           status={statuses[agent.id]}
           selected={selected === agent.id}
           onSelect={() => onSelect(agent.id)}
+          light={agent.id === "hana" ? hanaLight : undefined}
         />
       ))}
     </div>

@@ -366,6 +366,31 @@ export function answerQuestion(db: DB, jobId: string, streamer: ModelStreamer, a
   startPipeline(db, jobId, streamer);
 }
 
+/**
+ * Leo writes the proposal again (for example after the price list changed).
+ * Works on a finished job too; the cost cap still applies.
+ */
+export async function redoProposal(db: DB, jobId: string, streamer: ModelStreamer): Promise<string> {
+  if (isRunning(jobId)) throw new ActionError("The team is still working on this job.");
+  const files = loadJobFiles(db, jobId);
+  if (!files.brief || !files.requirements || !files.architecture) throw new ActionError("Leo needs the brief, requirements and architecture first.");
+  hub.running.add(jobId);
+  try {
+    const r = await runAgent({
+      db, jobId, streamer, publish: (e) => publish(jobId, e), doing: "Rewriting the proposal",
+      spec: SPECS.leo, allowQuestion: false, evenWhenDone: true,
+      input: buildInput(db, "leo", files),
+      finalize: (d) => FINALIZE.leo(loadJobFiles(db, jobId), d),
+    });
+    if (r.kind === "output") return "Proposal rewritten with the current price list.";
+    throw new ActionError(r.kind === "question" ? r.question : r.message);
+  } finally {
+    hub.running.delete(jobId);
+    writeJobLog(db, jobId);
+    publish(jobId, { type: "job", message: "Proposal updated." });
+  }
+}
+
 /** Continue after a failure, a restart, or a raised cost cap. */
 export function resumeJob(db: DB, jobId: string, streamer: ModelStreamer): void {
   if (isRunning(jobId)) throw new ActionError("The team is already working on this job.");

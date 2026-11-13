@@ -9,11 +9,14 @@ export function AgentDesk({
   status,
   selected,
   onSelect,
+  light,
 }: {
   agent: AgentDef;
   status: AgentStatus;
   selected: boolean;
   onSelect: () => void;
+  /** Hana only: green/amber/red light with the number of open problems. */
+  light?: { color: "green" | "amber" | "red"; open: number };
 }) {
   const reception = agent.id === "maya";
 
@@ -22,7 +25,7 @@ export function AgentDesk({
       type="button"
       onClick={onSelect}
       aria-pressed={selected}
-      aria-label={`${agent.name}, ${agent.role}. Status: ${STATUS_TEXT[status]}. Open panel.`}
+      aria-label={`${agent.name}, ${agent.role}. Status: ${light ? (light.open ? `${light.open} open problem${light.open === 1 ? "" : "s"}` : "all good") : STATUS_TEXT[status]}. Open panel.`}
       className="group absolute -translate-x-1/2 -translate-y-1/2 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-accent"
       style={{ left: `${agent.desk.x}%`, top: `${agent.desk.y}%`, width: "15cqw" }}
     >
@@ -31,7 +34,18 @@ export function AgentDesk({
         className="pointer-events-none absolute left-1/2 z-10 -translate-x-1/2"
         style={{ top: "-2.2cqw", fontSize: "max(9px, 0.95cqw)" }}
       >
-        <StatusBubble status={status} />
+        {light ? (
+          <span
+            className={`relative inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-medium shadow-sm ${
+              light.color === "red" ? "border-red-200 bg-red-50 text-red-700" : light.color === "amber" ? "waiting-pulse border-amber-300 bg-amber-50 text-amber-800" : "border-emerald-200 bg-emerald-50 text-emerald-700"
+            }`}
+          >
+            <span className={`inline-block h-1.5 w-1.5 rounded-full ${light.color === "red" ? "bg-bad" : light.color === "amber" ? "bg-warn" : "bg-ok"}`} />
+            {light.open ? `${light.open} problem${light.open === 1 ? "" : "s"}` : "All good"}
+          </span>
+        ) : (
+          <StatusBubble status={status} />
+        )}
       </div>
 
       <svg viewBox="0 0 120 92" className="w-full overflow-visible">

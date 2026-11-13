@@ -1,15 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { KeyCheckResult, KeyName } from "@/lib/key-checks";
-import { detectDeviceCaps, slowDeviceReason, writeOfficeViewPref, type OfficeViewPref } from "@/lib/office-view";
-import { useOfficeViewPref } from "./OfficeView";
-
-const OFFICE_VIEW_OPTIONS: { value: OfficeViewPref; label: string; hint: string }[] = [
-  { value: "auto", label: "Automatic", hint: "3D Japanese office, switching to 2D if this device is slow." },
-  { value: "3d", label: "3D office", hint: "Always 3D when the browser supports it." },
-  { value: "2d", label: "Classic 2D office", hint: "The flat floor plan. Fastest." },
-];
 import { ExamplesSection } from "./ExamplesSection";
 
 const KEY_INFO: Record<KeyName, { label: string; required: boolean; where: string }> = {
@@ -30,11 +22,13 @@ export function SettingsClient({
   keys,
   n8nBaseUrl,
   ownerEmailSet,
+  testSheetSet,
   models,
 }: {
   keys: Record<KeyName, boolean>;
   n8nBaseUrl: string;
   ownerEmailSet: boolean;
+  testSheetSet: boolean;
   models: Record<string, string>;
 }) {
   const [testing, setTesting] = useState(false);
@@ -42,21 +36,6 @@ export function SettingsClient({
   const [n8nTesting, setN8nTesting] = useState(false);
   const [n8nResult, setN8nResult] = useState<KeyCheckResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const officeView = useOfficeViewPref();
-  const [deviceNote, setDeviceNote] = useState<string | null>(null);
-
-  useEffect(() => {
-    const caps = detectDeviceCaps();
-    if (!caps.webgl) setDeviceNote("This browser cannot show 3D (WebGL is off), so the 2D office is used.");
-    else {
-      const slow = slowDeviceReason(caps);
-      setDeviceNote(
-        slow
-          ? `Automatic currently picks 2D here because ${slow}. Choose "3D office" to try it anyway.`
-          : "This device can show the 3D office.",
-      );
-    }
-  }, []);
 
   async function testKeys() {
     setTesting(true);
@@ -153,36 +132,7 @@ export function SettingsClient({
         {n8nResult && <ResultLine r={n8nResult} />}
       </section>
 
-      <ExamplesSection ownerEmailSet={ownerEmailSet} />
-
-      <section className="rounded-2xl border border-line bg-panel p-5">
-        <h2 className="font-semibold">Office view</h2>
-        <p className="mb-3 text-sm text-muted">
-          How the office is drawn. The 2D office does the same job and is lighter on older computers.
-        </p>
-        <div role="radiogroup" aria-label="Office view" className="grid gap-2 sm:grid-cols-3">
-          {OFFICE_VIEW_OPTIONS.map((o) => (
-            <label
-              key={o.value}
-              className={`cursor-pointer rounded-xl border p-3 text-sm transition ${
-                officeView === o.value ? "border-accent bg-accent-soft" : "border-line hover:bg-black/[0.02]"
-              }`}
-            >
-              <input
-                type="radio"
-                name="office-view"
-                value={o.value}
-                checked={officeView === o.value}
-                onChange={() => writeOfficeViewPref(o.value)}
-                className="mr-2 accent-[var(--color-accent)]"
-              />
-              <span className="font-medium">{o.label}</span>
-              <span className="mt-1 block text-xs text-muted">{o.hint}</span>
-            </label>
-          ))}
-        </div>
-        {deviceNote && <p className="mt-3 text-xs text-muted">{deviceNote}</p>}
-      </section>
+      <ExamplesSection ownerEmailSet={ownerEmailSet} testSheetSet={testSheetSet} />
 
       <section className="rounded-2xl border border-line bg-panel p-5">
         <h2 className="mb-2 font-semibold">Models</h2>

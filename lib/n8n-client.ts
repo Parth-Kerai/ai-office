@@ -5,8 +5,14 @@ import { cleanValue, n8nBaseUrl } from "./key-checks";
  * Endpoints and accepted fields were taken from the owner's instance
  * (knowledge/n8n-openapi.yml, `npm run n8n:openapi`).
  *
- * On purpose there is NO publish/activate function here: the app can create
- * and read workflows and read executions, nothing else.
+ * On purpose there is NO publish/activate function here. The app can:
+ * create and read workflows, read executions, list credentials (names and
+ * types only; it never creates or changes one), and delete a workflow ONLY
+ * when its name starts with "[TEST]" (its own test copies).
+ *
+ * `updateWorkflow` exists for exactly two callers in lib/hana/fix.ts: applying
+ * a fix the owner approved, and rolling it back. Both keep a backup first.
+ * Nothing else may call it.
  */
 
 export class N8nError extends Error {
@@ -30,6 +36,12 @@ const SETTINGS_FIELDS = [
   "errorWorkflow", "timezone", "executionOrder", "callerPolicy", "callerIds", "timeSavedPerExecution", "availableInMCP",
 ] as const;
 
+/** Every node/settings field the API accepts: used when saving an EXISTING workflow, so nothing it had is lost. */
+const NODE_FIELDS_ALL = [...NODE_FIELDS, "customTelemetryTags", "extendsCredential"] as const;
+const SETTINGS_FIELDS_ALL = [
+  ...SETTINGS_FIELDS, "binaryMode", "engineType", "timeSavedMode", "redactionPolicy", "redactCallerExecutions", "customTelemetryTags", "credentialResolverId",
+] as const;
+
 export interface N8nWorkflowInput {
   name: string;
   nodes: Array<Record<string, unknown>>;
@@ -40,6 +52,39 @@ export interface N8nWorkflowInput {
 export interface N8nWorkflow extends N8nWorkflowInput {
   id: string;
   active?: boolean;
+  /** Not null when the workflow is published (live). */
+  activeVersionId?: string | null;
+  versionId?: string;
+  updatedAt?: string;
+  isArchived?: boolean;
+  staticData?: unknown;
+}
+
+/** True when the workflow is published, i.e. its triggers are live. */
+export function isLive(wf: Pick<N8nWorkflow, "active" | "activeVersionId">): boolean {
+  return wf.activeVersionId != null || wf.active === true;
+}
+
+/**
+ * The body for PUT /workflows/{id}: the workflow as n8n returned it, reduced
+ * to the fields the API accepts. Credentials and static data are kept.
+ */
+export function toUpdateBody(wf: N8nWorkflow): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    name: wf.name,
+    nodes: wf.nodes.map((n) => pick(n, NODE_FIELDS_ALL)),
+    connections: wf.connections,
+    settings: pick(wf.settings ?? {}, SETTINGS_FIELDS_ALL),
+  };
+  if (wf.staticData != null) body.staticData = wf.staticData;
+  return body;
+}
+
+/** What GET /credentials returns per credential. Secret values are never returned by n8n. */
+export interface N8nCredential {
+  id: string;
+  name: string;
+  type: string;
 }
 
 export interface N8nExecution {
@@ -54,7 +99,15 @@ export interface N8nExecution {
     resultData?: {
       error?: { message?: string; description?: string; node?: { name?: string } };
       lastNodeExecuted?: string;
-      runData?: Record<string, Array<{ executionStatus?: string; error?: { message?: string; description?: string } }>>;
+      runData?: Record<
+        string,
+        Array<{
+          executionStatus?: string;
+          error?: { message?: string; description?: string };
+          /** Output items per output branch (null for a branch that produced nothing). */
+          data?: { main?: Array<Array<{ json?: Record<string, unknown> }> | null> };
+        }>
+      >;
     };
   };
 }
@@ -112,7 +165,7 @@ export function createN8nClient(o: N8nClientOptions) {
     return `n8n returned HTTP ${status}. ${detail}`.trim();
   }
 
-  async function request<T>(method: "GET" | "POST", path: string, opts: { query?: Record<string, string | number | undefined>; body?: unknown } = {}): Promise<T> {
+  async function request<T>(method: "GET" | "POST" | "DELETE" | "PUT", path: string, opts: { query?: Record<string, string | number | undefined>; body?: unknown } = {}): Promise<T> {
     const url = new URL(`${base}/api/v1${path}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
     // Only GETs are retried: repeating a create could make duplicate workflows.
@@ -169,9 +222,56 @@ export function createN8nClient(o: N8nClientOptions) {
       return request<N8nWorkflow>("POST", "/workflows", { body: toCreateBody(wf, opts) });
     },
 
-    listExecutions(q: { workflowId: string; limit?: number; includeData?: boolean }) {
+    /** Existing credentials: id, name and type only. Read-only. */
+    async listCredentials(): Promise<N8nCredential[]> {
+      const out: N8nCredential[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page++) {
+        const res = await request<{ data: N8nCredential[]; nextCursor?: string | null }>("GET", "/credentials", { query: { limit: 100, cursor } });
+        for (const c of res.data ?? []) out.push({ id: String(c.id), name: c.name, type: c.type });
+        if (!res.nextCursor) break;
+        cursor = res.nextCursor;
+      }
+      return out;
+    },
+
+    /**
+     * Deletes one of the app's own test copies. Reads the workflow first and
+     * refuses unless its name starts with "[TEST]" and it is not active.
+     * Returns false if it was already gone.
+     */
+    async deleteTestWorkflow(id: string): Promise<boolean> {
+      let wf: N8nWorkflow;
+      try {
+        wf = await request<N8nWorkflow>("GET", `/workflows/${encodeURIComponent(id)}`);
+      } catch (err) {
+        if (err instanceof N8nError && err.status === 404) return false;
+        throw err;
+      }
+      if (typeof wf.name !== "string" || !wf.name.startsWith("[TEST]")) {
+        throw new N8nError(`Refused to delete "${wf.name}": only workflows whose name starts with [TEST] may be deleted.`);
+      }
+      if (wf.active === true) throw new N8nError(`Refused to delete "${wf.name}": it is switched on in n8n.`);
+      await request<unknown>("DELETE", `/workflows/${encodeURIComponent(id)}`);
+      return true;
+    },
+
+    listExecutions(q: { workflowId?: string; limit?: number; includeData?: boolean; status?: "error" | "success" | "crashed" | "waiting" | "running" }) {
       return request<{ data: N8nExecution[]; nextCursor?: string | null }>("GET", "/executions", {
-        query: { workflowId: q.workflowId, limit: q.limit ?? 5, includeData: q.includeData ? "true" : "false" },
+        query: { workflowId: q.workflowId, limit: q.limit ?? 5, includeData: q.includeData ? "true" : "false", status: q.status },
+      });
+    },
+
+    /**
+     * Saves a changed version of an existing workflow. ONLY for a fix the
+     * owner approved, or its rollback (lib/hana/fix.ts). If the workflow is
+     * published, n8n puts the saved version live (`publishIfActive`); a
+     * workflow that is switched off is never switched on by this.
+     */
+    updateWorkflow(id: string, wf: N8nWorkflow, opts: { publishIfActive: boolean }) {
+      return request<N8nWorkflow>("PUT", `/workflows/${encodeURIComponent(id)}`, {
+        query: { publishIfActive: opts.publishIfActive ? "true" : "false" },
+        body: toUpdateBody(wf),
       });
     },
 
