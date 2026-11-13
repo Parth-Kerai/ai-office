@@ -738,12 +738,52 @@
       "description": "Starts the workflow when HubSpot events occur"
     },
     {
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "displayName": "Chat Trigger",
+      "typeVersion": 1.5,
+      "isTrigger": true,
+      "description": "Runs the workflow when an n8n generated webchat is submitted",
+      "hint": "Pair with an AI Agent for chat workflows. Reply delivery is set by options.responseMode: \"streaming\" (the Agent streams to the chat) is simplest; with \"lastNode\" the last node must output { output: \"<reply>\" }, so put logging on a parallel branch, not after the Agent. public: true makes it reachable from outside (mode hostedChat or webhook). Cannot be test-run by the office's test copy (not a Webhook or Manual trigger)."
+    },
+    {
       "type": "@n8n/n8n-nodes-langchain.agent",
       "displayName": "AI Agent",
       "typeVersion": 3.1,
       "isTrigger": false,
       "description": "Generates an action plan and executes it. Can use external tools.",
-      "hint": "Wire model/memory/tools/outputParser via the SDK `subnodes` config object using factory functions (`languageModel()`, `memory()`, `tool()`, `outputParser()`). Inside subnodes, reference upstream data with `nodeJson(triggerNode, 'path')`, not `$json` \u2014 subnodes do not share the main predecessor's item context."
+      "hint": "Sits on the main path; its answer is $json.output. Its parts are separate nodes connected TO the agent: a chat model with ai_languageModel (required), memory with ai_memory, each tool with ai_tool, an output parser with ai_outputParser. After a Chat Trigger use promptType \"auto\". The system message must name the connected tools exactly."
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "displayName": "Simple Memory",
+      "typeVersion": 1.4,
+      "isTrigger": false,
+      "description": "Stores in n8n memory, so no credentials required",
+      "hint": "Sub-node: connect it to an AI Agent with ai_memory. Use sessionIdType \"fromInput\" when a Chat Trigger starts the workflow, otherwise \"customKey\" with a sessionKey."
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "displayName": "Call n8n Workflow Tool",
+      "typeVersion": 2.2,
+      "isTrigger": false,
+      "description": "Uses another n8n workflow as a tool. Allows packaging any n8n node(s) as a tool.",
+      "hint": "Sub-node: connect it to an AI Agent with ai_tool. The description tells the agent when to use it. The workflow it runs is a separate workflow that starts with an Execute Workflow Trigger."
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "displayName": "Code Tool",
+      "typeVersion": 1.3,
+      "isTrigger": false,
+      "description": "Write a tool in JS or Python",
+      "hint": "Sub-node: connect it to an AI Agent with ai_tool. The code reads the agent's input as query and returns one string."
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.toolThink",
+      "displayName": "Think Tool",
+      "typeVersion": 1.1,
+      "isTrigger": false,
+      "description": "Invite the AI agent to do some thinking",
+      "hint": "Sub-node: connect it to an AI Agent with ai_tool. It fetches and changes nothing."
     },
     {
       "type": "@n8n/n8n-nodes-langchain.chainLlm",
