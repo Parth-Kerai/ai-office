@@ -236,6 +236,19 @@ The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 
 - NOT yet run: the happy path of the new copy (the owner clicks Execute workflow in n8n, then Run test). First real run of an AI chain built by Kai.
 - Open points told to the owner: (1) Kai used `models/gemini-2.5-flash` (the model in Lena's plan); n8n's own hint prefers Gemini 3.x, and the owner's working "Inbox cleaner" uses `models/gemini-3-flash-preview`. (2) The copy pushed to n8n earlier (71Ls0VG4Y4S1ekI6) is still the old HTTP build: "Push again" makes a new one. (3) architecture.md, security-review.md, setup-guide.md and handover.md of this job still describe the Header Auth login for Gemini; Omar and Priya were not rerun. (4) Lena's rules were not changed (not asked): she may still plan an HTTP Request for an AI call, which Kai then replaces.
 
+## After the AI-nodes rule (2026-11-13)
+- `706334d`: a test copy of a workflow that is already a [TEST] copy no longer gets its "[TEST setup]" helper nodes twice (`removeSetupNodes` in `lib/test-run.ts`; n8n had refused it with HTTP 400). Kai and Lena default to `models/gemini-3.8-flash` for Google Gemini.
+- `4c95070`: an agent's panel opened empty with "useEffect must not return anything besides a function": the chat's scroll effect returned the Promise newer browsers give from `scrollIntoView`. Braces added in `components/AgentPanel.tsx`.
+- `036ede1`: node catalog gained the Chat Trigger (1.5) and the parts of an AI Agent: Simple Memory (1.4), Call n8n Workflow Tool (2.2), Code Tool (1.3), Think Tool (1.1), with definitions read from the owner's n8n. 63 node types, 368 tests. A Chat Trigger workflow cannot be test-run by the office (not a Webhook or Manual trigger).
+- Known and left unchanged: Hana's fix test says "Could not reach the test webhook" when the webhook only takes longer than 30 seconds (seen with a slow Gemini answer).
+
+## Clean start (2026-11-13, owner's request)
+- The owner cleaned up n8n themselves and asked for an empty office. No code was changed.
+- Deleted from the database: all 8 jobs with their chats, agent runs, costs and activity log, Hana's cards, handoffs and backups, and all 7 clients. Deleted from disk: the four client folders in `projects/` (113 files).
+- Kept: Hana's lessons and her last-checked markers, settings, models, `.env`.
+- Backups, kept out of git through `.git/info/exclude`: `backups/ai-office-2026-11-13.db` (the database before the reset, checked) and `backups/projects-2026-11-13/` (the job files, checked identical).
+- Earlier sections of this file that name jobs (Hana Test Cafe, Dental Wu, the YouTube AI news job) are history: those jobs no longer exist.
+
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
 - It does not typecheck yet. Finish it on that branch **after Phase 6**. Until then, `main` uses the 2D office.
@@ -247,11 +260,10 @@ The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
 
 ## Next
-Answered by the owner on 2026-11-13: live trial of Approve / Roll back (done); "Start redesign job" (done, now also in Lena's and Kai's lists with the brief sent to Maya); no Header Auth exception, AI steps use n8n's AI nodes instead (done; Hana Test Cafe rebuilt and a fresh [TEST] copy uploaded).
+The office is empty and ready for a first new job.
 
-Waiting for the owner (asked 2026-11-13):
-1. Run the happy-path test of the new "[TEST] Hana Test Cafe" copy (Execute workflow in n8n, then Run test in Rosa's panel) and say how it went.
-2. Should the same AI-node rule also go into Lena's rules, so her plans name the AI nodes directly? (Today Kai replaces an HTTP step in the plan.)
-3. Should Omar and Priya redo the security review and the guides for the Hana Test Cafe job, which still describe the old Header Auth login for Gemini?
+Still open:
+1. Should the AI-node rule also go into Lena's rules, so her plans name the AI nodes directly? (Today Kai replaces an HTTP step in the plan.)
+2. Fix Hana's misleading 30-second test message?
 
 Then, by the owner's plan: finish the 3D office redesign on branch `3d-office`.
