@@ -240,7 +240,7 @@ The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 
 - `706334d`: a test copy of a workflow that is already a [TEST] copy no longer gets its "[TEST setup]" helper nodes twice (`removeSetupNodes` in `lib/test-run.ts`; n8n had refused it with HTTP 400). Kai and Lena default to `models/gemini-3.8-flash` for Google Gemini.
 - `4c95070`: an agent's panel opened empty with "useEffect must not return anything besides a function": the chat's scroll effect returned the Promise newer browsers give from `scrollIntoView`. Braces added in `components/AgentPanel.tsx`.
 - `036ede1`: node catalog gained the Chat Trigger (1.5) and the parts of an AI Agent: Simple Memory (1.4), Call n8n Workflow Tool (2.2), Code Tool (1.3), Think Tool (1.1), with definitions read from the owner's n8n. 63 node types, 368 tests. A Chat Trigger workflow cannot be test-run by the office (not a Webhook or Manual trigger).
-- Known and left unchanged: Hana's fix test says "Could not reach the test webhook" when the webhook only takes longer than 30 seconds (seen with a slow Gemini answer).
+- Known then, fixed later the same day (see "The two open questions"): Hana's fix test said "Could not reach the test webhook" when the webhook only took longer than 30 seconds (seen with a slow Gemini answer).
 
 ## Clean start (2026-11-13, owner's request)
 - The owner cleaned up n8n themselves and asked for an empty office. No code was changed.
@@ -248,6 +248,13 @@ The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 
 - Kept: Hana's lessons and her last-checked markers, settings, models, `.env`.
 - Backups, kept out of git through `.git/info/exclude`: `backups/ai-office-2026-11-13.db` (the database before the reset, checked) and `backups/projects-2026-11-13/` (the job files, checked identical).
 - Earlier sections of this file that name jobs (Hana Test Cafe, Dental Wu, the YouTube AI news job) are history: those jobs no longer exist.
+
+## The two open questions, answered "yes" (2026-11-13)
+- **Lena plans AI steps with n8n's AI nodes** (`agents/lena.md`): a Basic LLM Chain or AI Agent, the chat model as its own entry in the plan right after the step it plugs into, the provider's own login on the chat model, never a Header Auth login, never an HTTP Request to a model. If the catalog has no chat model for the provider asked for, she asks the owner or lists the step under "cannot be reliably automated". Kai's rule for a plan that still says HTTP Request stays as a safety net. Prompt only: no schema or code change. Not yet seen in a live job: the first new job with an AI step is the check.
+- **Hana's fix test and a slow webhook** (`lib/hana/fix.ts` only): when the test webhook takes longer than 30 seconds to answer, Hana no longer says "Could not reach the test webhook". She reads the run's result as usual (same rules: no passing run, no Approve). If the run has not finished about 15 seconds later, the message says it was slow, not a connection problem, and what to do. A real connection failure keeps the old message.
+  - The wording itself comes from `sendToTestWebhook` in `lib/test-run.ts`, shared with Rosa's test run. That file was NOT changed, so Rosa's test run still says "Could not reach the test webhook" for a slow webhook. Offered to the owner.
+  - Limit: a run that needs more than about 45 seconds in total still cannot be tested by Hana (pressing Run test again needs a fresh "Execute workflow" click and starts a new run).
+- Tests: 374 passing (6 new: 2 in `tests/ai-nodes.test.ts`, 4 in `tests/hana-fix.test.ts`). Typecheck clean.
 
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
@@ -263,7 +270,6 @@ The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 
 The office is empty and ready for a first new job.
 
 Still open:
-1. Should the AI-node rule also go into Lena's rules, so her plans name the AI nodes directly? (Today Kai replaces an HTTP step in the plan.)
-2. Fix Hana's misleading 30-second test message?
+1. Rosa's test run has the same misleading "Could not reach the test webhook" for a slow webhook (`lib/test-run.ts`, shared code). Fix it there too?
 
-Then, by the owner's plan: finish the 3D office redesign on branch `3d-office`.
+Next, by the owner's plan: the 3D office redesign on branch `3d-office` (the owner will give the plan).

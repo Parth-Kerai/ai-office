@@ -227,6 +227,29 @@ export async function prepareFix(
 
 // ---------- 2. test the copy (Rosa's rules) ----------
 
+export const SLOW_WEBHOOK_MESSAGE =
+  "n8n took longer than 30 seconds to answer the test, and the run had not finished when I looked. " +
+  "That usually means a slow step (an AI model, for example), not a connection problem. " +
+  'Open the [TEST] copy in n8n and look under "Executions" to see how the run ended. ' +
+  'To test again: click "Execute workflow" in n8n, then press Run test.';
+
+/**
+ * The shared sender reports every failed call the same way. This wrapper notes
+ * whether the call only ran out of time, so Hana can tell "slow" from "unreachable".
+ */
+function watchForTimeout(inner: typeof fetch): { fetchImpl: typeof fetch; timedOut: () => boolean } {
+  let timedOut = false;
+  const fetchImpl = (async (...args: Parameters<typeof fetch>) => {
+    try {
+      return await inner(...args);
+    } catch (e) {
+      if ((e as { name?: string } | null)?.name === "TimeoutError") timedOut = true;
+      throw e;
+    }
+  }) as typeof fetch;
+  return { fetchImpl, timedOut: () => timedOut };
+}
+
 /**
  * Runs the fixed [TEST] copy through the existing test system and judges the
  * run the way Rosa does: no step may fail, and the step that used to fail
@@ -253,18 +276,26 @@ export async function testFix(
     updateIssue(db, issueId, { fix_json: JSON.stringify(next) });
     return result;
   };
+  // A webhook that answers only when its last step is done can take longer than the sender waits
+  // (a slow AI model, for example). That is not a connection problem: the run may well be going,
+  // so its result is read like any other.
+  let slow = false;
   if (t.trigger === "webhook") {
-    const sent = await sendToTestWebhook(client.baseUrl, t.webhookPath!, t.httpMethod, t.payload ?? {}, deps.fetchImpl);
-    if (!sent.ok) return save({ test: "fix", status: "not_run", message: sent.message, executionId: null, failedNode: null, nodesRun: [], at: now });
+    const watched = watchForTimeout(deps.fetchImpl ?? fetch);
+    const sent = await sendToTestWebhook(client.baseUrl, t.webhookPath!, t.httpMethod, t.payload ?? {}, watched.fetchImpl);
+    slow = !sent.ok && watched.timedOut();
+    if (!sent.ok && !slow) return save({ test: "fix", status: "not_run", message: sent.message, executionId: null, failedNode: null, nodesRun: [], at: now });
   }
   const since = t.trigger === "webhook" ? now : new Date(Date.now() - 10 * 60_000).toISOString();
   const ex = await latestExecutionSince(client, t.workflowId, since, { sleep: deps.sleep, tries: deps.tries });
   if (!ex) {
     return save({
       test: "fix", status: "not_run", executionId: null, failedNode: null, nodesRun: [], at: now,
-      message: t.trigger === "webhook"
-        ? "n8n received the test data, but no finished run was found yet. Press Run test again in a few seconds."
-        : 'No run found in the last 10 minutes. Open the [TEST] copy in n8n, click "Execute workflow", then press Check result.',
+      message: slow
+        ? SLOW_WEBHOOK_MESSAGE
+        : t.trigger === "webhook"
+          ? "n8n received the test data, but no finished run was found yet. Press Run test again in a few seconds."
+          : 'No run found in the last 10 minutes. Open the [TEST] copy in n8n, click "Execute workflow", then press Check result.',
     });
   }
   // Rosa's rules: no errors, and the step that failed must now run and produce something.

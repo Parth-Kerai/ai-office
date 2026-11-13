@@ -206,6 +206,24 @@ describe("AI rule: Kai", () => {
   });
 });
 
+describe("AI rule: Lena", () => {
+  const rules = agentRolePrompt("lena");
+
+  it("her rules say it too, so the plan names the AI nodes and Kai has nothing to replace", () => {
+    expect(rules).toContain("always plan n8n's built-in AI nodes, never an HTTP Request to the model's API");
+    expect(rules).toContain("The chat model is its own entry in the node-by-node plan");
+    expect(rules).toContain("Never plan a Header Auth login for an AI model");
+    expect(rules).toContain("do not fall back to an HTTP Request");
+  });
+
+  it("every AI node type her rules name is in the catalog (her plan is rejected otherwise)", () => {
+    const named = [...new Set(rules.match(/@n8n\/n8n-nodes-langchain\.\w+/g) ?? [])];
+    expect(named).toEqual(expect.arrayContaining(["@n8n/n8n-nodes-langchain.chainLlm", "@n8n/n8n-nodes-langchain.agent", "@n8n/n8n-nodes-langchain.lmChatGoogleGemini"]));
+    const catalog = new Set(loadCatalog().map((n) => n.type));
+    for (const type of named) expect(catalog.has(type), type).toBe(true);
+  });
+});
+
 describe("AI rule: the [TEST] copy can now run the AI step", () => {
   const LOGINS = [
     { id: "c-gem", name: "Google Gemini(PaLM) Api account", type: "googlePalmApi" },

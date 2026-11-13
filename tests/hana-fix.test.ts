@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FinalMessage, ModelStreamer, StreamRequest } from "@/lib/agents/llm";
 import { openDb, type DB } from "@/lib/db";
 import { HanaError, buildDiagnosisInput, canSpendOnIssue, diagnoseIssue, executionForHana, maskPersonal, teachSteps, workflowForHana } from "@/lib/hana/diagnose";
-import { FixError, applyChanges, approveFix, canApply, getAt, parsePath, prepareFix, recheckIssue, rollbackFix, testFix, type FixState } from "@/lib/hana/fix";
+import { FixError, SLOW_WEBHOOK_MESSAGE, applyChanges, approveFix, canApply, getAt, parsePath, prepareFix, recheckIssue, rollbackFix, testFix, type FixState } from "@/lib/hana/fix";
 import { issueView } from "@/lib/hana/service";
 import { addLesson, getBackup, getIssue, lessonsFor, listIssues, updateIssue, upsertIssues } from "@/lib/hana/store";
 import { toCreateBody, type N8nClient, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "@/lib/n8n-client";
@@ -380,6 +380,52 @@ describe("Hana: Fix it for me, end to end", () => {
     expect(sent).toEqual([{ url: `https://n8n.example.test/webhook-test/${fix.test.webhookPath}?src=web`, body: { emial: "jane.citizen@example.com", name: "Jane Citizen", phone: "+61 400 123 456" } }]);
     expect(fixOf(db, id).status).toBe("tested");
     expect(issueView(db, getIssue(db, id)!).fix).toMatchObject({ canApprove: true, approveNote: null });
+  });
+
+  describe("a webhook that takes longer than 30 seconds to answer", () => {
+    // What fetch throws when AbortSignal.timeout() fires.
+    const timesOut = (async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); }) as unknown as typeof fetch;
+    const offline = (async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch;
+
+    it("is not called a connection problem: the finished run is read and judged as usual", async () => {
+      const db = openDb(":memory:");
+      const { id, n8n } = await diagnosed(db);
+      await prepareFix(db, id, n8n.client, ME, ENV);
+      const r = await testFix(db, id, n8n.client, ME, { ...fast, fetchImpl: timesOut });
+      expect(r.status).toBe("pass");
+      expect(issueView(db, getIssue(db, id)!).fix).toMatchObject({ canApprove: true });
+    });
+
+    it("a slow run that fails is still a fail", async () => {
+      const db = openDb(":memory:");
+      const skipped: N8nExecution = { ...passRun(), data: { resultData: { runData: { "Lead Form": [{ data: { main: [[{ json: {} }]] } }] } } } } as N8nExecution;
+      const { id, n8n } = await diagnosed(db, GOOD_DIAGNOSIS, liveWorkflow(), [skipped]);
+      await prepareFix(db, id, n8n.client, ME, ENV);
+      const r = await testFix(db, id, n8n.client, ME, { ...fast, fetchImpl: timesOut });
+      expect(r.status).toBe("fail");
+      expect(issueView(db, getIssue(db, id)!).fix).toMatchObject({ canApprove: false });
+    });
+
+    it("with no finished run yet, says it was slow and what to do, and Approve stays closed", async () => {
+      const db = openDb(":memory:");
+      const { id, n8n } = await diagnosed(db, GOOD_DIAGNOSIS, liveWorkflow(), []);
+      await prepareFix(db, id, n8n.client, ME, ENV);
+      const r = await testFix(db, id, n8n.client, ME, { ...fast, fetchImpl: timesOut });
+      expect(r.status).toBe("not_run");
+      expect(r.message).toBe(SLOW_WEBHOOK_MESSAGE);
+      expect(r.message).not.toMatch(/could not reach|internet connection/i);
+      expect(fixOf(db, id).status).toBe("prepared");
+      expect(issueView(db, getIssue(db, id)!).fix).toMatchObject({ canApprove: false });
+    });
+
+    it("a real connection failure still says so", async () => {
+      const db = openDb(":memory:");
+      const { id, n8n } = await diagnosed(db);
+      await prepareFix(db, id, n8n.client, ME, ENV);
+      const r = await testFix(db, id, n8n.client, ME, { ...fast, fetchImpl: offline });
+      expect(r.status).toBe("not_run");
+      expect(r.message).toContain("Could not reach the test webhook");
+    });
   });
 
   it("refuses to test if the [TEST] copy was made unsafe in n8n", async () => {

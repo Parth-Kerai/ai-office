@@ -188,7 +188,7 @@ n8n hosting and any apps the workflow uses are separate.
 - It never switches a workflow on in n8n. The code has no function that could.
 - It changes a workflow that already exists in n8n in one case only: you clicked Approve on a fix from Hana that passed its test. The old version is saved first, and Roll back restores it. Nothing is ever deleted.
 - It never creates or changes an n8n credential. It only reads their names.
-- AI steps: a workflow the office builds calls an AI model (Gemini, OpenAI, Anthropic and others) with n8n's own AI nodes (a Basic LLM Chain or AI Agent with a chat model) and your saved AI login, never with a plain HTTP Request. Rosa's automatic checks reject a build that does. In a `[TEST]` copy your login named "Google Gemini(PaLM) Api account" is attached to a Gemini chat model for you (the names are in `config/test-run.ts`).
+- AI steps: a workflow the office builds calls an AI model (Gemini, OpenAI, Anthropic and others) with n8n's own AI nodes (a Basic LLM Chain or AI Agent with a chat model) and your saved AI login, never with a plain HTTP Request. Lena plans it that way, Kai builds it that way, and Rosa's automatic checks reject a build that does not. In a `[TEST]` copy your login named "Google Gemini(PaLM) Api account" is attached to a Gemini chat model for you (the names are in `config/test-run.ts`).
 - It deletes only its own test copies: workflows whose name starts with `[TEST]`.
 - Kai may only use node types listed in `knowledge\n8n-node-catalog.json`, which comes from your own n8n.
 - Workflows contain no passwords or tokens, only credential placeholders.
