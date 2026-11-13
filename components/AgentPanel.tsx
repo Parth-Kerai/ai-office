@@ -213,7 +213,10 @@ function AgentChat({ agent, jobId, pendingQuestion, onChanged }: { agent: AgentD
       .then((d) => setItems(d.items ?? []))
       .catch(() => {});
   }, [url]);
-  useEffect(() => endRef.current?.scrollIntoView({ block: "end" }), [items, streaming]);
+  // Braces on purpose: newer browsers return a Promise from scrollIntoView, and an effect may only return a cleanup function.
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [items, streaming]);
 
   async function send() {
     const text = draft.trim();
