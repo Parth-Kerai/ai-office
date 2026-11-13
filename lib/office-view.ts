@@ -56,17 +56,6 @@ export function chooseOfficeView(
   return { view: "3d", fallbackReason: null };
 }
 
-/** 3D floor size in world units. The 2D desk percentages map onto this rectangle. */
-export const FLOOR = { width: 22, depth: 13 } as const;
-
-/** Desk position (percent of the 2D floor) to 3D world x/z. */
-export function deskToWorld(desk: { x: number; y: number }): { x: number; z: number } {
-  return {
-    x: ((desk.x - 50) / 100) * (FLOOR.width - 2),
-    z: ((desk.y - 50) / 100) * (FLOOR.depth - 1.5),
-  };
-}
-
 // ---------- browser helpers ----------
 
 export function readOfficeViewPref(): OfficeViewPref {

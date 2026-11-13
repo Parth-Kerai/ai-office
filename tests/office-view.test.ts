@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AGENTS } from "@/config/agents";
 import {
-  FLOOR,
   chooseOfficeView,
-  deskToWorld,
   parseOfficeViewPref,
   slowDeviceReason,
   type DeviceCaps,
@@ -62,28 +59,5 @@ describe("chooseOfficeView", () => {
   it("drops to 2D when the 3D scene failed", () => {
     const c = chooseOfficeView("3d", good, { failed: "the 3D office could not start" });
     expect(c).toEqual({ view: "2d", fallbackReason: "the 3D office could not start" });
-  });
-});
-
-describe("deskToWorld", () => {
-  it("puts every desk on the floor, each in its own spot", () => {
-    const spots = AGENTS.map((a) => deskToWorld(a.desk));
-    expect(spots).toHaveLength(AGENTS.length);
-    for (const s of spots) {
-      expect(Math.abs(s.x)).toBeLessThan(FLOOR.width / 2 - 1);
-      expect(Math.abs(s.z)).toBeLessThan(FLOOR.depth / 2 - 1);
-    }
-    for (let i = 0; i < spots.length; i++) {
-      for (let j = i + 1; j < spots.length; j++) {
-        const d = Math.hypot(spots[i].x - spots[j].x, spots[i].z - spots[j].z);
-        expect(d).toBeGreaterThan(2.5);
-      }
-    }
-  });
-
-  it("keeps the 2D layout: centre maps to the origin, top row is at the back", () => {
-    expect(deskToWorld({ x: 50, y: 50 })).toEqual({ x: 0, z: 0 });
-    expect(deskToWorld({ x: 18, y: 26 }).z).toBeLessThan(0);
-    expect(deskToWorld({ x: 13, y: 80 }).z).toBeGreaterThan(0);
   });
 });
