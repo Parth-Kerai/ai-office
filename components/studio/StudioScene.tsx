@@ -193,6 +193,43 @@ function AnchorSync({ els }: { els: RefObject<Record<string, HTMLElement | null>
   return null;
 }
 
+/**
+ * Keeps the office above 30 frames per second on slower graphics or very large screens:
+ * when the picture gets slow it is drawn a little less sharp (85%, then 72% of full sharpness),
+ * and it goes back to full sharpness when there is room again.
+ */
+function AdaptiveSharpness() {
+  const setDpr = useThree((s) => s.setDpr);
+  const s = useRef({ t: 0, n: 0, level: 0, calm: 0, holdUntil: 0, clock: 0 });
+  useFrame((_, dt) => {
+    if (dt > 0.4) return;
+    const st = s.current;
+    st.t += dt;
+    st.n += 1;
+    st.clock += dt;
+    if (st.t < 2) return;
+    const fps = st.n / st.t;
+    st.t = 0;
+    st.n = 0;
+    const levels = [1, 0.85, 0.72];
+    const full = Math.min(window.devicePixelRatio || 1, 1.5);
+    if (fps < 33 && st.level < levels.length - 1) {
+      st.level += 1;
+      st.calm = 0;
+      st.holdUntil = st.clock + 60; // stay there for a minute, so the picture never flickers between two sharpnesses
+      setDpr(full * levels[st.level]);
+    } else if (fps > 52 && st.level > 0 && st.clock > st.holdUntil) {
+      st.calm += 1;
+      if (st.calm >= 4) {
+        st.level -= 1;
+        st.calm = 0;
+        setDpr(full * levels[st.level]);
+      }
+    } else st.calm = 0;
+  });
+  return null;
+}
+
 /** Reports the frame rate once a second (the owner's budget is 30 or more). */
 function FpsMeter({ onFps }: { onFps: (fps: number) => void }) {
   const s = useRef({ t: 0, n: 0 });
@@ -225,20 +262,28 @@ const SkyOnce = memo(Sky);
 const GardenOnce = memo(Garden);
 
 /** All ten people. Each is redrawn only when their own state changes. */
-const People = memo(function People({ moods, attention, onPickAgent }: { moods: Record<AgentId, Mood>; attention: Partial<Record<AgentId, number>>; onPickAgent: (id: AgentId) => void }) {
+const People = memo(function People({ moods, attention, habit, onPickAgent }: { moods: Record<AgentId, Mood>; attention: Partial<Record<AgentId, number>>; habit: Habit | null; onPickAgent: (id: AgentId) => void }) {
   const picks = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, () => onPickAgent(a.id)])) as Record<AgentId, () => void>, [onPickAgent]);
   const seats = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, seatOf(a.id)])) as Record<AgentId, [number, number, number]>, []);
   return (
     <>
       {AGENTS.map((a) => (
-        <PaperPerson key={a.id} at={seats[a.id]} look={CAST[a.id]} mood={moods[a.id]} attention={attention[a.id] ?? 0} onPick={picks[a.id]} />
+        <PaperPerson key={a.id} at={seats[a.id]} look={CAST[a.id]} mood={moods[a.id]} attention={attention[a.id] ?? 0} act={habit?.id === a.id ? habit : undefined} onPick={picks[a.id]} />
       ))}
     </>
   );
 });
 
+/** Preview: ask one person to sip tea or water their plant now. */
+export interface Habit {
+  id: AgentId;
+  kind: "sip" | "water";
+  n: number;
+}
+
 export interface StudioSceneProps {
   env: StudioEnv;
+  habit: Habit | null;
   /** Where the camera should be. A new `flightKey` starts a flight to it. */
   spot: CameraSpot;
   flightKey: string;
@@ -281,8 +326,9 @@ export default function StudioScene(p: StudioSceneProps) {
           <SkyOnce />
           <GardenOnce />
           <Building accents={ACCENTS} bonsaiGrowth={p.bonsaiGrowth} hanaAlert={p.hanaAlert} onPickRoom={p.onPickRoom} />
-          <People moods={p.moods} attention={p.attention} onPickAgent={p.onPickAgent} />
+          <People moods={p.moods} attention={p.attention} habit={p.habit} onPickAgent={p.onPickAgent} />
           <AnchorSync els={p.anchors} />
+          <AdaptiveSharpness />
           <FpsMeter onFps={p.onFps} />
         </EnvProvider>
       </Canvas>

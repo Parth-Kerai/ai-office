@@ -403,10 +403,12 @@ export interface PaperPersonProps {
   mood: Mood;
   /** Goes up by one each time the person is clicked: they look up and smile. */
   attention: number;
+  /** Preview: do one of the idle habits now instead of waiting for it. `n` goes up by one for each request. */
+  act?: { kind: "sip" | "water"; n: number };
   onPick?: () => void;
 }
 
-export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention, onPick }: PaperPersonProps) {
+export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention, act, onPick }: PaperPersonProps) {
   const { look: season, still } = useEnv();
   const warm = season.warmClothes;
   const longSleeves = warm >= 0.3;
@@ -499,6 +501,13 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
   useEffect(() => {
     if (attention > 0) state.current.lookUntil = state.current.t + 3.2;
   }, [attention]);
+  useEffect(() => {
+    if (!act) return;
+    if (act.kind === "sip") state.current.nextSip = state.current.t + 0.4;
+    else state.current.nextWater = state.current.t + 0.4;
+    if (act.kind === "water") state.current.nextSip = Math.max(state.current.nextSip, state.current.t + 12);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [act?.kind, act?.n]);
   const tmp = useMemo(() => ({ v: new THREE.Vector3(), w: new THREE.Vector3(), m: new THREE.Matrix4() }), []);
 
   useFrame(({ camera }, dtRaw) => {
@@ -577,15 +586,15 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
       root.updateWorldMatrix(true, false);
       tmp.w.set(0.0, -0.085, 0.03).applyMatrix4(hand.matrixWorld);
       root.worldToLocal(tmp.w);
-      const carry = (obj: THREE.Group | null, rest: V3, held: boolean, lean: V3) => {
+      const carry = (obj: THREE.Group | null, rest: V3, held: boolean, lean: V3, grip: V3 = [0, 0, 0]) => {
         if (!obj) return;
         obj.visible = near;
         const h = held ? hold : 0;
-        obj.position.set(rest[0] + (tmp.w.x - rest[0]) * h, rest[1] + (tmp.w.y - rest[1]) * h, rest[2] + (tmp.w.z - rest[2]) * h);
+        obj.position.set(rest[0] + (tmp.w.x + grip[0] - rest[0]) * h, rest[1] + (tmp.w.y + grip[1] - rest[1]) * h, rest[2] + (tmp.w.z + grip[2] - rest[2]) * h);
         obj.rotation.set(lean[0] * (held ? tilt : 0), 0, lean[2] * (held ? tilt : 0));
       };
       carry(cupRef.current, CUP_REST, s.act?.kind === "sip", [-0.75, 0, 0]);
-      carry(canRef.current, CAN_REST, s.act?.kind === "water", [0, 0, -0.7]);
+      carry(canRef.current, CAN_REST, s.act?.kind === "water", [0, 0, -0.7], [0.05, -0.05, 0]); // held by its handle
     }
 
     // ----- head and face -----
@@ -604,7 +613,7 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
       let pitch = target.headPitch + camPitch * 0.25;
       if (looking) { yaw = camYaw; pitch = camPitch; }
       else if (sipping) { yaw = 0; pitch = -0.14; }
-      else if (s.act?.kind === "water") { yaw = -0.45; pitch = 0.2; }
+      else if (s.act?.kind === "water") { yaw = 0.45; pitch = 0.2; } // she watches the plant
       else if (!still && near) {
         if (t > s.glanceAt) {
           s.glance = (Math.random() - 0.5) * 0.4;
@@ -734,8 +743,8 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
       </group>
       <group ref={canRef} position={CAN_REST}>
         <Cyl d={0.07} h={0.08} at={[0, 0.04, 0]} mat={top} low />
-        <Cyl d={0.016} h={0.09} at={[-0.055, 0.06, 0]} rot={[0, 0, 0.9]} mat={top} low />
-        <mesh position={[0.045, 0.045, 0]} rotation={[0, 0, -0.2]} material={top}>
+        <Cyl d={0.016} h={0.09} at={[0.055, 0.06, 0]} rot={[0, 0, -0.9]} mat={top} low />
+        <mesh position={[-0.045, 0.045, 0]} rotation={[0, 0, Math.PI - 0.2]} material={top}>
           <torusGeometry args={[0.028, 0.006, 5, 10, Math.PI]} />
         </mesh>
       </group>

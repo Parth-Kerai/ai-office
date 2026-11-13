@@ -15,6 +15,7 @@ import { Portrait } from "./PaperAvatar";
 import type { Mood } from "./PaperPerson";
 import type { HanaAlert } from "./rooms";
 import { startAmbience, type Ambience } from "./sound";
+import type { Habit } from "./StudioScene";
 
 const StudioScene = dynamic(() => import("./StudioScene"), { ssr: false, loading: () => <p className="st-loading">Opening the office…</p> });
 
@@ -78,7 +79,7 @@ function readParams() {
     hour: num("time"), season: pick("season", SEASONS), progress: num("progress"), growth: num("growth"),
     room: isAgent(room) ? room : null, view: pick("view", ["overview", "room", "desk"] as const),
     moment: pick("moment", Object.keys(MOMENTS) as Moment[]), mood: pick("mood", ["idle", "working", "done", "problem"] as const),
-    hana: pick("hana", ["clear", "amber", "red"] as const), tab: pick("tab", ["output", "history", "chat"] as const),
+    hana: pick("hana", ["clear", "amber", "red"] as const), tab: pick("tab", ["output", "history", "chat"] as const), act: pick("act", ["sip", "water"] as const),
     still: q.has("still"), chat: q.get("chat"), tools: q.has("tools"), intro: q.get("intro"), palette: q.has("palette"), help: q.has("help"), panel: q.get("panel"),
     cam: cam.length === 6 && cam.every((v) => !Number.isNaN(v)) ? ({ pos: [cam[0], cam[1], cam[2]], target: [cam[3], cam[4], cam[5]] } as CameraSpot) : null,
   };
@@ -115,6 +116,7 @@ export function StudioPreview() {
   const [slow, setSlow] = useState<"no" | "ask" | "dismissed">("no");
   const [panelPx, setPanelPx] = useState(0);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [habit, setHabit] = useState<Habit | null>(null);
   const anchors = useRef<Record<string, HTMLElement | null>>({});
   const root = useRef<HTMLDivElement>(null);
   const fpsText = useRef<HTMLSpanElement>(null);
@@ -133,6 +135,7 @@ export function StudioPreview() {
     if (p.hana) setHanaPick(p.hana);
     if (p.room) setNav({ kind: p.view === "desk" ? "desk" : "room", id: p.room });
     if (p.room && p.mood) setMoodPick({ [p.room]: p.mood });
+    if (p.room && p.act) setHabit({ id: p.room, kind: p.act, n: 1 });
     if (p.cam) setCustomCam(p.cam);
     if (p.chat === "empty") setChatEmpty(true);
     if (p.panel === "0") setPanelOpen(false);
@@ -323,7 +326,7 @@ export function StudioPreview() {
       ) : (
         <StudioScene
           env={env} spot={spot} flightKey={flightKey} focus={focus} shiftPx={panelPx} intro={intro} onIntroDone={endIntro}
-          moods={moods} attention={attention} bonsaiGrowth={growth} hanaAlert={hanaAlert}
+          moods={moods} attention={attention} habit={habit} bonsaiGrowth={growth} hanaAlert={hanaAlert}
           onPickAgent={goDesk} onPickRoom={goRoom} onFps={onFps} onFailed={setFailed} anchors={anchors}
         />
       )}
@@ -332,7 +335,7 @@ export function StudioPreview() {
       {/* name labels that follow each person */}
       <div className="st-anchors">
         {AGENTS.map((a) => (
-          <div key={a.id} ref={(el) => void (anchors.current[a.id] = el)} className={`st-anchor ${nav.kind === "desk" && (a.id !== focus || showPanel) ? "st-anchor-off" : ""}`}>
+          <div key={a.id} ref={(el) => void (anchors.current[a.id] = el)} className={`st-anchor ${nav.kind === "desk" && (a.id !== focus || showPanel) ? "st-anchor-off" : ""} ${focus && a.id !== focus ? "st-anchor-small" : ""}`}>
             <button
               type="button"
               className={`st-plate ${focus === a.id ? "st-plate-on" : ""}`}
@@ -371,18 +374,18 @@ export function StudioPreview() {
             <span className="st-pill-k">Client</span> {moment === "quiet" ? "None yet" : "Calm Yoga Studio"}
           </span>
           <span className="st-pill">
-            <span className="st-pill-k">Stage</span> {m.stage}
-          </span>
-          <span className="st-pill">
             <span className="st-pill-k">Cost so far</span> {m.cost} <span className="st-pill-dim">of $2.00</span>
           </span>
           <button type="button" className="st-pill st-pill-btn" onClick={() => goDesk("hana")}>
             <span className={`st-dot st-dot-${hanaAlert === "red" ? "bad" : hanaAlert === "amber" ? "busy" : "ok"}`} aria-hidden /> {HANA_LABEL[hanaAlert]}
           </button>
+          <span className="st-pill">
+            <span className="st-pill-k">Stage</span> {m.stage}
+          </span>
         </div>
         <div className="st-top-end">
           <span className="st-pill st-pill-time" title="The light in the office follows the real time in Sydney. The season follows Japan's calendar.">
-            {sydneyTimeLabel(when)} Sydney · {PHASE_LABEL[env.light.phase]} · {seasonLabel(env.season)}
+            {sydneyTimeLabel(when)} · {PHASE_LABEL[env.light.phase]} · {seasonLabel(env.season)}
           </span>
           <button type="button" className="st-icon-btn st-round" onClick={() => setPaletteOpen(true)} aria-label="Jump to an agent, room, job or setting (Ctrl+K)" title="Jump to… (Ctrl+K)">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
@@ -499,6 +502,16 @@ export function StudioPreview() {
                 ))}
               </div>
             </div>
+            {focus && (
+              <div className="st-row">
+                <button type="button" className="st-chip" onClick={() => { setMoodPick((cur) => ({ ...cur, [focus]: "idle" })); setHabit((h) => ({ id: focus, kind: "sip", n: (h?.n ?? 0) + 1 })); }}>
+                  {focusName} sips tea
+                </button>
+                <button type="button" className="st-chip" onClick={() => { setMoodPick((cur) => ({ ...cur, [focus]: "idle" })); setHabit((h) => ({ id: focus, kind: "water", n: (h?.n ?? 0) + 1 })); }}>
+                  {focusName} waters the plant
+                </button>
+              </div>
+            )}
             {focus && (
               <div className="st-field">
                 <span>{focusName} is…</span>

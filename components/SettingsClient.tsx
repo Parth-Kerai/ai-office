@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { KeyCheckResult, KeyName } from "@/lib/key-checks";
 import { ExamplesSection } from "./ExamplesSection";
+import { OfficeViewCard } from "./studio/OfficeViewCard";
 
 const KEY_INFO: Record<KeyName, { label: string; required: boolean; where: string }> = {
   ANTHROPIC_API_KEY: { label: "Anthropic API key", required: true, where: "console.anthropic.com > API Keys" },
@@ -133,6 +134,8 @@ export function SettingsClient({
       </section>
 
       <ExamplesSection ownerEmailSet={ownerEmailSet} testSheetSet={testSheetSet} />
+
+      <OfficeViewCard />
 
       <section className="rounded-2xl border border-line bg-panel p-5">
         <h2 className="mb-2 font-semibold">Models</h2>
