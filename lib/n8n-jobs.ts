@@ -195,7 +195,8 @@ export async function runTest(
     const message = slow
       ? slowWebhookMessage("Send")
       : tr.trigger === "webhook"
-        ? "n8n received the payload, but no finished execution was found yet. Press Check result in a few seconds."
+        // n8n listens for one test event per "Execute workflow" click, so Send alone would not be heard.
+        ? 'n8n received the payload, but the run had not finished when I looked. Open the [TEST] workflow in n8n and look under "Executions" to see how it ended. To test again: click "Execute workflow" in n8n, then press Send.'
         : 'No run found in the last 10 minutes. Open the [TEST] workflow in n8n, click "Execute workflow", then press Check result.';
     return saveResult(db, jobId, { test, status: "not_run", message, executionId: null, failedNode: null, nodesRun: [], at: now });
   }

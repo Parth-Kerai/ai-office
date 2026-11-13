@@ -256,8 +256,8 @@ The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 
 - **Rosa's test run, same fix** (owner said yes): `sendToTestWebhook` now reports a timeout as `timedOut` instead of "Could not reach". `runTest` in `lib/n8n-jobs.ts` then reads the run's result as usual; with no finished run it shows `slowWebhookMessage` (one wording for Rosa and Hana, each with her own button name). Hana's own timeout wrapper was removed in favour of the shared flag. Nothing else in the test-run rules changed: same safety re-check before sending, same pass/fail rules.
   - Limit, for both: a run that needs more than about 45 seconds in total (30 waiting for the answer, then about 15 looking for the result) still cannot be tested from the office. Pressing the button again needs a fresh "Execute workflow" click and starts a new run.
   - Not checked live: a real slow webhook in the owner's n8n. Tested against the fake n8n with the error `fetch` throws on a timeout.
-  - Noticed, left unchanged: Rosa's older message for a webhook test with no finished run says "Press Check result", but for a webhook test her button is called "Send".
-- Tests: 377 passing (9 new: 2 in `tests/ai-nodes.test.ts`, 4 in `tests/hana-fix.test.ts`, 3 in `tests/test-run.test.ts`). Typecheck clean.
+  - Also corrected (owner said yes): Rosa's message for a webhook test with no finished run said "Press Check result", but her button there is "Send". It now says to look under Executions, then click "Execute workflow" and press Send (Send alone would not be heard: n8n listens for one test event per Execute click).
+- Tests: 378 passing (10 new: 2 in `tests/ai-nodes.test.ts`, 4 in `tests/hana-fix.test.ts`, 4 in `tests/test-run.test.ts`). Typecheck clean.
 
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
@@ -272,7 +272,6 @@ The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 
 ## Next
 The office is empty and ready for a first new job.
 
-Still open:
-1. Rosa's "Press Check result" wording for a webhook test with no finished run (her button there is "Send"). Correct it?
+Nothing is open.
 
 Next, by the owner's plan: the 3D office redesign on branch `3d-office` (the owner will give the plan).

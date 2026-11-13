@@ -276,6 +276,17 @@ describe("test run", () => {
     expect(r.message).toMatch(/Execute workflow/);
   });
 
+  it("when n8n took the payload but no finished run is found, names the real button (Send) and the Execute click it needs", async () => {
+    const db = openDb(":memory:");
+    const job = builtJob(db, TESTABLE);
+    const f = fakeN8n();
+    await createTestCopy(db, job.id, f.client, ME);
+    const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl: okFetch });
+    expect(r.status).toBe("not_run");
+    expect(r.message).toContain('click "Execute workflow" in n8n, then press Send');
+    expect(r.message).not.toContain("Check result");
+  });
+
   describe("a webhook that takes longer than 30 seconds to answer", () => {
     // What fetch throws when AbortSignal.timeout() fires.
     const timesOut = (async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); }) as unknown as typeof fetch;
