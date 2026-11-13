@@ -1,0 +1,7 @@
+/* The 3D office preview. Everything is scoped under .studio-root, so the 2D app is untouched. */
+.studio-root {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: #1a2247;
+}
