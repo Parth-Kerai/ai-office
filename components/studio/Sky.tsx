@@ -7,7 +7,7 @@ import { mixHex, sunDiscDirection } from "@/lib/studio/clock";
 import { useEnv } from "./env";
 import { INK, seeded } from "./paper";
 
-const SKY_RADIUS = 60;
+const SKY_RADIUS = 112;
 
 /** Soft round glow, drawn once, used behind the sun and the moon. */
 function haloTexture(): THREE.CanvasTexture {
@@ -73,11 +73,11 @@ export function Sky() {
     g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
     return g;
   }, []);
-  const hills = useMemo(() => [hillBand(50, 0, 9, 5), hillBand(44, 0, 6, 8), hillBand(38, 0, 3.6, 13)], []);
+  const hills = useMemo(() => [hillBand(98, 0, 17, 5), hillBand(88, 0, 11.5, 8), hillBand(78, 0, 7, 13)], []);
   // Each band of hills fades into mist at its foot, like layers of an ink painting.
   const hillMats = useMemo(
     () =>
-      [9, 6, 3.6].map(
+      [17, 11.5, 7].map(
         (top) =>
           new THREE.ShaderMaterial({
             side: THREE.BackSide,
@@ -95,8 +95,8 @@ export function Sky() {
     const rnd = seeded(23);
     return Array.from({ length: 7 }, (_, i) => ({
       a: -2.6 + i * 0.75 + rnd() * 0.3,
-      y: 13 + rnd() * 12,
-      s: 1.6 + rnd() * 1.6,
+      y: 26 + rnd() * 22,
+      s: 3.0 + rnd() * 3.0,
       puffs: Array.from({ length: 5 }, (_, k) => ({ x: (k - 2) * 1.5 + rnd() * 0.6, y: rnd() * 0.7 - (Math.abs(k - 2) * 0.35), r: 1.3 + rnd() * 0.9 - Math.abs(k - 2) * 0.25 })),
     }));
   }, []);
@@ -134,18 +134,18 @@ export function Sky() {
       </points>
 
       {sunUp > 0.01 && (
-        <group position={[sunDir[0] * 54, sunDir[1] * 54, sunDir[2] * 54]} renderOrder={-8}>
-          <sprite scale={[20, 20, 1]}>
+        <group position={[sunDir[0] * 102, sunDir[1] * 102, sunDir[2] * 102]} renderOrder={-8}>
+          <sprite scale={[38, 38, 1]}>
             <spriteMaterial map={halo} color={light.keyColor} transparent opacity={0.7 * sunUp} depthWrite={false} toneMapped={false} />
           </sprite>
-          <sprite scale={[4.2, 4.2, 1]}>
+          <sprite scale={[8, 8, 1]}>
             <spriteMaterial color={mixHex(light.keyColor, "#ffffff", 0.55)} transparent opacity={sunUp} depthWrite={false} toneMapped={false} />
           </sprite>
         </group>
       )}
 
       {moon > 0.02 && (
-        <group position={[-22, 27, -42]} renderOrder={-8}>
+        <group position={[-40, 52, -80]} scale={1.9} renderOrder={-8}>
           <sprite scale={[15, 15, 1]}>
             <spriteMaterial map={halo} color="#b9c8ff" transparent opacity={0.5 * moon} depthWrite={false} toneMapped={false} />
           </sprite>
@@ -167,7 +167,7 @@ export function Sky() {
 
       <group ref={clouds}>
         {cloudShapes.map((c, i) => (
-          <group key={i} position={[Math.sin(c.a) * 52, c.y, -Math.cos(c.a) * 52]} rotation={[0, -c.a, 0]} scale={c.s} renderOrder={-7}>
+          <group key={i} position={[Math.sin(c.a) * 100, c.y, -Math.cos(c.a) * 100]} rotation={[0, -c.a, 0]} scale={c.s} renderOrder={-7}>
             {c.puffs.map((p, k) => (
               <mesh key={k} position={[p.x, p.y, 0]} material={cloudMat}>
                 <circleGeometry args={[p.r, 20]} />

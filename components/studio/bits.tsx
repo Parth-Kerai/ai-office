@@ -3,8 +3,9 @@
 import { useFrame } from "@react-three/fiber";
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { useEnv } from "./env";
-import { INK, seeded } from "./paper";
+import { seeded } from "./paper";
 
 export type V3 = [number, number, number];
 
@@ -67,9 +68,82 @@ export function Sway({ children, amp = 0.03, speed = 0.6, seed = 0, at, rot }: {
     g.rotation.x = Math.cos(t * 0.8 + seed) * amp * 0.6;
   });
   return (
-    <group position={at} rotation={rot}>
+    <group position={at} rotation={rot} userData={{ dynamic: true }}>
       <group ref={ref}>{children}</group>
     </group>
+  );
+}
+
+/** Marks its children as moving, so a StaticBatch around them leaves them alone. */
+export function Dynamic({ children, at, rot }: { children: ReactNode; at?: V3; rot?: V3 }) {
+  return (
+    <group position={at} rotation={rot} userData={{ dynamic: true }}>
+      {children}
+    </group>
+  );
+}
+
+/**
+ * Draws everything inside it that never moves as a few large pieces (one per material) instead of
+ * hundreds of small ones. This is what keeps ten furnished rooms fast on a laptop.
+ * Moving parts (inside Sway or Dynamic) and instanced leaves are left as they are.
+ * `version` must change whenever the things inside change shape or come and go.
+ */
+export function StaticBatch({ children, version = "" }: { children: ReactNode; version?: string }) {
+  const src = useRef<THREE.Group>(null);
+  const out = useRef<THREE.Group>(null);
+  useLayoutEffect(() => {
+    const root = src.current;
+    const dst = out.current;
+    if (!root || !dst) return;
+    root.updateWorldMatrix(true, true);
+    const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const m = new THREE.Matrix4();
+    const buckets = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[]; cast: boolean; receive: boolean }>();
+    const hidden: THREE.Mesh[] = [];
+    const walk = (o: THREE.Object3D) => {
+      if (o.userData.dynamic) return;
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh && !(o as THREE.InstancedMesh).isInstancedMesh && !Array.isArray(mesh.material) && mesh.visible) {
+        const g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+        for (const name of Object.keys(g.attributes)) if (name !== "position" && name !== "normal" && name !== "uv") g.deleteAttribute(name);
+        if (!g.attributes.normal) g.computeVertexNormals();
+        if (!g.attributes.uv) g.setAttribute("uv", new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+        g.applyMatrix4(m.multiplyMatrices(inv, mesh.matrixWorld));
+        const key = `${mesh.material.uuid}:${mesh.castShadow ? 1 : 0}${mesh.receiveShadow ? 1 : 0}`;
+        let b = buckets.get(key);
+        if (!b) buckets.set(key, (b = { mat: mesh.material, geos: [], cast: mesh.castShadow, receive: mesh.receiveShadow }));
+        b.geos.push(g);
+        mesh.visible = false;
+        hidden.push(mesh);
+      }
+      for (const child of o.children) walk(child);
+    };
+    walk(root);
+    const made: THREE.Mesh[] = [];
+    for (const b of buckets.values()) {
+      const merged = mergeGeometries(b.geos, false);
+      for (const g of b.geos) g.dispose();
+      if (!merged) continue;
+      const mesh = new THREE.Mesh(merged, b.mat);
+      mesh.castShadow = b.cast;
+      mesh.receiveShadow = b.receive;
+      dst.add(mesh);
+      made.push(mesh);
+    }
+    return () => {
+      for (const mesh of made) {
+        dst.remove(mesh);
+        mesh.geometry.dispose();
+      }
+      for (const mesh of hidden) mesh.visible = true;
+    };
+  }, [version]);
+  return (
+    <>
+      <group ref={src}>{children}</group>
+      <group ref={out} />
+    </>
   );
 }
 
@@ -89,7 +163,7 @@ export function Steam({ at, scale = 1 }: { at: V3; scale?: number }) {
     });
   });
   return (
-    <group ref={ref} position={at} scale={scale}>
+    <group ref={ref} position={at} scale={scale} userData={{ dynamic: true }}>
       {[0, 1, 2].map((i) => (
         <mesh key={i} material={mats[i]} rotation={[0, i * 1.1, 0]}>
           <circleGeometry args={[0.022, 10]} />
@@ -97,12 +171,6 @@ export function Steam({ at, scale = 1 }: { at: V3; scale?: number }) {
       ))}
     </group>
   );
-}
-
-/** A warm lamp. It is off at midday and brightens as evening comes. */
-export function LampLight({ at, power = 1, color = INK.lamp, reach = 7 }: { at: V3; power?: number; color?: string; reach?: number }) {
-  const { light } = useEnv();
-  return <pointLight position={at} color={color} intensity={power * light.lamps * 9} distance={reach} decay={1.6} />;
 }
 
 /** Evenly scattered leaves for a clump of foliage. */

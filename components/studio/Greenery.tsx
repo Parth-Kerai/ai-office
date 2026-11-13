@@ -73,7 +73,8 @@ export function Fern({ at, scale = 1, seed = 1, fronds = 11 }: { at: V3; scale?:
   return (
     <Sway at={at} amp={0.035} speed={0.7} seed={seed}>
       <group scale={scale}>
-        <Instances geometry={BLADE} material={leafPaper()} items={items} />
+        {/* small plants do not cast shadows: nobody misses them, and it keeps the office fast */}
+        <Instances geometry={BLADE} material={leafPaper()} items={items} cast={scale >= 0.6} />
       </group>
     </Sway>
   );
@@ -98,7 +99,7 @@ export function Vine({ at, length = 0.9, seed = 1, leaf = 0.075 }: { at: V3; len
   return (
     <Sway at={at} amp={0.05} speed={0.55} seed={seed}>
       <Cyl d={0.008} h={length} at={[0, -length / 2, 0]} mat={matte("#3f6a34")} low cast={false} />
-      <Instances geometry={LEAF} material={leafPaper()} items={items} />
+      <Instances geometry={LEAF} material={leafPaper()} items={items} cast={false} />
     </Sway>
   );
 }

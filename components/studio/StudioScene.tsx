@@ -2,45 +2,36 @@
 
 import { OrbitControls, PerspectiveCamera } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Component, useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import { Component, memo, useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
+import { AGENTS, type AgentId } from "@/config/agents";
+import { OVERVIEW, ROOM_BY_ID, introAt, labelOf, seatOf, type CameraSpot } from "@/lib/studio/building";
+import { CAST } from "@/lib/studio/cast";
 import { keyLightDirection } from "@/lib/studio/clock";
+import { Building } from "./Building";
 import { EnvProvider, useEnv, type StudioEnv } from "./env";
 import { Garden } from "./Garden";
-import { driveGlow } from "./paper";
-import { PaperPerson, type Mood, type PersonLook } from "./PaperPerson";
-import { Reception } from "./Reception";
+import { INK, driveGlow } from "./paper";
+import { PaperPerson, type Mood } from "./PaperPerson";
+import type { HanaAlert } from "./rooms";
 import { Sky } from "./Sky";
 
-export type StudioView = "room" | "maya";
+const INTRO_SECONDS = 9;
+const ACCENTS = Object.fromEntries(AGENTS.map((a) => [a.id, a.color])) as Record<AgentId, string>;
 
-export interface CameraSpot {
-  pos: [number, number, number];
-  target: [number, number, number];
-}
-
-/** Where the camera stands for each view, and what it looks at. */
-const VIEWS: Record<StudioView, CameraSpot> = {
-  room: { pos: [4.7, 3.7, 11.2], target: [-0.1, 1.2, 0.7] },
-  maya: { pos: [0.85, 1.5, 1.5], target: [0.05, 1.14, -0.84] },
-};
-
-/** Where Maya sits (her chair), and the point above her head for her name label. */
-export const MAYA_SEAT: [number, number, number] = [0, 0, -0.96];
-const ANCHORS: Record<string, [number, number, number]> = {
-  maya: [0, 1.5, -0.96],
-};
-
-function CameraRig({ view, resetSignal, shiftPx, custom }: { view: StudioView; resetSignal: number; shiftPx: number; custom?: CameraSpot | null }) {
+function CameraRig({ spot, flightKey, shiftPx, intro, onIntroDone }: { spot: CameraSpot; flightKey: string; shiftPx: number; intro: boolean; onIntroDone: () => void }) {
   const { still } = useEnv();
   const controls = useRef<OrbitControlsImpl>(null);
   const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
   const size = useThree((s) => s.size);
-  const flight = useRef<{ fromPos: THREE.Vector3; fromTarget: THREE.Vector3; toPos: THREE.Vector3; toTarget: THREE.Vector3; t: number } | null>(null);
+  const flight = useRef<{ fromPos: THREE.Vector3; fromTarget: THREE.Vector3; toPos: THREE.Vector3; toTarget: THREE.Vector3; t: number; seconds: number } | null>(null);
   const first = useRef(true);
+  const introT = useRef(0);
+  const done = useRef(onIntroDone);
+  done.current = onIntroDone;
 
-  // The chat panel covers part of the screen: slide the picture so the room stays centred in the free part.
+  // A panel covers part of the screen: slide the picture so the scene stays centred in the free part.
   useEffect(() => {
     if (shiftPx > 0) camera.setViewOffset(size.width, size.height, shiftPx / 2, 0, size.width, size.height);
     else camera.clearViewOffset();
@@ -49,26 +40,43 @@ function CameraRig({ view, resetSignal, shiftPx, custom }: { view: StudioView; r
 
   useEffect(() => {
     const c = controls.current;
-    if (!c) return;
-    const v = custom ?? VIEWS[view];
+    if (!c || intro) return;
     if (first.current || still) {
       first.current = false;
       flight.current = null;
-      camera.position.set(...v.pos);
-      c.target.set(...v.target);
+      camera.position.set(...spot.pos);
+      c.target.set(...spot.target);
       c.update();
       return;
     }
-    flight.current = { fromPos: camera.position.clone(), fromTarget: c.target.clone(), toPos: new THREE.Vector3(...v.pos), toTarget: new THREE.Vector3(...v.target), t: 0 };
-  }, [view, resetSignal, still, camera, custom]);
+    const toPos = new THREE.Vector3(...spot.pos);
+    // longer trips take a little longer, so the flight never feels like a jump
+    const seconds = THREE.MathUtils.clamp(0.9 + camera.position.distanceTo(toPos) / 22, 1.1, 2.4);
+    flight.current = { fromPos: camera.position.clone(), fromTarget: c.target.clone(), toPos, toTarget: new THREE.Vector3(...spot.target), t: 0, seconds };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flightKey, still, camera, intro]);
 
   useFrame((_, dt) => {
-    const f = flight.current;
     const c = controls.current;
-    if (!f || !c) return;
-    f.t = Math.min(1, f.t + dt / 1.7);
+    if (!c) return;
+    if (intro) {
+      // the opening glide: through the gate, past the koi pond, into the reception
+      first.current = false;
+      introT.current = Math.min(1, introT.current + Math.min(dt, 0.05) / INTRO_SECONDS);
+      const at = introAt(introT.current);
+      camera.position.set(...at.pos);
+      c.target.set(...at.target);
+      c.update();
+      if (introT.current >= 1) done.current();
+      return;
+    }
+    const f = flight.current;
+    if (!f) return;
+    f.t = Math.min(1, f.t + dt / f.seconds);
     const e = f.t < 0.5 ? 4 * f.t ** 3 : 1 - (-2 * f.t + 2) ** 3 / 2;
     camera.position.lerpVectors(f.fromPos, f.toPos, e);
+    // rise a little in the middle of a long flight, like stepping back before walking over
+    camera.position.y += Math.sin(Math.PI * e) * Math.min(4, f.fromPos.distanceTo(f.toPos) * 0.12);
     c.target.lerpVectors(f.fromTarget, f.toTarget, e);
     c.update();
     if (f.t >= 1) flight.current = null;
@@ -78,17 +86,18 @@ function CameraRig({ view, resetSignal, shiftPx, custom }: { view: StudioView; r
     <OrbitControls
       ref={controls}
       makeDefault
+      enabled={!intro}
       enableDamping
       dampingFactor={0.1}
       enablePan={false}
       rotateSpeed={0.55}
       zoomSpeed={0.8}
-      minDistance={0.5}
-      maxDistance={17}
-      minPolarAngle={0.55}
+      minDistance={0.6}
+      maxDistance={52}
+      minPolarAngle={0.4}
       maxPolarAngle={1.5}
-      minAzimuthAngle={-1.05}
-      maxAzimuthAngle={1.15}
+      minAzimuthAngle={-1.1}
+      maxAzimuthAngle={1.1}
       onStart={() => (flight.current = null)}
     />
   );
@@ -98,47 +107,87 @@ function CameraRig({ view, resetSignal, shiftPx, custom }: { view: StudioView; r
 function Lights() {
   const { light, sun } = useEnv();
   const key = useRef<THREE.DirectionalLight>(null);
+  const gl = useThree((s) => s.gl);
+  const frame = useRef(0);
   const dir = keyLightDirection(sun, light.night);
   useEffect(() => {
     const l = key.current;
     if (!l) return;
-    l.position.set(dir[0] * 22, dir[1] * 22, dir[2] * 22);
-    l.target.position.set(0, 0.6, 0.5);
+    l.position.set(dir[0] * 44, dir[1] * 44, dir[2] * 44 - 5);
+    l.target.position.set(0, 0.5, -5);
     l.target.updateMatrixWorld();
   }, [dir]);
-  useFrame(() => driveGlow(light.lamps));
+  // Shadows are redrawn every second frame: nobody sees the difference, and it saves a lot of work.
+  useEffect(() => {
+    gl.shadowMap.autoUpdate = false;
+    gl.shadowMap.needsUpdate = true;
+    return () => {
+      gl.shadowMap.autoUpdate = true;
+    };
+  }, [gl]);
+  useFrame(() => {
+    driveGlow(light.lamps);
+    frame.current += 1;
+    if (frame.current % 2 === 0) gl.shadowMap.needsUpdate = true;
+  });
   return (
     <>
       <hemisphereLight args={[light.fillSky, light.fillGround, light.fillIntensity]} />
       {/* a soft light from the viewer's side, like light bouncing off the garden: it keeps faces readable */}
       <directionalLight position={[3, 3.2, 9]} color={light.fillSky} intensity={0.25 + 0.75 * (1 - light.night)} />
-      <directionalLight
-        ref={key}
-        color={light.keyColor}
-        intensity={light.keyIntensity}
-        castShadow
-        shadow-mapSize={[2048, 2048]}
-        shadow-bias={-0.0003}
-        shadow-normalBias={0.03}
-      >
-        <orthographicCamera attach="shadow-camera" args={[-11, 11, 10, -10, 1, 50]} />
+      <directionalLight ref={key} color={light.keyColor} intensity={light.keyIntensity} castShadow shadow-mapSize={[2048, 2048]} shadow-bias={-0.0004} shadow-normalBias={0.05}>
+        <orthographicCamera attach="shadow-camera" args={[-25, 25, 19, -17, 1, 100]} />
       </directionalLight>
     </>
   );
 }
 
-/** Keeps DOM labels glued to their spots in the scene. */
+/**
+ * Four warm lamps that are always the same four lights: they stand in the room the viewer is in,
+ * or spread over the whole floor in the overview. Lanterns everywhere still glow by themselves.
+ */
+function LampPool({ focus }: { focus: AgentId | null }) {
+  const { light } = useEnv();
+  const lamps = useMemo(() => {
+    if (!focus) {
+      return [[-12, 3.6, -1.5, 1.7, 24], [12, 3.6, -1.5, 1.7, 24], [-7, 4.2, -9.5, 1.7, 24], [7, 4.2, -9.5, 1.7, 24]];
+    }
+    const r = ROOM_BY_ID[focus];
+    const [sx, sy, sz] = seatOf(focus);
+    return [
+      [r.x - r.w * 0.28, r.floor + 2.25, r.z - r.d * 0.1, 1, 9],
+      [r.x + r.w * 0.28, r.floor + 2.25, r.z, 1, 9],
+      [sx - 0.6, sy + 1.05, sz + 0.5, 0.42, 4],
+      [r.x - r.w * 0.33, r.floor + 0.8, r.z + r.d * 0.34, 0.45, 4.5],
+    ];
+  }, [focus]);
+  // By day the lamps are off, and switched-off lamps are taken out completely: that saves work on every pixel.
+  if (light.lamps < 0.03) return null;
+  return (
+    <>
+      {lamps.map(([x, y, z, power, reach], i) => (
+        <pointLight key={i} position={[x, y, z]} color={INK.lamp} intensity={power * light.lamps * 9} distance={reach} decay={1.6} />
+      ))}
+    </>
+  );
+}
+
+/** Keeps DOM labels glued to their people in the scene. */
 function AnchorSync({ els }: { els: RefObject<Record<string, HTMLElement | null>> }) {
   const v = useMemo(() => new THREE.Vector3(), []);
+  const points = useMemo(() => AGENTS.map((a) => ({ id: a.id, at: labelOf(a.id) })), []);
   useFrame(({ camera, size }) => {
-    for (const [key, at] of Object.entries(ANCHORS)) {
-      const el = els.current?.[key];
+    for (const p of points) {
+      const el = els.current?.[p.id];
       if (!el) continue;
-      v.set(at[0], at[1], at[2]).project(camera);
+      v.set(p.at[0], p.at[1], p.at[2]);
+      const dist = camera.position.distanceTo(v);
+      v.project(camera);
       const px = ((v.x + 1) / 2) * size.width;
       const py = ((1 - v.y) / 2) * size.height;
       el.style.transform = `translate(${px.toFixed(1)}px, ${py.toFixed(1)}px)`;
-      el.style.visibility = v.z < 1 ? "visible" : "hidden";
+      el.style.visibility = v.z < 1 && dist > 1.9 ? "visible" : "hidden";
+      el.dataset.far = dist > 24 ? "1" : "0";
     }
   });
   return null;
@@ -172,45 +221,69 @@ class SceneBoundary extends Component<{ onError: (message: string) => void; chil
   }
 }
 
+const SkyOnce = memo(Sky);
+const GardenOnce = memo(Garden);
+
+/** All ten people. Each is redrawn only when their own state changes. */
+const People = memo(function People({ moods, attention, onPickAgent }: { moods: Record<AgentId, Mood>; attention: Partial<Record<AgentId, number>>; onPickAgent: (id: AgentId) => void }) {
+  const picks = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, () => onPickAgent(a.id)])) as Record<AgentId, () => void>, [onPickAgent]);
+  const seats = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, seatOf(a.id)])) as Record<AgentId, [number, number, number]>, []);
+  return (
+    <>
+      {AGENTS.map((a) => (
+        <PaperPerson key={a.id} at={seats[a.id]} look={CAST[a.id]} mood={moods[a.id]} attention={attention[a.id] ?? 0} onPick={picks[a.id]} />
+      ))}
+    </>
+  );
+});
+
 export interface StudioSceneProps {
   env: StudioEnv;
-  view: StudioView;
-  resetSignal: number;
+  /** Where the camera should be. A new `flightKey` starts a flight to it. */
+  spot: CameraSpot;
+  flightKey: string;
+  /** The room the viewer is in, or null for the whole floor. */
+  focus: AgentId | null;
   /** Pixels of the screen covered by a panel on the right. */
   shiftPx: number;
-  /** Preview only: a camera position from the address bar. */
-  customCam?: CameraSpot | null;
-  maya: { look: PersonLook; mood: Mood; accent: string; attention: number };
+  /** Play the opening glide through the gate. */
+  intro: boolean;
+  onIntroDone: () => void;
+  moods: Record<AgentId, Mood>;
+  attention: Partial<Record<AgentId, number>>;
   bonsaiGrowth: number;
-  onPickMaya: () => void;
+  hanaAlert: HanaAlert;
+  onPickAgent: (id: AgentId) => void;
+  onPickRoom: (id: AgentId) => void;
   onFps: (fps: number) => void;
   onFailed: (message: string) => void;
   anchors: RefObject<Record<string, HTMLElement | null>>;
 }
 
-export default function StudioScene({ env, view, resetSignal, shiftPx, customCam, maya, bonsaiGrowth, onPickMaya, onFps, onFailed, anchors }: StudioSceneProps) {
+export default function StudioScene(p: StudioSceneProps) {
   return (
-    <SceneBoundary onError={onFailed}>
+    <SceneBoundary onError={p.onFailed}>
       <Canvas
         shadows="percentage"
         dpr={[1, 1.5]}
         gl={{ antialias: true, powerPreference: "high-performance" }}
         style={{ position: "absolute", inset: 0 }}
         onCreated={({ gl }) => {
-          gl.domElement.addEventListener("webglcontextlost", () => onFailed("The graphics card stopped the 3D view."), { once: true });
+          gl.domElement.addEventListener("webglcontextlost", () => p.onFailed("The graphics card stopped the 3D view."), { once: true });
         }}
-        aria-label="3D view of the reception room. Maya sits at the reception desk."
+        aria-label="3D view of the office: ten rooms around a courtyard garden."
       >
-        <EnvProvider value={env}>
-          <PerspectiveCamera makeDefault fov={38} near={0.1} far={170} position={VIEWS.room.pos} />
-          <CameraRig view={view} resetSignal={resetSignal} shiftPx={shiftPx} custom={customCam} />
+        <EnvProvider value={p.env}>
+          <PerspectiveCamera makeDefault fov={38} near={0.1} far={320} position={OVERVIEW.pos} />
+          <CameraRig spot={p.spot} flightKey={p.flightKey} shiftPx={p.shiftPx} intro={p.intro} onIntroDone={p.onIntroDone} />
           <Lights />
-          <Sky />
-          <Garden />
-          <Reception accent={maya.accent} bonsaiGrowth={bonsaiGrowth} />
-          <PaperPerson at={MAYA_SEAT} look={maya.look} mood={maya.mood} attention={maya.attention} onPick={onPickMaya} />
-          <AnchorSync els={anchors} />
-          <FpsMeter onFps={onFps} />
+          <LampPool focus={p.focus} />
+          <SkyOnce />
+          <GardenOnce />
+          <Building accents={ACCENTS} bonsaiGrowth={p.bonsaiGrowth} hanaAlert={p.hanaAlert} onPickRoom={p.onPickRoom} />
+          <People moods={p.moods} attention={p.attention} onPickAgent={p.onPickAgent} />
+          <AnchorSync els={p.anchors} />
+          <FpsMeter onFps={p.onFps} />
         </EnvProvider>
       </Canvas>
     </SceneBoundary>

@@ -3,17 +3,18 @@
 import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { AGENT_BY_ID, type AgentId } from "@/config/agents";
 import { useSpeech } from "../useSpeech";
-import { MayaAvatar, OwnerAvatar } from "./PaperAvatar";
+import { OwnerAvatar, Portrait } from "./PaperAvatar";
 
 /**
- * The redesigned chat with Maya, as a speech panel beside her desk.
- * Phase A: it shows a sample conversation and sends nothing. The real chat is wired in during Phase C.
+ * The redesigned chat, used for Maya and for every other agent.
+ * Phase A: it shows a sample conversation and sends nothing. The real chats are wired in during Phase C.
  */
 
 export interface ChatMessage {
   id: number;
-  from: "maya" | "owner";
+  from: "agent" | "owner";
   text: string;
   /** Minutes since midnight, for the time stamp. */
   at: number;
@@ -25,20 +26,42 @@ const VOICE_LANGUAGES = [
   { code: "gu-IN", label: "ગુજરાતી" },
 ] as const;
 
-const SAMPLE: ChatMessage[] = [
-  { id: 1, from: "maya", at: 10 * 60 + 2, text: "Hello! I'm Maya. Tell me about your client's problem and I'll turn it into a clear brief for the team." },
-  { id: 2, from: "owner", at: 10 * 60 + 3, text: "A yoga studio gets class bookings by Instagram message and by email. Staff copy them into a Google Sheet by hand." },
-  { id: 3, from: "owner", at: 10 * 60 + 3, text: "They often forget to send a confirmation. They want that automated." },
+const T0 = 10 * 60;
+const MAYA_SAMPLE: ChatMessage[] = [
+  { id: 1, from: "agent", at: T0 + 2, text: "Hello! I'm Maya. Tell me about your client's problem and I'll turn it into a clear brief for the team." },
+  { id: 2, from: "owner", at: T0 + 3, text: "A yoga studio gets class bookings by Instagram message and by email. Staff copy them into a Google Sheet by hand." },
+  { id: 3, from: "owner", at: T0 + 3, text: "They often forget to send a confirmation. They want that automated." },
+  { id: 4, from: "agent", at: T0 + 4, text: "Thanks, that is clear. Three quick questions:\n\n1. **How many bookings** come in on a normal day?\n2. Which email does the studio send from: Gmail, or something else?\n3. Should the owner get a **daily summary**?" },
+  { id: 5, from: "owner", at: T0 + 6, text: "About 30 a day. Gmail. Yes, a summary at 6 pm." },
   {
-    id: 4, from: "maya", at: 10 * 60 + 4,
-    text: "Thanks, that is clear. Three quick questions:\n\n1. **How many bookings** come in on a normal day?\n2. Which email does the studio send from: Gmail, or something else?\n3. Should the owner get a **daily summary**?",
-  },
-  { id: 5, from: "owner", at: 10 * 60 + 6, text: "About 30 a day. Gmail. Yes, a summary at 6 pm." },
-  {
-    id: 6, from: "maya", at: 10 * 60 + 7,
+    id: 6, from: "agent", at: T0 + 7,
     text: "## Brief ready\n\nHere is what I understood:\n\n- **Starts when:** a new booking arrives by email or form\n- **Then:** save it to Google Sheets, send a Gmail confirmation\n- **Every day at 6 pm:** a summary for the owner\n\nThe sheet columns I will ask the team to use:\n\n```text\nDate | Name | Email | Class | Status\n```\n\nRead the [full brief](#brief), then approve it or tell me what to change.",
   },
 ];
+
+/** One question and answer for each of the others, so their chat is not empty in the preview. */
+const QA: Record<Exclude<AgentId, "maya">, [string, string]> = {
+  arjun: ["How much time will this save the studio?", "About **6 hours a week**: 30 bookings a day at roughly 2 minutes each, six days a week. I wrote the sum into the requirements so Leo can use it in the proposal."],
+  lena: ["Why two triggers?", "One starts **when a booking arrives**. The other runs **every day at 6 pm** for the summary. A long wait inside one workflow would be fragile, so they are separate."],
+  kai: ["Which nodes did you use?", "A Webhook, a Set node to tidy the fields, Google Sheets (append), Gmail (send), and a Schedule Trigger with Google Sheets (read) for the summary. All from your node catalog."],
+  rosa: ["Did every test pass?", "The automatic checks passed. Of **8 test cases**, 7 are ready to run in n8n. One needs a real Gmail login, so it is marked *to do by hand*."],
+  omar: ["Anything I should worry about?", "Two things to fix before go-live:\n\n- The execution history keeps **customer emails**: set it to save failed runs only.\n- The form's secret must stay on the server, never in the page."],
+  priya: ["Is the setup guide ready?", "Yes. It has **9 numbered steps** with what to click in n8n, and a short handover page for the studio's staff."],
+  leo: ["Which package did you pick?", "**Starter workflow**. One trigger, a few steps, no AI. The price comes from your price list, I never type amounts myself."],
+  sam: ["How is the job going?", "Six of eight steps are done. Cost so far is **$0.42 of $2.00**. Nothing is waiting for you right now."],
+  hana: ["Is anything broken?", "All clear. I checked **16 workflows** two minutes ago. The last problem, an expired Gmail login, was fixed yesterday."],
+};
+
+function sampleFor(agent: AgentId): ChatMessage[] {
+  if (agent === "maya") return MAYA_SAMPLE;
+  const a = AGENT_BY_ID[agent];
+  const [q, answer] = QA[agent];
+  return [
+    { id: 1, from: "agent", at: T0 + 20, text: `Hello, I'm ${a.name}. Ask me anything about my part of this job.` },
+    { id: 2, from: "owner", at: T0 + 21, text: q },
+    { id: 3, from: "agent", at: T0 + 21, text: answer },
+  ];
+}
 
 const PREVIEW_REPLY =
   "This is the preview, so **nothing was sent** and no AI was used.\n\nIn the real office my answer arrives here word by word, just like this, and I keep typing at my desk while I write it.";
@@ -82,7 +105,8 @@ function CodeBlock({ children, onCopied }: { children?: ReactNode; onCopied: (ok
   );
 }
 
-function MessageText({ text, onCopied }: { text: string; onCopied: (ok: boolean) => void }) {
+/** Formatted text: headings, lists, bold, links, and code blocks with a copy button. */
+export function RichText({ text, onCopied }: { text: string; onCopied: (ok: boolean) => void }) {
   return (
     <div className="st-md">
       <ReactMarkdown
@@ -103,22 +127,22 @@ function MessageText({ text, onCopied }: { text: string; onCopied: (ok: boolean)
 }
 
 export function ChatPanel({
-  status,
-  onMayaBusy,
+  agent,
+  onBusy,
   onToast,
   nowMinutes,
   startEmpty = false,
 }: {
-  /** One line under Maya's name. */
-  status: string;
-  /** Maya is writing an answer (she types at her desk meanwhile). */
-  onMayaBusy: (busy: boolean) => void;
+  agent: AgentId;
+  /** The agent is writing an answer (they type at their desk meanwhile). */
+  onBusy: (busy: boolean) => void;
   onToast: (message: string, kind?: "ok" | "info" | "bad") => void;
   /** Sydney time in minutes since midnight, for new messages. */
   nowMinutes: number;
   startEmpty?: boolean;
 }) {
-  const [messages, setMessages] = useState<ChatMessage[]>(startEmpty ? [] : SAMPLE);
+  const name = AGENT_BY_ID[agent].name;
+  const [messages, setMessages] = useState<ChatMessage[]>(() => (startEmpty ? [] : sampleFor(agent)));
   const [text, setText] = useState("");
   const [thinking, setThinking] = useState(false);
   const [streaming, setStreaming] = useState<string | null>(null);
@@ -152,7 +176,14 @@ export function ChatPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, thinking, streaming]);
   useEffect(() => scrollToEnd(false), [scrollToEnd]);
-  useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), []);
+  useEffect(
+    () => () => {
+      timers.current.forEach((t) => window.clearTimeout(t));
+      onBusy(false);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   function onScroll() {
     const el = scroller.current;
@@ -167,7 +198,7 @@ export function ChatPanel({
     setText("");
     setAtBottom(true);
     setThinking(true);
-    onMayaBusy(true);
+    onBusy(true);
     // Preview only: a short pause, then a fixed answer that arrives word by word.
     const words = PREVIEW_REPLY.split(/(?<=\s)/);
     timers.current.push(
@@ -182,8 +213,8 @@ export function ChatPanel({
             timers.current.push(
               window.setTimeout(() => {
                 setStreaming(null);
-                setMessages((cur) => [...cur, { id: nextId.current++, from: "maya", text: PREVIEW_REPLY, at: nowMinutes }]);
-                onMayaBusy(false);
+                setMessages((cur) => [...cur, { id: nextId.current++, from: "agent", text: PREVIEW_REPLY, at: nowMinutes }]);
+                onBusy(false);
               }, 250),
             );
           }
@@ -201,50 +232,40 @@ export function ChatPanel({
     }
   }
 
+  function reset() {
+    timers.current.forEach((t) => window.clearTimeout(t));
+    setThinking(false);
+    setStreaming(null);
+    onBusy(false);
+    setMessages((cur) => (cur.length ? [] : sampleFor(agent)));
+  }
+
   const copied = (ok: boolean) => onToast(ok ? "Copied to the clipboard" : "Could not copy. Select the text and press Ctrl+C.", ok ? "ok" : "bad");
   const lastFrom = messages[messages.length - 1]?.from;
-  const quickReplies = !busy && lastFrom === "maya" && messages.length >= SAMPLE.length ? ["Approve brief", "Request changes", "View brief"] : [];
+  const quickReplies = busy || lastFrom !== "agent" ? [] : agent === "maya" ? ["Approve brief", "Request changes", "View brief"] : ["Explain it simply", "What do you need from me?"];
 
   return (
-    <section className="st-chat st-card" aria-label="Chat with Maya">
-      <header className="st-chat-head">
-        <MayaAvatar size={44} />
-        <div className="st-chat-who">
-          <h2 className="st-title">Maya</h2>
-          <p className="st-caption">
-            <span className={`st-dot ${busy ? "st-dot-busy" : "st-dot-ok"}`} aria-hidden />
-            Receptionist · {busy ? "writing…" : status}
-          </p>
-        </div>
-        <button
-          type="button"
-          className="st-btn st-btn-quiet"
-          onClick={() => {
-            timers.current.forEach((t) => window.clearTimeout(t));
-            setThinking(false);
-            setStreaming(null);
-            onMayaBusy(false);
-            setMessages((cur) => (cur.length ? [] : SAMPLE));
-          }}
-        >
-          {messages.length ? "New chat" : "Show sample"}
-        </button>
-      </header>
-
+    <div className="st-chat">
       <div className="st-chat-body">
-        <div ref={scroller} className="st-chat-scroll" onScroll={onScroll} role="log" aria-live="polite" aria-label="Messages" tabIndex={0}>
+        <div ref={scroller} className="st-chat-scroll" onScroll={onScroll} role="log" aria-live="polite" aria-label={`Messages with ${name}`} tabIndex={0}>
           {messages.length === 0 && !busy ? (
             <div className="st-empty">
-              <MayaAvatar size={72} />
-              <h3 className="st-title">Tell Maya what you need…</h3>
-              <p className="st-body-2">Describe your client&apos;s problem in your own words. Maya asks a few questions and writes the brief.</p>
-              <div className="st-chips">
-                {STARTERS.map((s) => (
-                  <button key={s} type="button" className="st-chip" onClick={() => { setText(s); input.current?.focus(); }}>
-                    {s}
-                  </button>
-                ))}
-              </div>
+              <Portrait id={agent} size={72} />
+              <h3 className="st-title">{agent === "maya" ? "Tell Maya what you need…" : `Ask ${name} about their work…`}</h3>
+              <p className="st-body-2">
+                {agent === "maya"
+                  ? "Describe your client's problem in your own words. Maya asks a few questions and writes the brief."
+                  : `${name} answers questions about their part of the job. Asking does not change their files.`}
+              </p>
+              {agent === "maya" && (
+                <div className="st-chips">
+                  {STARTERS.map((s) => (
+                    <button key={s} type="button" className="st-chip" onClick={() => { setText(s); input.current?.focus(); }}>
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <ol className="st-msgs">
@@ -255,11 +276,11 @@ export function ChatPanel({
                 const last = !next || next.from !== m.from || next.at - m.at > 5;
                 return (
                   <li key={m.id} className={`st-msg st-msg-${m.from} ${first ? "st-msg-first" : ""} ${last ? "st-msg-last" : ""}`}>
-                    <div className="st-msg-avatar">{first && (m.from === "maya" ? <MayaAvatar size={32} /> : <OwnerAvatar size={32} />)}</div>
+                    <div className="st-msg-avatar">{first && (m.from === "agent" ? <Portrait id={agent} size={32} /> : <OwnerAvatar size={32} />)}</div>
                     <div className="st-msg-col">
-                      {first && <span className="st-msg-name">{m.from === "maya" ? "Maya" : "You"}</span>}
+                      {first && <span className="st-msg-name">{m.from === "agent" ? name : "You"}</span>}
                       <div className="st-bubble">
-                        <MessageText text={m.text} onCopied={copied} />
+                        <RichText text={m.text} onCopied={copied} />
                       </div>
                       {last && <time className="st-msg-time">{timeLabel(m.at)}</time>}
                     </div>
@@ -267,15 +288,15 @@ export function ChatPanel({
                 );
               })}
               {busy && (
-                <li className={`st-msg st-msg-maya st-msg-last ${lastFrom === "maya" ? "" : "st-msg-first"}`}>
-                  <div className="st-msg-avatar">{lastFrom !== "maya" && <MayaAvatar size={32} />}</div>
+                <li className={`st-msg st-msg-agent st-msg-last ${lastFrom === "agent" ? "" : "st-msg-first"}`}>
+                  <div className="st-msg-avatar">{lastFrom !== "agent" && <Portrait id={agent} size={32} />}</div>
                   <div className="st-msg-col">
-                    {lastFrom !== "maya" && <span className="st-msg-name">Maya</span>}
+                    {lastFrom !== "agent" && <span className="st-msg-name">{name}</span>}
                     <div className="st-bubble">
                       {streaming ? (
-                        <MessageText text={streaming} onCopied={copied} />
+                        <RichText text={streaming} onCopied={copied} />
                       ) : (
-                        <span className="st-typing" role="status" aria-label="Maya is thinking">
+                        <span className="st-typing" role="status" aria-label={`${name} is thinking`}>
                           <i /> <i /> <i />
                         </span>
                       )}
@@ -294,20 +315,21 @@ export function ChatPanel({
       </div>
 
       <footer className="st-chat-foot">
-        {quickReplies.length > 0 && (
-          <div className="st-chips" aria-label="Suggested replies">
-            {quickReplies.map((q) => (
-              <button
-                key={q}
-                type="button"
-                className={`st-chip ${q === "Approve brief" ? "st-chip-primary" : ""}`}
-                onClick={() => (q === "Request changes" ? (setText("Please change: "), input.current?.focus()) : onToast(`Preview only: “${q}” will work in the real office.`, "info"))}
-              >
-                {q}
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="st-chips" aria-label="Suggested replies">
+          {quickReplies.map((q) => (
+            <button
+              key={q}
+              type="button"
+              className={`st-chip ${q === "Approve brief" ? "st-chip-primary" : ""}`}
+              onClick={() => (q === "Request changes" ? (setText("Please change: "), input.current?.focus()) : q.endsWith("?") || q.startsWith("Explain") ? send(q) : onToast(`Preview only: “${q}” will work in the real office.`, "info"))}
+            >
+              {q}
+            </button>
+          ))}
+          <button type="button" className="st-chip st-chip-quiet" onClick={reset}>
+            {messages.length ? "New chat" : "Show sample"}
+          </button>
+        </div>
         {speech.error && (
           <p className="st-note st-note-bad" role="alert">
             <strong>Voice input problem.</strong> {speech.error.message}{" "}
@@ -329,14 +351,14 @@ export function ChatPanel({
           }}
         >
           <label className="st-sr" htmlFor="st-chat-input">
-            Message Maya
+            Message {name}
           </label>
           <textarea
             id="st-chat-input"
             ref={input}
             rows={1}
             value={text}
-            placeholder={speech.listening ? "Listening… your words appear here" : messages.length ? "Reply to Maya…" : "Describe your client's problem to Maya…"}
+            placeholder={speech.listening ? "Listening… your words appear here" : messages.length ? `Reply to ${name}…` : agent === "maya" ? "Describe your client's problem to Maya…" : `Ask ${name}…`}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -376,6 +398,6 @@ export function ChatPanel({
           </div>
         </form>
       </footer>
-    </section>
+    </div>
   );
 }
