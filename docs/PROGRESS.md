@@ -252,9 +252,12 @@ The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 
 ## The two open questions, answered "yes" (2026-11-13)
 - **Lena plans AI steps with n8n's AI nodes** (`agents/lena.md`): a Basic LLM Chain or AI Agent, the chat model as its own entry in the plan right after the step it plugs into, the provider's own login on the chat model, never a Header Auth login, never an HTTP Request to a model. If the catalog has no chat model for the provider asked for, she asks the owner or lists the step under "cannot be reliably automated". Kai's rule for a plan that still says HTTP Request stays as a safety net. Prompt only: no schema or code change. Not yet seen in a live job: the first new job with an AI step is the check.
 - **Hana's fix test and a slow webhook** (`lib/hana/fix.ts` only): when the test webhook takes longer than 30 seconds to answer, Hana no longer says "Could not reach the test webhook". She reads the run's result as usual (same rules: no passing run, no Approve). If the run has not finished about 15 seconds later, the message says it was slow, not a connection problem, and what to do. A real connection failure keeps the old message.
-  - The wording itself comes from `sendToTestWebhook` in `lib/test-run.ts`, shared with Rosa's test run. That file was NOT changed, so Rosa's test run still says "Could not reach the test webhook" for a slow webhook. Offered to the owner.
-  - Limit: a run that needs more than about 45 seconds in total still cannot be tested by Hana (pressing Run test again needs a fresh "Execute workflow" click and starts a new run).
-- Tests: 374 passing (6 new: 2 in `tests/ai-nodes.test.ts`, 4 in `tests/hana-fix.test.ts`). Typecheck clean.
+  - First done inside `lib/hana/fix.ts` only (commit `96360b9`), because the wording comes from `sendToTestWebhook` in `lib/test-run.ts`, shared with Rosa's test run.
+- **Rosa's test run, same fix** (owner said yes): `sendToTestWebhook` now reports a timeout as `timedOut` instead of "Could not reach". `runTest` in `lib/n8n-jobs.ts` then reads the run's result as usual; with no finished run it shows `slowWebhookMessage` (one wording for Rosa and Hana, each with her own button name). Hana's own timeout wrapper was removed in favour of the shared flag. Nothing else in the test-run rules changed: same safety re-check before sending, same pass/fail rules.
+  - Limit, for both: a run that needs more than about 45 seconds in total (30 waiting for the answer, then about 15 looking for the result) still cannot be tested from the office. Pressing the button again needs a fresh "Execute workflow" click and starts a new run.
+  - Not checked live: a real slow webhook in the owner's n8n. Tested against the fake n8n with the error `fetch` throws on a timeout.
+  - Noticed, left unchanged: Rosa's older message for a webhook test with no finished run says "Press Check result", but for a webhook test her button is called "Send".
+- Tests: 377 passing (9 new: 2 in `tests/ai-nodes.test.ts`, 4 in `tests/hana-fix.test.ts`, 3 in `tests/test-run.test.ts`). Typecheck clean.
 
 ## 3D office work parked (2026-11-12)
 - A second session had started a 3D office view. At the owner's request, all of it was moved off `main` onto branch `3d-office` (commit 40f1392): `components/office3d/`, `components/OfficeView.tsx`, `lib/office-view.ts`, `tests/office-view.test.ts`, the edits to OfficeApp, SettingsClient and globals.css, and the three.js packages.
@@ -270,6 +273,6 @@ The owner's answers to the two questions after the Hana upgrade (SPEC.md, agent 
 The office is empty and ready for a first new job.
 
 Still open:
-1. Rosa's test run has the same misleading "Could not reach the test webhook" for a slow webhook (`lib/test-run.ts`, shared code). Fix it there too?
+1. Rosa's "Press Check result" wording for a webhook test with no finished run (her button there is "Send"). Correct it?
 
 Next, by the owner's plan: the 3D office redesign on branch `3d-office` (the owner will give the plan).

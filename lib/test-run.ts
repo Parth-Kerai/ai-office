@@ -660,6 +660,16 @@ export async function latestExecutionSince(
   return null;
 }
 
+/** What to say when the test webhook ran out of time and no finished run was found afterwards. `button` is the caller's own test button. */
+export function slowWebhookMessage(button: string): string {
+  return (
+    "n8n took longer than 30 seconds to answer the test, and the run had not finished when I looked. " +
+    "That usually means a slow step (an AI model, for example), not a connection problem. " +
+    'Open the [TEST] workflow in n8n and look under "Executions" to see how the run ended. ' +
+    `To test again: click "Execute workflow" in n8n, then press ${button}.`
+  );
+}
+
 /**
  * Sends one payload to the test webhook. The address only answers while the
  * owner has clicked "Execute workflow" in the n8n editor.
@@ -671,7 +681,7 @@ export async function sendToTestWebhook(
   payload: unknown,
   fetchImpl: typeof fetch = fetch,
   extraQuery: Record<string, string> = {},
-): Promise<{ ok: true } | { ok: false; message: string }> {
+): Promise<{ ok: true } | { ok: false; message: string; /** n8n was reached but did not answer in time: the run may still be going */ timedOut?: boolean }> {
   const { body, query } = webhookRequest(payload);
   const url = new URL(`${baseUrl.replace(/\/+$/, "")}/webhook-test/${path}`);
   for (const [k, v] of Object.entries({ ...query, ...extraQuery })) url.searchParams.set(k, v);
@@ -684,7 +694,11 @@ export async function sendToTestWebhook(
       body: hasBody ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(30_000),
     });
-  } catch {
+  } catch (e) {
+    // Out of time is not "unreachable": a webhook that answers when its last step is done can simply be slow.
+    if ((e as { name?: string } | null)?.name === "TimeoutError") {
+      return { ok: false, timedOut: true, message: "n8n took longer than 30 seconds to answer the test. That usually means a slow step (an AI model, for example), not a connection problem." };
+    }
     return { ok: false, message: "Could not reach the test webhook on your n8n. Check your internet connection." };
   }
   if (res.status === 404) {

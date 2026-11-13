@@ -5,7 +5,7 @@ import { loadCatalog } from "../knowledge";
 import { N8nError, isLive, pushAndVerify, type N8nClient, type N8nCredential, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "../n8n-client";
 import { PARAMETER_PATH, SWITCH_ON_PATH, isSwitchOn, type Change } from "../schemas/hana";
 import {
-  TestRunError, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, unsafeNodes, type TestResult, type TestSheet,
+  TestRunError, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, slowWebhookMessage, unsafeNodes, type TestResult, type TestSheet,
 } from "../test-run";
 import { checkWorkflow, type Wf } from "../workflow-checks";
 import { recheckOutcome } from "./detect";
@@ -227,28 +227,7 @@ export async function prepareFix(
 
 // ---------- 2. test the copy (Rosa's rules) ----------
 
-export const SLOW_WEBHOOK_MESSAGE =
-  "n8n took longer than 30 seconds to answer the test, and the run had not finished when I looked. " +
-  "That usually means a slow step (an AI model, for example), not a connection problem. " +
-  'Open the [TEST] copy in n8n and look under "Executions" to see how the run ended. ' +
-  'To test again: click "Execute workflow" in n8n, then press Run test.';
-
-/**
- * The shared sender reports every failed call the same way. This wrapper notes
- * whether the call only ran out of time, so Hana can tell "slow" from "unreachable".
- */
-function watchForTimeout(inner: typeof fetch): { fetchImpl: typeof fetch; timedOut: () => boolean } {
-  let timedOut = false;
-  const fetchImpl = (async (...args: Parameters<typeof fetch>) => {
-    try {
-      return await inner(...args);
-    } catch (e) {
-      if ((e as { name?: string } | null)?.name === "TimeoutError") timedOut = true;
-      throw e;
-    }
-  }) as typeof fetch;
-  return { fetchImpl, timedOut: () => timedOut };
-}
+export const SLOW_WEBHOOK_MESSAGE = slowWebhookMessage("Run test");
 
 /**
  * Runs the fixed [TEST] copy through the existing test system and judges the
@@ -281,9 +260,8 @@ export async function testFix(
   // so its result is read like any other.
   let slow = false;
   if (t.trigger === "webhook") {
-    const watched = watchForTimeout(deps.fetchImpl ?? fetch);
-    const sent = await sendToTestWebhook(client.baseUrl, t.webhookPath!, t.httpMethod, t.payload ?? {}, watched.fetchImpl);
-    slow = !sent.ok && watched.timedOut();
+    const sent = await sendToTestWebhook(client.baseUrl, t.webhookPath!, t.httpMethod, t.payload ?? {}, deps.fetchImpl);
+    slow = !sent.ok && sent.timedOut === true;
     if (!sent.ok && !slow) return save({ test: "fix", status: "not_run", message: sent.message, executionId: null, failedNode: null, nodesRun: [], at: now });
   }
   const since = t.trigger === "webhook" ? now : new Date(Date.now() - 10 * 60_000).toISOString();

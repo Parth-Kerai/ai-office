@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createClient, createJob, getFlow, insertRun, listEvents, openDb, type DB } from "@/lib/db";
 import { toCreateBody, type N8nClient, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "@/lib/n8n-client";
 import { createTestCopy, ownerTestEmail, pushJobToN8n, runTest } from "@/lib/n8n-jobs";
-import { TestRunError, judgeExecution, makeTestCopy, testTrigger, unsafeNodes } from "@/lib/test-run";
+import { TestRunError, judgeExecution, makeTestCopy, slowWebhookMessage, testTrigger, unsafeNodes } from "@/lib/test-run";
 import { SAMPLE_BRIEF, SAMPLE_BUILD, SAMPLE_QA_PASS, SAMPLE_WORKFLOW } from "./fixtures";
 
 const ME = "owner@example.com";
@@ -274,6 +274,43 @@ describe("test run", () => {
     const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl: notListening });
     expect(r.status).toBe("not_run");
     expect(r.message).toMatch(/Execute workflow/);
+  });
+
+  describe("a webhook that takes longer than 30 seconds to answer", () => {
+    // What fetch throws when AbortSignal.timeout() fires.
+    const timesOut = (async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); }) as unknown as typeof fetch;
+
+    it("is not called a connection problem: the finished run is read and judged as usual", async () => {
+      const db = openDb(":memory:");
+      const job = builtJob(db, TESTABLE);
+      const f = fakeN8n({ executions: [{ id: "8", status: "error", startedAt: new Date(Date.now() + 1000).toISOString(), data: { resultData: { error: { message: "Sheet not found", node: { name: "Save Row" } } } } } as N8nExecution] });
+      await createTestCopy(db, job.id, f.client, ME);
+      const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl: timesOut });
+      expect(r).toMatchObject({ status: "fail", failedNode: "Save Row", executionId: "8" });
+    });
+
+    it("with no finished run yet, says it was slow and what to do, without marking a failure", async () => {
+      const db = openDb(":memory:");
+      const job = builtJob(db, TESTABLE);
+      const f = fakeN8n();
+      await createTestCopy(db, job.id, f.client, ME);
+      const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl: timesOut });
+      expect(r.status).toBe("not_run");
+      expect(r.message).toBe(slowWebhookMessage("Send"));
+      expect(r.message).toContain("not a connection problem");
+      expect(r.message).not.toMatch(/could not reach|internet connection/i);
+    });
+
+    it("a real connection failure still says so", async () => {
+      const db = openDb(":memory:");
+      const job = builtJob(db, TESTABLE);
+      const f = fakeN8n();
+      await createTestCopy(db, job.id, f.client, ME);
+      const offline = (async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch;
+      const r = await runTest(db, job.id, f.client, ME, "happy-path.json", { ...fast, fetchImpl: offline });
+      expect(r.status).toBe("not_run");
+      expect(r.message).toContain("Could not reach the test webhook");
+    });
   });
 
   it("sends nothing if the test workflow was edited in n8n to email someone else", async () => {

@@ -6,7 +6,7 @@ import { loadCatalog } from "./knowledge";
 import { N8nError, pushAndVerify, type N8nClient, type N8nCredential, type N8nWorkflowInput } from "./n8n-client";
 import { writeJobFile } from "./project-files";
 import {
-  CLEAR_PARAM, TestRunError, buildExpectations, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, unsafeNodes,
+  CLEAR_PARAM, TestRunError, buildExpectations, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, slowWebhookMessage, unsafeNodes,
   type TestExpectations, type TestResult, type TestSheet,
 } from "./test-run";
 import { validateWorkflows } from "./validator";
@@ -176,6 +176,7 @@ export async function runTest(
   const now = new Date().toISOString();
   const files = loadJobFiles(db, jobId);
   let expect: TestExpectations | undefined;
+  let slow = false;
   if (tr.trigger === "webhook") {
     const payload = (files.qa?.payloads ?? []).find((p) => p.fileName === test);
     if (!payload) throw new TestRunError(`No sample payload named "${test}".`);
@@ -183,15 +184,19 @@ export async function runTest(
     expect = buildExpectations(files.build!.workflow as N8nWorkflowInput, test, payload.payload, files.qa?.testCases ?? [], sheet);
     // Happy path starts from a clean test sheet, so the duplicate check can't interfere.
     const sent = await sendToTestWebhook(client.baseUrl, tr.webhookPath!, tr.httpMethod, payload.payload, deps.fetchImpl, expect.happyPath ? { [CLEAR_PARAM]: "1" } : {});
-    if (!sent.ok) return saveResult(db, jobId, { test, status: "not_run", message: sent.message, executionId: null, failedNode: null, nodesRun: [], at: now });
+    // A slow answer is not a connection problem: the run may well be going, so its result is read like any other.
+    slow = !sent.ok && sent.timedOut === true;
+    if (!sent.ok && !slow) return saveResult(db, jobId, { test, status: "not_run", message: sent.message, executionId: null, failedNode: null, nodesRun: [], at: now });
   }
 
   const since = tr.trigger === "webhook" ? now : new Date(Date.now() - 10 * 60_000).toISOString();
   const ex = await latestExecutionSince(client, tr.workflowId, since, { sleep: deps.sleep, tries: deps.tries });
   if (!ex) {
-    const message = tr.trigger === "webhook"
-      ? "n8n received the payload, but no finished execution was found yet. Press Check result in a few seconds."
-      : 'No run found in the last 10 minutes. Open the [TEST] workflow in n8n, click "Execute workflow", then press Check result.';
+    const message = slow
+      ? slowWebhookMessage("Send")
+      : tr.trigger === "webhook"
+        ? "n8n received the payload, but no finished execution was found yet. Press Check result in a few seconds."
+        : 'No run found in the last 10 minutes. Open the [TEST] workflow in n8n, click "Execute workflow", then press Check result.';
     return saveResult(db, jobId, { test, status: "not_run", message, executionId: null, failedNode: null, nodesRun: [], at: now });
   }
   return saveResult(db, jobId, judgeExecution(test, ex, now, expect));
