@@ -20,8 +20,10 @@ export const EnvProvider = EnvContext.Provider;
 export interface SceneActions {
   /** The jobs board on a wall was clicked. */
   openBoard: () => void;
+  /** Sam's cabinet was clicked: settings, models and keys. */
+  openSettings: () => void;
 }
-const ActionsContext = createContext<SceneActions>({ openBoard: () => {} });
+const ActionsContext = createContext<SceneActions>({ openBoard: () => {}, openSettings: () => {} });
 export const ActionsProvider = ActionsContext.Provider;
 export const useSceneActions = () => useContext(ActionsContext);
 

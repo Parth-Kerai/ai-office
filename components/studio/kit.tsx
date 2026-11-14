@@ -87,6 +87,30 @@ export function JobsBoard({ at, rotY = 0, w, h }: { at: V3; rotY?: number; w: nu
   );
 }
 
+/** An invisible plate over Sam's cabinet: clicking the cabinet opens the settings. */
+export function SettingsSpot({ at, w, h }: { at: V3; w: number; h: number }) {
+  const { openSettings } = useSceneActions();
+  const hover = (on: boolean) => () => void (document.body.style.cursor = on ? "pointer" : "");
+  return (
+    <Dynamic at={at}>
+      <mesh
+        material={CLICK}
+        onClick={(e) => {
+          e.stopPropagation();
+          openSettings();
+        }}
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          hover(true)();
+        }}
+        onPointerOut={hover(false)}
+      >
+        <planeGeometry args={[w, h]} />
+      </mesh>
+    </Dynamic>
+  );
+}
+
 /** A sheet of paper pinned to a wall or lying on a table (blueprints, sticky notes, an agenda). */
 export function Sheet({ at, rot, w, h, kind }: { at: V3; rot?: V3; w: number; h: number; kind: PanelKind }) {
   return (

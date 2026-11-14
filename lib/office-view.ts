@@ -8,6 +8,7 @@ export type OfficeViewPref = (typeof OFFICE_VIEW_PREFS)[number];
 
 export const OFFICE_VIEW_KEY = "ai-office.office-view";
 export const OFFICE_SLOW_KEY = "ai-office.office-3d-slow";
+export const OFFICE_FAILED_KEY = "ai-office.office-3d-failed";
 const PREF_EVENT = "ai-office:office-view";
 
 export interface DeviceCaps {
@@ -56,6 +57,28 @@ export function chooseOfficeView(
   return { view: "3d", fallbackReason: null };
 }
 
+/** What each choice means, for the settings. */
+export const OFFICE_VIEW_LABEL: Record<OfficeViewPref, { title: string; about: string }> = {
+  "2d": { title: "Classic 2D office", about: "The app opens in the 2D office. The 3D office is one click away." },
+  "3d": { title: "3D office", about: "The app opens in the 3D office. The 2D office is used if this browser cannot show 3D." },
+  auto: { title: "Automatic", about: "The 3D office when this computer can show it smoothly, otherwise the 2D office by itself." },
+};
+
+/**
+ * Does the app's first address ("/") open the 3D office? Only when the owner chose 3D or Automatic,
+ * the computer can show it, and the visit did not ask for the 2D office itself (`/?view=2d`).
+ * With the default choice (2D) nothing ever changes.
+ */
+export function startsIn3d(pref: OfficeViewPref, caps: DeviceCaps, opts: { slowThisSession?: boolean; failed?: string | null; askedFor2d?: boolean } = {}): boolean {
+  if (opts.askedFor2d) return false;
+  return chooseOfficeView(pref, caps, opts).view === "3d";
+}
+
+/** What the 3D office does when it runs slowly: with "Automatic" it goes to the 2D office by itself, otherwise it asks. */
+export function whenSlow(pref: OfficeViewPref): "switch" | "ask" {
+  return pref === "auto" ? "switch" : "ask";
+}
+
 // ---------- browser helpers ----------
 
 export function readOfficeViewPref(): OfficeViewPref {
@@ -71,6 +94,7 @@ export function writeOfficeViewPref(pref: OfficeViewPref): void {
     window.localStorage.setItem(OFFICE_VIEW_KEY, pref);
     // A new explicit choice gives 3D another chance.
     window.sessionStorage.removeItem(OFFICE_SLOW_KEY);
+    window.sessionStorage.removeItem(OFFICE_FAILED_KEY);
   } catch {
     /* storage blocked: the choice lasts until reload */
   }
@@ -97,6 +121,23 @@ export function readSlowThisSession(): boolean {
 export function markSlowThisSession(): void {
   try {
     window.sessionStorage.setItem(OFFICE_SLOW_KEY, "1");
+  } catch {
+    /* ignore */
+  }
+}
+
+/** The 3D office could not start in this browser tab: do not send the owner back to it for the rest of the session. */
+export function readFailedThisSession(): string | null {
+  try {
+    return window.sessionStorage.getItem(OFFICE_FAILED_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function markFailedThisSession(reason: string): void {
+  try {
+    window.sessionStorage.setItem(OFFICE_FAILED_KEY, reason || "the 3D office could not start");
   } catch {
     /* ignore */
   }

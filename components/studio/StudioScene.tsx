@@ -390,6 +390,8 @@ export interface StudioSceneProps {
   onPickRoom: (id: AgentId) => void;
   /** The jobs board on a wall was clicked. */
   onOpenBoard: () => void;
+  /** Sam's cabinet was clicked. */
+  onOpenSettings: () => void;
   /** "Follow the job": the camera stays with whoever has the job folder. */
   follow: boolean;
   /** Who has the job folder now (the person fetching it, or the person whose desk it lies on). */
@@ -406,7 +408,7 @@ export default function StudioScene(p: StudioSceneProps) {
   const tracker = useMemo(newTracker, []);
   const finished = p.feed.job?.stage === "done";
   useLayoutEffect(() => partyOnJob(party, finished), [party, finished, p.jobKey]);
-  const actions = useMemo<SceneActions>(() => ({ openBoard: p.onOpenBoard }), [p.onOpenBoard]);
+  const actions = useMemo<SceneActions>(() => ({ openBoard: p.onOpenBoard, openSettings: p.onOpenSettings }), [p.onOpenBoard, p.onOpenSettings]);
   // the wall screens are redrawn whenever what they show changes
   useEffect(() => drawLiveScreens(p.feed), [p.feed]);
   return (

@@ -401,7 +401,7 @@ The owner's words: "the camera follows whoever picks up the job folder, a toggle
 - **Not checked**: following a real job while it runs (seen with the sample job, and with the owner's finished job, where the camera rests on Sam); as video (timed pictures only).
 - **Found while checking**: the real office is no longer empty. It has one finished job of the owner's own (made after the C1 report). Nothing in it was touched.
 
-### Phase C, step 2: the real documents and every button (2026-11-14, waiting for the owner's feedback)
+### Phase C, step 2: the real documents and every button (2026-11-14, done; the owner went on to C3)
 The owner's go-ahead: "Then go ahead with C2. Same rule: never change how the real office builds automations. Stop for my feedback when done."
 
 - **Nothing outside the 3D office changed.** Changed or new: `components/studio/`, `lib/studio/`, `app/preview/office/`, and the 3D office's own tests. No route, no agent, no pipeline file, no n8n code, no database code.
@@ -436,13 +436,49 @@ The owner's go-ahead: "Then go ahead with C2. Same rule: never change how the re
 - **Not checked**: a real Push to n8n, a real [TEST] copy and a real test Send from the 3D office (see above; the requests are the 2D office's); a real paused job (the cap rule is tested, the bar for it was not seen on screen); a real question from an agent, a real problem and a real "Kai and Rosa stuck" (staged only: the test job met none of them); "Request changes" for real (staged only). No production build.
 - **Left for C3**: Hana's panel; the "From Hana" task lists in Lena's, Kai's, Omar's and Priya's panels and Hana's summary in Sam's panel (they belong to Hana); settings in Sam's cabinet; the 2D fallback switch.
 
+### Clean-up before C3 (2026-11-14, owner's request)
+The owner's words: "Back up the office database first. Clean up all jobs and clients only: the 3D test job, the multi-agent job and Smile Bright Dental. Do not touch the 10 agents, the 3D office, Hana's lessons or any settings. Delete stand-in.txt. Don't push anything to n8n."
+
+- **Backups first**, kept out of git: `backups/ai-office-2026-11-14.db` (made with SQLite's own backup, so it includes what was still in the write-ahead file; same row counts as the office, integrity "ok") and `backups/projects-2026-11-14/` (the 43 job files, compared: identical).
+- **Removed from the database**, in one transaction: 3 jobs (the owner's "Daily SMS appointment reminders", the 3D office's test job, and the "New job" about a multi-agent setup that was still at intake), their 26 messages, 26 agent runs, 58 log lines and 31 cost lines, and the 3 clients (Smile Bright Dental, 3D Office Test Client, New client). **Removed from disk**: the two job folders in `projects/`.
+- **Not touched**: Hana's 18 cards, 2 handoffs, 14 lessons and 21 markers (counted before and after, lessons compared), settings, models, `.env`, the agents, the code. Nothing was sent to n8n: the workflows the owner pushed for Smile Bright are still in their n8n, and Hana now lists them as "Not built by the office".
+- `stand-in.txt` in the owner's Downloads folder (left by a staged download test in C2) was deleted.
+
+### Phase C, step 3: Hana's panel, settings in Sam's cabinet, the 2D fallback (2026-11-14, waiting for the owner's feedback)
+The owner's go-ahead: "Then go for C3. Same rule as before: never change how the real office builds automations."
+
+- **Hana's panel** (click Hana, or her light in the top bar). The 2D office's Hana panel in the 3D office's look, with the same wording and the same requests:
+  - her light, the last check, "Check now", the client and job filters;
+  - her cards (failures, warnings, advice, closed ones): what was seen, whose workflow, which step, lessons from similar problems;
+  - "Diagnose"; "Fix it for me" (fix a [TEST] copy, the before and after table, test it, "Approve: apply to my workflow", "Roll back"); "Teach me" (the steps, read aloud in English, Hindi or Gujarati, "Did it work?");
+  - what was handed to the team, "Start redesign job", "Raise cap by $2", n8n's own error text, "Known / ignore", "Reopen".
+  - Approve and Roll back ask first, every time, in the office's own dialog. Approve stays switched off until the office says the test passed. Hana's safety rules live on the server and were not touched.
+- **Hana in the other panels**: "From Hana" tasks at the top of Lena's, Kai's, Omar's and Priya's panels ("Start redesign job", "Mark done"), and her summary in Sam's panel with "Open Hana".
+- **Settings, in Sam's cabinet**: click the cabinet in Sam's office, the gear at the top right, or Ctrl+K. One dialog with the 2D Settings page's content: Office view, API keys ("Set" or "Not set" only, "Test keys"), n8n connection ("Test connection"), Kai's examples ("Show my n8n workflows", "Import"), test runs, models. No key value ever reaches the page: the page passes true or false, as the 2D Settings page does.
+- **The 2D fallback switch** ("Office view", in both settings): Classic 2D office (the default), 3D office, or Automatic. The choice is kept in the browser.
+  - With 2D chosen (the default) nothing changes: the app opens in the 2D office, as today.
+  - With 3D or Automatic chosen, the app's first address opens the 3D office when this computer can show it. `/?view=2d` always shows the 2D office: the 3D office's "2D office" button goes there.
+  - When the 3D office runs slowly for several seconds: with Automatic it says so and opens the 2D office by itself (with a "Stay in the 3D office" button), and stays in 2D for the rest of that browser tab; with the other choices it asks, as before.
+  - If the 3D office cannot start (no WebGL, or the graphics card stops), the 2D office is offered and the start page does not send the owner back to 3D in that tab.
+- **Outside the 3D office's folders, two small things changed**: `app/page.tsx` now renders `<OfficeViewGate />` beside the 2D office (it does nothing while the choice is 2D), and `lib/office-view.ts` (the 3D office's own file from the first 3D work) got the rules for the start page and for "slow". No route, no agent, no pipeline, no n8n or Hana code, no database code.
+- **Code**: `lib/studio/hana.ts` (pure, tested: the words and filters of Hana's cards), `components/studio/HanaWork.tsx` (her panel, her tasks, her summary), `SettingsPanel.tsx`, `OfficeViewGate.tsx` (the gate and the shared choice), `OfficeViewCard.tsx` (now a real switch on the 2D Settings page), `kit.tsx` (`SettingsSpot`, the clickable cabinet), `AgentCard.tsx`, `StudioPreview.tsx`, the page.
+- **Tests**: 532 pass (27 new in `tests/studio-hana.test.ts`). They also check: Hana's panel and the settings use only addresses the 2D office uses and send the same data; the ten Hana actions are exactly the 2D panel's; Approve and Roll back go through a question; nothing can switch a workflow on, publish or delete; the page never reads a key's value; the 3D files take only shapes (`import type`) from Hana's code, never code; the start page moves only when 3D or Automatic was chosen. Typecheck clean.
+- **How it was checked in the browser**:
+  - Real and free: Hana's panel with the owner's real cards (4 pieces of advice, 14 closed); "Check now" pressed for real (6 workflows checked); the settings' "Test connection" pressed for real (connected); "Show my n8n workflows" (a read: 6 listed).
+  - Staged in the browser, nothing sent (made-up cards shown only in the test browser; every request that is not a read stayed there): every Hana button once: test, approve (only after "yes"), roll back (cancelled: no request), fix, diagnose, teach in Hindi, "Did it work?", ignore, reopen, raise cap, start redesign job, mark done; "Test keys" and "Import". Each sent exactly the 2D office's request.
+  - The view switch: Automatic chosen in Sam's cabinet, then the start page opened the 3D office; `/?view=2d` showed the 2D office; with the browser slowed down, the 3D office said so and opened the 2D office by itself, and the start page then stayed in 2D; with 2D chosen it asked instead. The 2D Settings page shows the same switch.
+  - No page errors. Hana's desk with her panel open: 53 to 63 frames per second.
+- **Pictures**: `previews/3d-office/phaseC3/` (kept out of git).
+- **Not checked**: any real Hana action that costs money or touches n8n (Diagnose, Fix, Test, Approve, Roll back, Teach in another language, Start redesign job): they were pressed on made-up cards only, and the server side is the unchanged code the 2D office uses. A real "Test keys" (it makes one small paid call) and a real "Import". Reading aloud by ear. A browser without WebGL (the rule is tested; it was not seen on screen). No production build.
+- **Phase C is complete with this step.** What is left is the owner's decision: whether the 3D office is finished, whether it becomes the default, and the merge into `main`.
+
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
 
 ## Next
-The office has two finished jobs: the owner's own ("Daily SMS appointment reminders", Smile Bright Dental) and the 3D office's test job ("3D Office Test Client", may be removed if the owner wants).
+The office is empty again (clean-up of 2026-11-14) and ready for a new job.
 
 Nothing is open in the 2D office.
 
-3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Step C2 (the panels' real documents and every button) is done and waits for the owner's feedback; the one real test job was used (US$0.69). Then C3 (Hana's panel and her task lists, settings, the 2D fallback). Stop after each step.
+3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done; C3 waits for the owner's feedback. All three phases of the plan are built. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).

@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import { Inter, Shippori_Mincho } from "next/font/google";
 import { StudioPreview, type FocusDocs, type LiteClient, type LiteRun } from "@/components/studio/StudioPreview";
+import { MODELS } from "@/config/models";
 import { getDb, listClientsWithJobs, listRuns } from "@/lib/db";
+import { keyStatus } from "@/lib/key-checks";
 import { defaultJobId } from "@/lib/studio/live";
 import "./studio.css";
 
@@ -64,9 +66,16 @@ export default async function OfficePreviewPage({ searchParams }: { searchParams
         }))
       : [],
   };
+  // For the settings in Sam's cabinet: which keys are set (true or false, never a value), the n8n address and the model names.
+  // The 2D office's Settings page reads exactly this.
+  const status = keyStatus(process.env);
+  const settings = {
+    keys: { ANTHROPIC_API_KEY: status.ANTHROPIC_API_KEY, N8N_API_KEY: status.N8N_API_KEY, OPENAI_API_KEY: status.OPENAI_API_KEY },
+    n8nBaseUrl: status.N8N_BASE_URL, ownerEmailSet: status.OWNER_TEST_EMAIL, testSheetSet: status.TEST_SHEET_ID, models: MODELS,
+  };
   return (
     <div className={`${inter.variable} ${display.variable}`}>
-      <StudioPreview clients={clients} runs={runs} stepsByJob={builtSteps(kai)} docs={docs} />
+      <StudioPreview clients={clients} runs={runs} stepsByJob={builtSteps(kai)} docs={docs} settings={settings} />
     </div>
   );
 }

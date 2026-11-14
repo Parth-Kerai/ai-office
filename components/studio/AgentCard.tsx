@@ -5,8 +5,10 @@ import { useEffect, useState } from "react";
 import { AGENT_BY_ID, type AgentId } from "@/config/agents";
 import { ROOM_BY_ID } from "@/lib/studio/building";
 import type { DocRun, LiveJob, WorkJob } from "@/lib/studio/work";
+import type { HanaOverview } from "@/lib/hana/service";
 import { AgentChat, MayaChat, SampleChat, type ChatJob } from "./Chats";
 import { RichText } from "./ChatPanel";
+import { HanaPanelBody, HanaSummary, HanaTasks } from "./HanaWork";
 import { Portrait } from "./PaperAvatar";
 import type { Mood } from "./PaperPerson";
 import { HistoryTab, WorkTab } from "./Work";
@@ -16,7 +18,8 @@ import { HistoryTab, WorkTab } from "./Work";
  * Sample office: made-up content, and buttons that explain what they will do.
  * Live office (Phase C, steps 1 and 2): the real chat with Maya and with every agent, each agent's
  * real documents and history, and the buttons that belong to them (see `Work.tsx`).
- * Hana's cards follow in step 3.
+ * Step 3: Hana's own panel is her problem cards (`HanaWork.tsx`); the tasks she hands to the team show in
+ * their panels, and her summary in Sam's.
  */
 
 type Tab = "output" | "history" | "chat";
@@ -37,6 +40,12 @@ export interface RealWork {
   docs: DocRun[] | null;
   /** This agent stopped to ask the owner something. */
   pendingQuestion: string | null;
+  /** Hana's overview: her cards, and the tasks she handed to the team. Null while it is being read. */
+  hana: HanaOverview | null;
+  onHanaChanged: () => void;
+  /** Opens a job in the office (after "Start redesign job"). */
+  onOpenJob: (jobId: string) => void;
+  onOpenHana: () => void;
   onJobCreated: (jobId: string) => void;
   /** Something on the server changed: read the job again. */
   onChanged: () => void;
@@ -162,6 +171,15 @@ export function AgentCard({
     else go();
   };
   const out = OUTPUT[agent];
+  // Work Hana passed to this agent, from problems in workflows that are already running.
+  const hanaTasks = real?.hana ? real.hana.handoffs.filter((h) => h.to === agent) : [];
+  const fromHana =
+    real && tab === "output" && agent !== "hana" ? (
+      <>
+        {hanaTasks.length > 0 && <HanaTasks tasks={hanaTasks} jobId={real.job?.id ?? null} onChanged={real.onHanaChanged} onOpenJob={real.onOpenJob} />}
+        {agent === "sam" && real.hana && <HanaSummary hana={real.hana} onOpen={real.onOpenHana} />}
+      </>
+    ) : null;
   const tabs: [Tab, string][] = [["output", agent === "sam" ? "Job log & costs" : "Latest output"], ["history", `History (${real ? real.runCount : hasWork ? HISTORY.length : 0})`], ["chat", "Chat"]];
 
   return (
@@ -174,7 +192,7 @@ export function AgentCard({
             {a.role} · {room.title}
           </p>
           <p className="st-caption st-agent-says">
-            <span className={`st-dot st-dot-${mood === "problem" ? "bad" : mood === "working" ? "busy" : "ok"}`} aria-hidden />
+            <span className={`st-dot st-dot-${agent === "hana" && real?.hana ? (real.hana.light === "red" ? "bad" : real.hana.light === "amber" ? "busy" : "ok") : mood === "problem" ? "bad" : mood === "working" ? "busy" : "ok"}`} aria-hidden />
             {says}
           </p>
         </div>
@@ -192,15 +210,19 @@ export function AgentCard({
         </button>
       </header>
 
-      <div className="st-tabs" role="tablist" aria-label={`${a.name}'s panel`}>
-        {tabs.map(([id, label]) => (
-          <button key={id} type="button" role="tab" id={`st-tab-${id}`} aria-selected={tab === id} aria-controls="st-tabpanel" className={`st-tab ${tab === id ? "st-tab-on" : ""}`} onClick={() => setTab(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      {!(real && agent === "hana") && (
+        <div className="st-tabs" role="tablist" aria-label={`${a.name}'s panel`}>
+          {tabs.map(([id, label]) => (
+            <button key={id} type="button" role="tab" id={`st-tab-${id}`} aria-selected={tab === id} aria-controls="st-tabpanel" className={`st-tab ${tab === id ? "st-tab-on" : ""}`} onClick={() => setTab(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
-      {real && tab === "chat" && agent !== "hana" ? (
+      {real && agent === "hana" ? (
+        <HanaPanelBody overview={real.hana} onChanged={real.onHanaChanged} onConfirm={onConfirm} onOpenJob={real.onOpenJob} />
+      ) : real && tab === "chat" && agent !== "hana" ? (
         <div id="st-tabpanel" role="tabpanel" aria-labelledby="st-tab-chat" className="st-agent-chat">
           {agent === "maya" ? (
             <MayaChat job={real.job} now={now} onToast={onToast} onBusy={onBusy} onJobCreated={real.onJobCreated} onChanged={real.onChanged} onViewBrief={() => setTab("output")} onNewJob={real.onNewJob} />
@@ -210,30 +232,13 @@ export function AgentCard({
         </div>
       ) : real ? (
         <div id="st-tabpanel" role="tabpanel" aria-labelledby={`st-tab-${tab}`} className="st-agent-body" tabIndex={0}>
-          {loading && tab !== "chat" ? (
-            <Skeleton />
-          ) : tab === "chat" ? (
-            <div className="st-empty">
-              <Portrait id={agent} size={64} />
-              <h3 className="st-title">Hana works from her problem cards</h3>
-              <p className="st-body-2">Hana has no chat in the office. Her cards, fixes and lessons move into this panel in the last step of Phase C. Until then they are in the 2D office, exactly as before.</p>
-              <Link href="/" className="st-btn st-btn-primary">
-                Open the 2D office
-              </Link>
-            </div>
-          ) : agent === "hana" ? (
-            <div className="st-empty">
-              <Portrait id={agent} size={64} />
-              <h3 className="st-title">Hana&apos;s cards come next</h3>
-              <p className="st-body-2">Her problem cards, fixes and lessons move into this panel in the last step of Phase C. Until then they are in the 2D office, exactly as before.</p>
-              <Link href="/" className="st-btn st-btn-primary">
-                Open the 2D office
-              </Link>
-            </div>
-          ) : agent === "sam" && tab === "output" && real.work ? (
+          {fromHana}
+          {agent === "sam" && tab === "output" && real.work ? (
             <WorkTab agent={agent} job={real.work} live={real.live} runs={real.docs} onChanged={real.onChanged} onConfirm={onConfirm} onCopied={copied} />
+          ) : agent === "sam" && tab === "output" ? (
+            <p className="st-caption">No job is in focus: pick one on the jobs board to see its log and costs.</p>
           ) : real.runCount === 0 && !(tab === "output" && real.work && real.live?.hasBuild && (agent === "kai" || agent === "rosa")) ? (
-            <div className="st-empty">
+            <div className={`st-empty ${hanaTasks.length > 0 && tab === "output" ? "st-empty-after" : ""}`}>
               <Portrait id={agent} size={64} />
               <h3 className="st-title">Nothing here yet</h3>
               <p className="st-body-2">

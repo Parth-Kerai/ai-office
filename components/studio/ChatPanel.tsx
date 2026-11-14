@@ -48,7 +48,7 @@ export interface ChatSource {
   quiet?: { label: string; run: () => void };
 }
 
-const VOICE_LANGUAGES = [
+export const VOICE_LANGUAGES = [
   { code: "en-IN", label: "English" },
   { code: "hi-IN", label: "हिन्दी" },
   { code: "gu-IN", label: "ગુજરાતી" },

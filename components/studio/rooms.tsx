@@ -9,7 +9,7 @@ import { useEnv } from "./env";
 import { Fern, Kokedama, Pot, TallPlant, VineRow } from "./Greenery";
 import {
   Chair, DeskPlant, Drawers, FloorLamp, MossPanel, PaperLantern, RoomShell, Screen, ServerRack, Sheet, Shelf, WorkDesk, wood, woodDark, woodLight,
-  type BackStyle, type LeftStyle, JobsBoard } from "./kit";
+  type BackStyle, type LeftStyle, JobsBoard, SettingsSpot } from "./kit";
 import { glassMat, tatamiMat } from "./mats";
 import { INK, glow, matte, paper } from "./paper";
 
@@ -518,6 +518,7 @@ export function ManagersOffice({ room, accent }: RoomProps) {
         <Box size={[0.1, 0.03, 0.012]} at={[-0.35, 1.16, 0.365]} mat={matte(INK.gold, { roughness: 0.4 })} cast={false} />
         <Fern at={[0.3, 1.04, 0.25]} scale={0.5} seed={82} />
       </group>
+      <SettingsSpot at={[-2.25, 0.62, z0 + 0.62]} w={1.4} h={1.3} />
 
       {/* a glass rail at the front: the office looks out over the floor */}
       <mesh position={[0.8, 0.5, z1 - 0.05]} material={glassMat()}>

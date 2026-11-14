@@ -15,11 +15,14 @@ import {
 import { boardRows } from "@/lib/studio/chat";
 import { NO_RUNS, sampleRuns, type RunLine, type RunsFeed } from "@/lib/studio/runs";
 import type { DocRun, LiveJob } from "@/lib/studio/work";
+import type { HanaOverview } from "@/lib/hana/service";
+import { markFailedThisSession, markSlowThisSession, readOfficeViewPref, whenSlow } from "@/lib/office-view";
 import { AgentCard, type ConfirmAsk, type RealWork, type ToastKind } from "./AgentCard";
 import type { StudioEnv } from "./env";
 import { CommandPalette, ConfirmDialog, HelpPanel, JobsBoardDialog, type PaletteItem } from "./Overlays";
 import { Portrait } from "./PaperAvatar";
 import { startAmbience, type Ambience } from "./sound";
+import { SettingsDialog, type SettingsInfo } from "./SettingsPanel";
 import type { Habit } from "./StudioScene";
 import { JobBar } from "./Work";
 
@@ -63,7 +66,7 @@ function readParams() {
     room: isAgent(room) ? room : null, view: pick("view", ["overview", "room", "desk"] as const), mode: pick("mode", ["live", "sample"] as const),
     moment: pick("moment", MOMENTS), mood: pick("mood", ["idle", "working", "done", "problem"] as const),
     hana: pick("hana", ["clear", "amber", "red"] as const), tab: pick("tab", ["output", "history", "chat"] as const), act: pick("act", ["sip", "water"] as const),
-    still: q.has("still"), follow: q.has("follow"), chat: q.get("chat"), tools: q.has("tools"), intro: q.get("intro"), palette: q.has("palette"), help: q.has("help"), panel: q.get("panel"), board: q.has("board"), job: q.get("job"),
+    still: q.has("still"), follow: q.has("follow"), settings: q.has("settings"), chat: q.get("chat"), tools: q.has("tools"), intro: q.get("intro"), palette: q.has("palette"), help: q.has("help"), panel: q.get("panel"), board: q.has("board"), job: q.get("job"),
     cam: cam.length === 6 && cam.every((v) => !Number.isNaN(v)) ? ({ pos: [cam[0], cam[1], cam[2]], target: [cam[3], cam[4], cam[5]] } as CameraSpot) : null,
   };
 }
@@ -75,7 +78,7 @@ function readParams() {
  * own addresses, unchanged. "Sample" shows the same scene with made-up data, including a sample job
  * that walks through the whole building, at no cost.
  */
-export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: LiteClient[]; runs: LiteRun[]; stepsByJob: Record<string, string[]>; docs: FocusDocs }) {
+export function StudioPreview({ clients, runs, stepsByJob, docs, settings }: { clients: LiteClient[]; runs: LiteRun[]; stepsByJob: Record<string, string[]>; docs: FocusDocs; settings: SettingsInfo }) {
   const router = useRouter();
   const [now, setNow] = useState<Date | null>(null);
   const [hour, setHour] = useState<number | null>(null);
@@ -100,7 +103,9 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
   /** The team's newest progress line, from the job's stream. */
   const [liveMessage, setLiveMessage] = useState<string | null>(null);
   const [showTab, setShowTab] = useState<{ tab: "output" | "history" | "chat"; n: number } | null>(null);
-  const [hana, setHana] = useState<HanaLike | null>(null);
+  /** Hana's whole overview, from the address the 2D office asks: her light for the scene, and her cards for her panel. */
+  const [hana, setHana] = useState<HanaOverview | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [n8nRuns, setN8nRuns] = useState<RunsFeed>(NO_RUNS);
   const [moodPick, setMoodPick] = useState<Partial<Record<AgentId, Mood>>>({});
   const [busy, setBusy] = useState<AgentId | null>(null);
@@ -119,7 +124,7 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
   const [helpOpen, setHelpOpen] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmAsk | null>(null);
   const [soundOn, setSoundOn] = useState(false);
-  const [slow, setSlow] = useState<"no" | "ask" | "dismissed">("no");
+  const [slow, setSlow] = useState<"no" | "ask" | "switching" | "dismissed">("no");
   const [panelPx, setPanelPx] = useState(0);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [habit, setHabit] = useState<Habit | null>(null);
@@ -154,6 +159,7 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
     if (p.palette) setPaletteOpen(true);
     if (p.help) setHelpOpen(true);
     if (p.board) setBoardOpen(true);
+    if (p.settings) setSettingsOpen(true);
     if (p.follow) setFollow(true);
     if (p.job === "new") setNewJob(true);
     else if (p.job) setJobPick(p.job);
@@ -201,24 +207,20 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
   const known = (id: string | null) => !!id && clients.some((c) => c.jobs.some((j) => j.id === id));
   const jobId = newJob ? null : known(jobPick) || (jobPick !== null && jobPick === createdJob) ? jobPick : defaultJobId(clients);
 
-  // Hana watches n8n whatever job is in focus: ask for her overview once a minute.
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const res = await fetch("/api/hana");
-        if (res.ok && alive) setHana((await res.json()) as HanaLike);
-      } catch {
-        /* offline: keep the last state */
-      }
-    };
-    load();
-    const t = setInterval(load, 60_000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
+  // Hana watches n8n whatever job is in focus: ask for her overview once a minute, and after anything done in her panel.
+  const loadHana = useCallback(async () => {
+    try {
+      const res = await fetch("/api/hana");
+      if (res.ok) setHana((await res.json()) as HanaOverview);
+    } catch {
+      /* offline: keep the last state */
+    }
   }, []);
+  useEffect(() => {
+    loadHana();
+    const t = setInterval(loadHana, 60_000);
+    return () => clearInterval(t);
+  }, [loadHana]);
 
   // The newest runs in n8n, for the wall screens: asked once a minute while the real office is on screen. Read-only.
   useEffect(() => {
@@ -467,6 +469,38 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
   };
   const replayNow = replay && mode === "sample" ? replayFeed(replay.seconds) : null;
 
+  /** A job that was just made outside the chat ("Start redesign job" on one of Hana's tasks): bring it into focus, at Maya's desk. */
+  const openJob = useCallback(
+    (id: string) => {
+      setCreatedJob(id);
+      focusJob(id);
+      setStartTab("chat");
+      setShowTab((cur) => ({ tab: "chat", n: (cur?.n ?? 0) + 1 }));
+      goDesk("maya");
+      router.refresh();
+      loadHana();
+    },
+    [focusJob, goDesk, router, loadHana],
+  );
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+
+  // The 3D office could not start: remember it for this browser tab, so the start page does not send the owner back here.
+  useEffect(() => {
+    if (failed) markFailedThisSession(failed);
+  }, [failed]);
+  // Slow for several seconds. With "Automatic" chosen in Settings the 2D office opens by itself; otherwise the office asks.
+  useEffect(() => {
+    if (slow !== "ask" || whenSlow(readOfficeViewPref()) !== "switch") return;
+    markSlowThisSession();
+    setSlow("switching");
+  }, [slow]);
+  // A short moment to read why, and to say "stay"; then the 2D office opens.
+  useEffect(() => {
+    if (slow !== "switching") return;
+    const t = window.setTimeout(() => router.replace("/?view=2d"), 2600);
+    return () => window.clearTimeout(t);
+  }, [slow, router]);
+
   // ----- the frame rate goes straight to the page, without redrawing anything -----
   const onFps = useCallback((fps: number) => {
     if (root.current) root.current.dataset.fps = String(fps);
@@ -515,7 +549,8 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
       ...realJobs.slice(0, 12).map((j) => ({ id: `j:${j.id}`, label: j.title, hint: `${j.client} · your job`, group: "Jobs" as const, run: () => focusJob(j.id) })),
       { id: "j:live", label: "Show the real office", hint: "Live data", group: "Jobs", run: () => { setMode("live"); setReplay(null); } },
       { id: "j:sample", label: "Play the sample job", hint: "Watch a made-up job walk through the building", group: "Jobs", run: () => playSampleJob() },
-      { id: "s:cabinet", label: "Settings, models and keys", hint: "Sam's cabinet (Phase C)", group: "Settings", run: () => goRoom("sam") },
+      { id: "s:cabinet", label: "Settings, models and keys", hint: "Sam's cabinet: office view, keys, n8n, examples", group: "Settings", run: openSettings },
+      { id: "s:2d", label: "Open the 2D office", hint: "The classic office: same jobs, lighter", group: "Settings", run: () => router.push("/?view=2d") },
       { id: "s:sound", label: soundOn ? "Turn sound off" : "Turn sound on", hint: "Rain, water, soft keys, a chime", group: "Settings", run: () => setSoundOn((s) => !s) },
       { id: "s:motion", label: reduced ? "Allow motion" : "Reduce motion", hint: "Stops swaying, drifting, walking and camera flights", group: "Settings", run: () => setReduced((r) => !r) },
       { id: "s:intro", label: "Replay the entrance", hint: "Through the gate, past the koi pond", group: "Settings", run: () => { setNav({ kind: "room", id: "maya" }); setIntro(true); } },
@@ -523,7 +558,7 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
     );
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [goDesk, goOverview, goRoom, toggleFollow, follow, soundOn, reduced, realJobs, startNewJob, focusJob]);
+  }, [goDesk, goOverview, goRoom, toggleFollow, follow, soundOn, reduced, realJobs, startNewJob, focusJob, openSettings, router]);
 
   /** The real office for the focused agent (live mode only): what they did, and what their chat needs. */
   const realWork = useMemo<RealWork | null>(() => {
@@ -539,9 +574,10 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
       // The documents arrive with the page; for a moment after switching jobs they are still the other job's.
       docs: docs.jobId === jobId ? docs.runs.filter((r) => r.agent_id === focus) : null,
       pendingQuestion: liveNow?.question?.agentId === focus ? liveNow.question.question : null,
+      hana, onHanaChanged: loadHana, onOpenJob: openJob, onOpenHana: () => goDesk("hana"),
       onJobCreated, onChanged, onNewJob: startNewJob,
     };
-  }, [mode, focus, runs, jobId, feed.job, realJobs, docs, liveNow, onJobCreated, onChanged, startNewJob]);
+  }, [mode, focus, runs, jobId, feed.job, realJobs, docs, liveNow, hana, loadHana, openJob, goDesk, onJobCreated, onChanged, startNewJob]);
   /** The job in focus, for the job bar (the real office only). */
   const barJob = useMemo(() => {
     if (mode !== "live" || newJob) return null;
@@ -563,7 +599,7 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
           <h2 className="st-title">The 3D office could not start</h2>
           <p className="st-body-2">{failed}</p>
           <p className="st-body-2">What to do next: your normal office still works. Open it with the button below.</p>
-          <Link href="/" className="st-btn st-btn-primary">
+          <Link href="/?view=2d" className="st-btn st-btn-primary">
             Open the 2D office
           </Link>
         </div>
@@ -571,7 +607,7 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
         <StudioScene
           env={env} spot={spot} flightKey={flightKey} focus={follow ? followWho : focus} shiftPx={panelPx} intro={intro} onIntroDone={endIntro}
           feed={feed} jobKey={jobKey} moods={feed.moods} chatting={busy} attention={attention} habit={habit} bonsaiGrowth={growth} hanaAlert={feed.hana.alert}
-          onPickAgent={goDesk} onPickRoom={goRoom} onOpenBoard={openBoard} follow={follow} onFollowWho={setFollowWho} onFps={onFps} onFailed={setFailed} anchors={anchors}
+          onPickAgent={goDesk} onPickRoom={goRoom} onOpenBoard={openBoard} onOpenSettings={openSettings} follow={follow} onFollowWho={setFollowWho} onFps={onFps} onFailed={setFailed} anchors={anchors}
         />
       )}
       <div className="st-vignette" aria-hidden />
@@ -677,7 +713,13 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
           <button type="button" className="st-icon-btn st-round" onClick={() => setHelpOpen(true)} aria-label="Help and keyboard shortcuts" title="Help (?)">
             <span aria-hidden className="st-qmark">?</span>
           </button>
-          <Link href="/" className="st-btn st-btn-quiet">
+          <button type="button" className="st-icon-btn st-round" onClick={openSettings} aria-label="Settings: office view, keys, n8n, examples, models" title="Settings (Sam's cabinet)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <circle cx="12" cy="12" r="3" />
+              <path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8" />
+            </svg>
+          </button>
+          <Link href="/?view=2d" className="st-btn st-btn-quiet" title="The classic 2D office: the same jobs, lighter on the computer">
             2D office
           </Link>
         </div>
@@ -907,13 +949,23 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
           <strong>The 3D office is running slowly on this computer.</strong>
           <p className="st-caption">Your normal 2D office does the same job and is much lighter.</p>
           <div className="st-row">
-            <Link href="/" className="st-btn st-btn-primary">
+            <Link href="/?view=2d" className="st-btn st-btn-primary" onClick={() => markSlowThisSession()}>
               Open the 2D office
             </Link>
             <button type="button" className="st-btn" onClick={() => setSlow("dismissed")}>
               Stay here
             </button>
           </div>
+          <p className="st-caption">To let the office decide by itself next time, choose “Automatic” under Settings, Office view.</p>
+        </div>
+      )}
+      {slow === "switching" && (
+        <div className="st-slow st-card" role="alert">
+          <strong>The 3D office is running slowly on this computer.</strong>
+          <p className="st-caption">Opening the 2D office, as chosen in Settings (“Automatic”). Your jobs are the same there.</p>
+          <button type="button" className="st-btn" onClick={() => setSlow("dismissed")}>
+            Stay in the 3D office
+          </button>
         </div>
       )}
 
@@ -931,6 +983,7 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
 
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
       {boardOpen && <JobsBoardDialog rows={board} sample={mode === "sample"} onPick={focusJob} onNew={startNewJob} onClose={() => setBoardOpen(false)} />}
+      {settingsOpen && <SettingsDialog info={settings} onClose={() => setSettingsOpen(false)} />}
       {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} />}
       {confirm && <ConfirmDialog ask={confirm} onClose={() => setConfirm(null)} />}
     </div>

@@ -135,9 +135,11 @@ describe("3D office: the real chat uses the office's own addresses, unchanged", 
   it("the 3D office's code never reaches into the agents, the pipeline, the n8n push or the packages", () => {
     const files = ["components/studio/Chats.tsx", "components/studio/ChatPanel.tsx", "components/studio/AgentCard.tsx", "components/studio/StudioPreview.tsx", "lib/studio/chat.ts"];
     for (const file of files) {
-      const imports = [...src(file).matchAll(/from "(@\/lib\/[^"]+)"/g)].map((m) => m[1]);
+      // "import type" lines bring no code with them (they only describe what the office's addresses answer): tests/studio-hana.test.ts checks those.
+      const code = src(file).split("\n").filter((l) => !l.startsWith("import type ")).join("\n");
+      const imports = [...code.matchAll(/from "(@\/lib\/[^"]+)"/g)].map((m) => m[1]);
       for (const from of imports) {
-        expect(from, `${file} imports ${from}`).toMatch(/^@\/lib\/(studio\/|job-state$|voice$)/);
+        expect(from, `${file} imports ${from}`).toMatch(/^@\/lib\/(studio\/|job-state$|voice$|office-view$)/);
       }
     }
   });

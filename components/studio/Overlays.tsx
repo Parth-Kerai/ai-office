@@ -14,7 +14,7 @@ export interface PaletteItem {
   run: () => void;
 }
 
-function Modal({ label, onClose, children, className = "" }: { label: string; onClose: () => void; children: ReactNode; className?: string }) {
+export function Modal({ label, onClose, children, className = "" }: { label: string; onClose: () => void; children: ReactNode; className?: string }) {
   const box = useRef<HTMLDivElement>(null);
   // Focus stays inside the dialog and returns to where it was.
   useEffect(() => {
@@ -180,6 +180,12 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
         </li>
         <li>
           <strong>Follow the job:</strong> the button at the top right. The camera stays with whoever has the job folder. “Whole floor”, a room or a person turns it off.
+        </li>
+        <li>
+          <strong>Problems in n8n:</strong> click Hana, or her light in the top bar. Her panel has her cards, “Fix it for me” and “Teach me”.
+        </li>
+        <li>
+          <strong>Settings:</strong> the gear at the top right, or the cabinet in Sam&apos;s office. “Office view” there chooses the 2D or the 3D office.
         </li>
         <li>
           <strong>Go back:</strong> “Whole floor” at the bottom left, or the Esc key.

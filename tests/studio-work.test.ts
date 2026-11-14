@@ -155,8 +155,10 @@ describe("3D office: the buttons use the office's own addresses, unchanged", () 
 
   it("the new files never reach into the agents, the pipeline, the n8n push or the packages", () => {
     for (const file of ["components/studio/Work.tsx", "components/studio/AgentCard.tsx", "components/studio/StudioPreview.tsx", "lib/studio/work.ts"]) {
-      const imports = [...src(file).matchAll(/from "(@\/lib\/[^"]+)"/g)].map((m) => m[1]);
-      for (const from of imports) expect(from, `${file} imports ${from}`).toMatch(/^@\/lib\/(studio\/|job-state$|voice$)/);
+      // "import type" lines bring no code with them: tests/studio-hana.test.ts checks where those may come from.
+      const code = src(file).split("\n").filter((l) => !l.startsWith("import type ")).join("\n");
+      const imports = [...code.matchAll(/from "(@\/lib\/[^"]+)"/g)].map((m) => m[1]);
+      for (const from of imports) expect(from, `${file} imports ${from}`).toMatch(/^@\/lib\/(studio\/|job-state$|voice$|office-view$)/);
       expect(src(file), `${file} must not import 2D office components`).not.toMatch(/from "(@\/components\/|\.\.\/)(TeamBar|N8nPanels|ExportPanels|AgentPanel|HanaPanel)"/);
     }
   });
@@ -166,6 +168,7 @@ describe("3D office: the buttons use the office's own addresses, unchanged", () 
     expect(page).toContain("listRuns(db, focusId)");
     expect(page).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/);
     const imports = [...page.matchAll(/from "(@\/lib\/[^"]+)"/g)].map((m) => m[1]);
-    expect(imports.sort()).toEqual(["@/lib/db", "@/lib/studio/live"]);
+    // the database read, which job to open on, and (step C3) which keys are set: what the 2D pages read too
+    expect(imports.sort()).toEqual(["@/lib/db", "@/lib/key-checks", "@/lib/studio/live"]);
   });
 });
