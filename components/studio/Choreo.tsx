@@ -5,6 +5,7 @@ import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { AgentId } from "@/config/agents";
 import { HURRY_SPEED, WALK_SPEED, motionAt, partyOnRest, partyOnTake, planFetch, type FetchPlan, type Motion, type Party } from "@/lib/studio/choreo";
+import { followSubject, type Tracker } from "@/lib/studio/follow";
 import { folderSpot } from "@/lib/studio/paths";
 import { useEnv } from "./env";
 import { INK, paper } from "./paper";
@@ -46,7 +47,7 @@ function haloTexture(): THREE.CanvasTexture {
  * `holder` and `copy` come from the feed (real data or sample); this only decides how to show the change.
  * It also tells the team when to cheer for a finished job: at the moment Sam takes the folder.
  */
-export function Choreographer({ jobKey, holder, copy, waiting, finished, walkers, party }: {
+export function Choreographer({ jobKey, holder, copy, waiting, finished, walkers, party, tracker, onSubject }: {
   /** Changes when another job is looked at: then everything jumps into place without walking. */
   jobKey: string;
   holder: AgentId | null;
@@ -58,6 +59,10 @@ export function Choreographer({ jobKey, holder, copy, waiting, finished, walkers
   finished: boolean;
   walkers: Walkers;
   party: Party;
+  /** For "Follow the job": who has the folder now. Written here, read by the camera. */
+  tracker: Tracker;
+  /** Told when that person changes (a few times per job). */
+  onSubject: (who: AgentId | null) => void;
 }) {
   const { still } = useEnv();
   const main = useRef<THREE.Group>(null);
@@ -124,6 +129,11 @@ export function Choreographer({ jobKey, holder, copy, waiting, finished, walkers
 
     step(s.main, holder, null, main.current, (who) => partyOnTake(party, finished, who, holder));
     partyOnRest(party, finished, s.main.at === holder && !s.main.plan);
+    const who = followSubject(s.main.plan?.who ?? null, s.main.at);
+    if (who !== tracker.who) {
+      tracker.who = who;
+      onSubject(who);
+    }
     // The copy is made on the desk the original lies on at that moment.
     step(s.copy, copy, s.main.at ?? holder, second.current);
     if (second.current && s.copy.at && !s.copy.plan && s.copy.at === s.main.at && !s.main.plan) {

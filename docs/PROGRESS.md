@@ -365,7 +365,7 @@ The owner's feedback on Phase B: (1) yes to the real, read-only "recent n8n runs
   - Speed unchanged: whole floor 38 to 43 frames per second while the sample job runs (1600x900), Sam's office 49.
 - **Not checked**: a failed or a running real run on the screen (the owner's ten newest runs were all "ok"; those states were seen with the sample runs only). The cheer was looked at in pictures taken every half second, not as video, and in the sample job, not with a real job finishing in Live. No production build (the app was running in the same folder).
 
-### Phase C, step 1: real chat and the jobs board (2026-11-14, waiting for the owner's feedback)
+### Phase C, step 1: real chat and the jobs board (2026-11-14, approved by the owner)
 The owner's go-ahead: "Yes, go ahead with C1", with the rule for all 3D work: never change how the real office builds automations (Maya, the agents, the pipeline, push to n8n and the packages work exactly as on `main`), stop after each step, never merge into `main` without asking. Phase C is in three steps: C1 chat and jobs; C2 the panels' real documents and every button; C3 Hana's panel, settings, and the 2D fallback. The owner also said yes to one real test job (about US$1 to 2) in C2.
 
 - **Nothing outside the 3D office changed.** Changed or new: `components/studio/`, `lib/studio/`, `app/preview/office/`, and the 3D office's own tests. No route, no agent, no pipeline file, no database code. A test now checks that the 3D chat only uses the five addresses the 2D office uses, and that the 3D chat files import nothing from the agents, the pipeline, the n8n client or the packages.
@@ -388,6 +388,19 @@ The owner's go-ahead: "Yes, go ahead with C1", with the rule for all 3D work: ne
 - **Not checked**: a real message to the real Maya or a real agent from the 3D office, a real "Approve brief", and a real pending question (all cost money or start paid work; the server side of all of them is the unchanged code the 2D office uses). The first real run is the owner's own trial, or the test job in C2. Voice was not tried in the 3D chat by ear (the code is the 2D office's `useSpeech`, as in Phase A). No production build.
 - **Left for C2 and C3**: the agents' documents other than the brief, the approval and n8n buttons, Sam's job log, downloads; Hana's panel; settings; the 2D fallback. Until then the panel says so and links to the 2D office.
 
+### "Follow the job" (2026-11-14, asked for by the owner with the approval of C1)
+The owner's words: "the camera follows whoever picks up the job folder, a toggle in the top bar, and clicking Whole floor or any room turns it off." Visual only.
+
+- **What it does.** A "Follow the job" button at the top right (gold when on; also the F key and Ctrl+K). The camera goes to whoever has the job folder. When the job is handed on, it moves to the next person as they stand up, stays with them on the walk to the other desk, and back. A small note under the top bar says who is being followed. Dragging and zooming still work while it follows: the camera keeps the chosen angle and moves with the person.
+- **What turns it off.** "Whole floor", clicking a room, a person, a name or a face in the row at the bottom, the arrow keys and 0, and the button itself (that goes back to the whole floor). "Reset view" keeps it on and puts the camera back behind the person.
+- **Three views, blended.** In and in front of a room: from the open front, a little above (like the room view). Behind the front rooms (the courtyard strip and the steps): from high above, because those rooms' back walls would hide the walker. On the veranda: closer and steeper, so the entrance gate and the garden trees are not in the way.
+- **With "Reduce motion"** nobody walks, so the camera goes straight to the person who has the job, without a flight.
+- **Code**: `lib/studio/follow.ts` (pure, tested: who is followed, the three views, the smooth movement), the camera in `StudioScene.tsx` (`CameraRig`), one line in `Choreo.tsx` that says who has the folder, the button in `StudioPreview.tsx`. It reads where people are; it sends nothing and changes nothing.
+- **Checked**: 481 tests pass (12 new in `tests/studio-follow.test.ts`), typecheck clean. In the browser with the sample job: Arjun fetching the folder from Maya (out of his room, down the steps, behind the library, through the passage, along the veranda, at Maya's desk) and Sam collecting the finished job; on and off by the button, the F key, "Whole floor", a face in the row and a click in the scene; "Reduce motion". 38 to 80 frames per second while following. No page errors.
+- **Pictures**: `previews/3d-office/follow-the-job/` (7, kept out of git).
+- **Not checked**: following a real job while it runs (seen with the sample job, and with the owner's finished job, where the camera rests on Sam); as video (timed pictures only).
+- **Found while checking**: the real office is no longer empty. It has one finished job of the owner's own (made after the C1 report). Nothing in it was touched.
+
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
@@ -397,4 +410,4 @@ The office is empty and ready for a first new job.
 
 Nothing is open.
 
-3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is done and waits for the owner's feedback. Then step C2 (the panels' real documents and every button, with one real test job the owner agreed to, about US$1 to 2), then C3 (Hana's panel, settings, the 2D fallback). Stop after each step.
+3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Next: step C2 (the panels' real documents and every button, with one real test job the owner agreed to, about US$1 to 2), then C3 (Hana's panel, settings, the 2D fallback). Stop after each step.

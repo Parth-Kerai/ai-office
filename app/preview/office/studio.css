@@ -442,6 +442,11 @@
 .studio-root[data-mode="live"] .st-switch .st-switch-on { background: var(--st-ok); color: #fff; }
 .st-pill-cta { background: var(--st-indigo); color: #fff; box-shadow: var(--st-shadow-sm); }
 .st-pill-cta:hover { background: var(--st-indigo-deep); }
+/* "Follow the job": a toggle; gold like the job folder when it is on */
+.st-follow { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.st-follow-on, .st-follow-on:hover { background: #f2a51c; color: #2a1c05; box-shadow: var(--st-shadow-sm), 0 0 0 2px rgba(242, 165, 28, 0.35); }
+.st-follow-hint { background: rgba(120, 76, 6, 0.78); color: #fff3d6; }
+@media (max-width: 1100px) { .st-follow { font-size: 0; gap: 0; } }
 
 /* the sample job's progress, next to the breadcrumb */
 .st-replay { display: inline-flex; align-items: center; gap: 10px; }

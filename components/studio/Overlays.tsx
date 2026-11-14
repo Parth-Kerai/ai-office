@@ -148,6 +148,7 @@ export function JobsBoardDialog({ rows, sample, onPick, onNew, onClose }: { rows
 export const SHORTCUTS: [string, string][] = [
   ["Ctrl + K", "Jump to any agent, room, job or setting"],
   ["J", "The jobs board: every job, and “New job”"],
+  ["F", "Follow the job: the camera stays with whoever has the job folder"],
   ["?", "Show this help"],
   ["Esc", "Step back: close a panel, then leave the room, then see the whole floor"],
   ["0", "Whole floor"],
@@ -176,6 +177,9 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
         </li>
         <li>
           <strong>Switch jobs:</strong> click the job&apos;s name at the top, or the jobs board on the wall behind Maya or in Sam&apos;s office.
+        </li>
+        <li>
+          <strong>Follow the job:</strong> the button at the top right. The camera stays with whoever has the job folder. “Whole floor”, a room or a person turns it off.
         </li>
         <li>
           <strong>Go back:</strong> “Whole floor” at the bottom left, or the Esc key.

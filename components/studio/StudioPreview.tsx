@@ -61,7 +61,7 @@ function readParams() {
     room: isAgent(room) ? room : null, view: pick("view", ["overview", "room", "desk"] as const), mode: pick("mode", ["live", "sample"] as const),
     moment: pick("moment", MOMENTS), mood: pick("mood", ["idle", "working", "done", "problem"] as const),
     hana: pick("hana", ["clear", "amber", "red"] as const), tab: pick("tab", ["output", "history", "chat"] as const), act: pick("act", ["sip", "water"] as const),
-    still: q.has("still"), chat: q.get("chat"), tools: q.has("tools"), intro: q.get("intro"), palette: q.has("palette"), help: q.has("help"), panel: q.get("panel"), board: q.has("board"), job: q.get("job"),
+    still: q.has("still"), follow: q.has("follow"), chat: q.get("chat"), tools: q.has("tools"), intro: q.get("intro"), palette: q.has("palette"), help: q.has("help"), panel: q.get("panel"), board: q.has("board"), job: q.get("job"),
     cam: cam.length === 6 && cam.every((v) => !Number.isNaN(v)) ? ({ pos: [cam[0], cam[1], cam[2]], target: [cam[3], cam[4], cam[5]] } as CameraSpot) : null,
   };
 }
@@ -90,6 +90,9 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
   /** A job the chat has just created: in focus at once, before the page has read it from the database. */
   const [createdJob, setCreatedJob] = useState<string | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
+  /** "Follow the job": the camera stays with whoever has the job folder. Looking only; nothing is changed. */
+  const [follow, setFollow] = useState(false);
+  const [followWho, setFollowWho] = useState<AgentId | null>(null);
   const [live, setLive] = useState<LiveState | null>(null);
   const [hana, setHana] = useState<HanaLike | null>(null);
   const [n8nRuns, setN8nRuns] = useState<RunsFeed>(NO_RUNS);
@@ -143,6 +146,7 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
     if (p.palette) setPaletteOpen(true);
     if (p.help) setHelpOpen(true);
     if (p.board) setBoardOpen(true);
+    if (p.follow) setFollow(true);
     if (p.job === "new") setNewJob(true);
     else if (p.job) setJobPick(p.job);
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -343,9 +347,11 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
   }, [jobKey, feed.job, mode, toast]);
 
   // ----- going places -----
-  const goOverview = useCallback(() => { setCustomCam(null); setNav({ kind: "overview" }); }, []);
-  const goRoom = useCallback((id: AgentId) => { setCustomCam(null); setNav({ kind: "room", id }); }, []);
+  // Going anywhere by hand (the whole floor, a room, a person) turns "Follow the job" off.
+  const goOverview = useCallback(() => { setFollow(false); setCustomCam(null); setNav({ kind: "overview" }); }, []);
+  const goRoom = useCallback((id: AgentId) => { setFollow(false); setCustomCam(null); setNav({ kind: "room", id }); }, []);
   const goDesk = useCallback((id: AgentId) => {
+    setFollow(false);
     setCustomCam(null);
     setNav({ kind: "desk", id });
     setPanelOpen(true);
@@ -355,9 +361,15 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
     setNav((cur) => (cur.kind === "desk" ? { kind: "room", id: cur.id } : { kind: "overview" }));
     setCustomCam(null);
   }, []);
+  /** Turning it on leaves any room; turning it off by its own button goes back to the whole floor. */
+  const toggleFollow = useCallback(() => {
+    setCustomCam(null);
+    setNav({ kind: "overview" });
+    setFollow((f) => !f);
+  }, []);
   const focus = nav.kind === "overview" ? null : nav.id;
   const spot = customCam ?? (nav.kind === "overview" ? OVERVIEW : nav.kind === "room" ? roomSpot(nav.id) : deskSpot(nav.id));
-  const flightKey = `${nav.kind}:${focus ?? ""}:${resetSignal}:${customCam ? "c" : ""}`;
+  const flightKey = `${nav.kind}:${focus ?? ""}:${resetSignal}:${customCam ? "c" : ""}:${follow ? "f" : ""}`;
   const showPanel = nav.kind === "desk" && panelOpen && !intro;
 
   // How much of the screen the panel covers, so the scene can stay centred in the rest.
@@ -444,6 +456,7 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
       if (e.key === "?") setHelpOpen(true);
       else if (e.key === "0") goOverview();
       else if (e.key.toLowerCase() === "j") setBoardOpen(true);
+      else if (e.key.toLowerCase() === "f") toggleFollow();
       else if (e.key.toLowerCase() === "m") setSoundOn((s) => !s);
       else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         const i = focus ? ORDER.indexOf(focus) : -1;
@@ -452,13 +465,14 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [intro, endIntro, stepBack, goOverview, goRoom, focus]);
+  }, [intro, endIntro, stepBack, goOverview, goRoom, toggleFollow, focus]);
 
   const realJobs = useMemo(() => clients.flatMap((c) => c.jobs.map((j) => ({ ...j, client: c.name }))), [clients]);
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = ORDER.map((id) => ({ id: `agent:${id}`, label: `${AGENT_BY_ID[id].name} · ${AGENT_BY_ID[id].role}`, hint: ROOM_BY_ID[id].title, group: "Rooms and people", run: () => goDesk(id) }));
     items.push(
       { id: "v:floor", label: "Whole floor", hint: "See all ten rooms", group: "Views", run: goOverview },
+      { id: "v:follow", label: follow ? "Stop following the job" : "Follow the job", hint: "The camera stays with whoever has the job folder", group: "Views", run: toggleFollow },
       ...([["Dawn", 5.9], ["Day", 13], ["Sunset", 19.4], ["Night", 22.5]] as [string, number][]).map(([label, h]) => ({ id: `v:${label}`, label: `${label} light`, hint: "Try a time of day", group: "Views" as const, run: () => setHour(h) })),
       { id: "v:now", label: "Light as it is now", hint: "Follow Sydney's real time", group: "Views", run: () => setHour(null) },
       ...SEASONS.map((s) => ({ id: `v:${s}`, label: `${s[0].toUpperCase()}${s.slice(1)}`, hint: "Try a season", group: "Views" as const, run: () => setSeasonPick({ season: s, progress: s === "spring" ? 0.4 : s === "autumn" ? 0.75 : 0.5 }) })),
@@ -475,7 +489,7 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
     );
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [goDesk, goOverview, goRoom, soundOn, reduced, realJobs, startNewJob, focusJob]);
+  }, [goDesk, goOverview, goRoom, toggleFollow, follow, soundOn, reduced, realJobs, startNewJob, focusJob]);
 
   /** The real office for the focused agent (live mode only): what they did, and what their chat needs. */
   const realWork = useMemo<RealWork | null>(() => {
@@ -513,9 +527,9 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
         </div>
       ) : (
         <StudioScene
-          env={env} spot={spot} flightKey={flightKey} focus={focus} shiftPx={panelPx} intro={intro} onIntroDone={endIntro}
+          env={env} spot={spot} flightKey={flightKey} focus={follow ? followWho : focus} shiftPx={panelPx} intro={intro} onIntroDone={endIntro}
           feed={feed} jobKey={jobKey} moods={feed.moods} chatting={busy} attention={attention} habit={habit} bonsaiGrowth={growth} hanaAlert={feed.hana.alert}
-          onPickAgent={goDesk} onPickRoom={goRoom} onOpenBoard={openBoard} onFps={onFps} onFailed={setFailed} anchors={anchors}
+          onPickAgent={goDesk} onPickRoom={goRoom} onOpenBoard={openBoard} follow={follow} onFollowWho={setFollowWho} onFps={onFps} onFailed={setFailed} anchors={anchors}
         />
       )}
       <div className="st-vignette" aria-hidden />
@@ -596,6 +610,13 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
           )}
         </div>
         <div className="st-top-end">
+          <button type="button" className={`st-pill st-pill-btn st-follow ${follow ? "st-follow-on" : ""}`} onClick={toggleFollow} aria-pressed={follow} title={follow ? "The camera is following the job folder. Click to stop (F)." : "Let the camera follow whoever has the job folder (F). Looking only: nothing is changed."}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
+              <circle cx="12" cy="12" r="3.2" />
+              <path d="M12 3v3M12 18v3M3 12h3M18 12h3" />
+            </svg>
+            Follow the job
+          </button>
           <span className="st-pill st-pill-time" title="The light in the office follows the real time in Sydney. The season follows Japan's calendar.">
             {sydneyTimeLabel(when)} · {PHASE_LABEL[env.light.phase]} · {seasonLabel(env.season)}
           </span>
@@ -622,7 +643,7 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
 
       {/* where am I, and the way back */}
       <nav className="st-cam" aria-label="Camera">
-        <button type="button" className={`st-btn ${nav.kind === "overview" && !customCam ? "st-btn-on" : ""}`} onClick={goOverview}>
+        <button type="button" className={`st-btn ${nav.kind === "overview" && !customCam && !follow ? "st-btn-on" : ""}`} onClick={goOverview}>
           Whole floor
         </button>
         {focus && (
@@ -638,6 +659,11 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
         <button type="button" className="st-btn" onClick={() => { setCustomCam(null); setResetSignal((n) => n + 1); }}>
           Reset view
         </button>
+        {follow && (
+          <span className="st-hint st-cam-hint st-follow-hint" role="status">
+            {followWho ? `Following the job · ${AGENT_BY_ID[followWho].name}` : "Follow the job is on · no job is moving yet"}
+          </span>
+        )}
         {replayNow ? (
           <span className="st-hint st-cam-hint st-replay">
             Sample job · {replayNow.finished ? "finished" : `${replayNow.job?.stageLabel}`}
@@ -648,7 +674,7 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
               Stop
             </button>
           </span>
-        ) : (
+        ) : follow ? null : (
           <span className="st-hint st-cam-hint">Drag to look around · scroll to zoom · click a room or a person</span>
         )}
       </nav>

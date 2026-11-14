@@ -8,6 +8,7 @@ import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { AGENTS, type AgentId } from "@/config/agents";
 import { OVERVIEW, ROOM_BY_ID, introAt, labelOf, seatOf, type CameraSpot } from "@/lib/studio/building";
 import { newParty, partyOnJob, type Party } from "@/lib/studio/choreo";
+import { followOffset, followSpot, followTime, newTracker, smoothDamp, type Tracker } from "@/lib/studio/follow";
 import type { SceneFeed } from "@/lib/studio/live";
 import { CAST } from "@/lib/studio/cast";
 import { keyLightDirection } from "@/lib/studio/clock";
@@ -24,12 +25,30 @@ import { Sky } from "./Sky";
 const INTRO_SECONDS = 9;
 const ACCENTS = Object.fromEntries(AGENTS.map((a) => [a.id, a.color])) as Record<AgentId, string>;
 
-function CameraRig({ spot, flightKey, shiftPx, intro, onIntroDone }: { spot: CameraSpot; flightKey: string; shiftPx: number; intro: boolean; onIntroDone: () => void }) {
+/** One flight of the camera. A "follow" flight ends at a person, who may be walking meanwhile. */
+interface Flight { fromPos: THREE.Vector3; fromTarget: THREE.Vector3; toPos: THREE.Vector3; toTarget: THREE.Vector3; t: number; seconds: number; follow: boolean }
+
+function CameraRig({ spot, flightKey, shiftPx, intro, onIntroDone, follow, tracker, walkers }: {
+  spot: CameraSpot; flightKey: string; shiftPx: number; intro: boolean; onIntroDone: () => void;
+  /** "Follow the job": stay with whoever has the folder (see `lib/studio/follow.ts`). */
+  follow: boolean; tracker: Tracker; walkers: Walkers;
+}) {
   const { still } = useEnv();
   const controls = useRef<OrbitControlsImpl>(null);
   const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
   const size = useThree((s) => s.size);
-  const flight = useRef<{ fromPos: THREE.Vector3; fromTarget: THREE.Vector3; toPos: THREE.Vector3; toTarget: THREE.Vector3; t: number; seconds: number } | null>(null);
+  const flight = useRef<Flight | null>(null);
+  // Following: `locked` once the camera has reached the person; from then on it moves by as much as they move,
+  // so the angle and zoom the viewer chose by dragging are kept.
+  const fo = useRef({ locked: false, vel: [0, 0, 0], off: [0, 0, 0], offVel: [0, 0, 0] });
+  const tmp = useMemo(() => ({ t: new THREE.Vector3(), d: new THREE.Vector3() }), []);
+  /** Where the person with the job is now, and how far they have stood up. */
+  const subject = (): { p: [number, number, number]; stand: number } | null => {
+    const who = tracker.who;
+    if (!who) return null;
+    const m = walkers[who].m;
+    return m ? { p: m.pos, stand: m.stand } : { p: seatOf(who), stand: 0 };
+  };
   const first = useRef(true);
   const introT = useRef(0);
   const done = useRef(onIntroDone);
@@ -45,6 +64,13 @@ function CameraRig({ spot, flightKey, shiftPx, intro, onIntroDone }: { spot: Cam
   useEffect(() => {
     const c = controls.current;
     if (!c || intro) return;
+    fo.current.locked = false;
+    if (follow && tracker.who) {
+      // The frame loop flies to the person. (With nobody to follow yet, the camera goes to the whole floor below.)
+      first.current = false;
+      flight.current = null;
+      return;
+    }
     if (first.current || still) {
       first.current = false;
       flight.current = null;
@@ -56,9 +82,9 @@ function CameraRig({ spot, flightKey, shiftPx, intro, onIntroDone }: { spot: Cam
     const toPos = new THREE.Vector3(...spot.pos);
     // longer trips take a little longer, so the flight never feels like a jump
     const seconds = THREE.MathUtils.clamp(0.9 + camera.position.distanceTo(toPos) / 22, 1.1, 2.4);
-    flight.current = { fromPos: camera.position.clone(), fromTarget: c.target.clone(), toPos, toTarget: new THREE.Vector3(...spot.target), t: 0, seconds };
+    flight.current = { fromPos: camera.position.clone(), fromTarget: c.target.clone(), toPos, toTarget: new THREE.Vector3(...spot.target), t: 0, seconds, follow: false };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [flightKey, still, camera, intro]);
+  }, [flightKey, still, camera, intro, follow]);
 
   useFrame((_, dt) => {
     const c = controls.current;
@@ -74,6 +100,45 @@ function CameraRig({ spot, flightKey, shiftPx, intro, onIntroDone }: { spot: Cam
       if (introT.current >= 1) done.current();
       return;
     }
+    const sub = follow ? subject() : null;
+    if (sub) {
+      const st = fo.current;
+      const view = followSpot([sub.p[0], sub.p[1] + 0.2 * sub.stand, sub.p[2]]);
+      if (!st.locked && still) {
+        // "reduce motion": no flight, straight to the person
+        camera.position.set(...view.pos);
+        c.target.set(...view.target);
+        c.update();
+        fo.current = { locked: true, vel: [0, 0, 0], off: followOffset(sub.p), offVel: [0, 0, 0] };
+      } else if (!st.locked && !flight.current) {
+        const toPos = new THREE.Vector3(...view.pos);
+        const seconds = THREE.MathUtils.clamp(0.9 + camera.position.distanceTo(toPos) / 22, 1.1, 2.4);
+        flight.current = { fromPos: camera.position.clone(), fromTarget: c.target.clone(), toPos, toTarget: new THREE.Vector3(...view.target), t: 0, seconds, follow: true };
+      } else if (flight.current?.follow) {
+        // the person may be walking while the camera flies over: aim at where they are now
+        flight.current.toPos.set(...view.pos);
+        flight.current.toTarget.set(...view.target);
+      } else if (st.locked) {
+        const step = Math.min(dt, 0.1);
+        const want = view.target;
+        const off = followOffset(sub.p);
+        const time = still ? 0.0001 : followTime(tmp.t.set(...want).distanceTo(c.target));
+        const cur = [c.target.x, c.target.y, c.target.z];
+        for (let k = 0; k < 3; k++) {
+          const [n, v] = smoothDamp(cur[k], want[k], st.vel[k], time, step);
+          const [o, ov] = smoothDamp(st.off[k], off[k], st.offVel[k], still ? 0.0001 : 0.9, step);
+          tmp.d.setComponent(k, n - cur[k] + (o - st.off[k]));
+          cur[k] = n;
+          st.vel[k] = v;
+          st.off[k] = o;
+          st.offVel[k] = ov;
+        }
+        c.target.set(cur[0], cur[1], cur[2]);
+        camera.position.add(tmp.d);
+        c.update();
+        return;
+      }
+    }
     const f = flight.current;
     if (!f) return;
     f.t = Math.min(1, f.t + dt / f.seconds);
@@ -83,7 +148,10 @@ function CameraRig({ spot, flightKey, shiftPx, intro, onIntroDone }: { spot: Cam
     camera.position.y += Math.sin(Math.PI * e) * Math.min(4, f.fromPos.distanceTo(f.toPos) * 0.12);
     c.target.lerpVectors(f.fromTarget, f.toTarget, e);
     c.update();
-    if (f.t >= 1) flight.current = null;
+    if (f.t >= 1) {
+      flight.current = null;
+      if (f.follow && sub) fo.current = { locked: true, vel: [0, 0, 0], off: followOffset(sub.p), offVel: [0, 0, 0] };
+    }
   });
 
   return (
@@ -102,7 +170,14 @@ function CameraRig({ spot, flightKey, shiftPx, intro, onIntroDone }: { spot: Cam
       maxPolarAngle={1.5}
       minAzimuthAngle={-1.1}
       maxAzimuthAngle={1.1}
-      onStart={() => (flight.current = null)}
+      onStart={() => {
+        // Dragging takes the camera over. While following, the camera then keeps that angle and stays with the person.
+        if (flight.current?.follow) {
+          const s = subject();
+          fo.current = { locked: true, vel: [0, 0, 0], off: s ? followOffset(s.p) : [0, 0, 0], offVel: [0, 0, 0] };
+        }
+        flight.current = null;
+      }}
     />
   );
 }
@@ -315,6 +390,10 @@ export interface StudioSceneProps {
   onPickRoom: (id: AgentId) => void;
   /** The jobs board on a wall was clicked. */
   onOpenBoard: () => void;
+  /** "Follow the job": the camera stays with whoever has the job folder. */
+  follow: boolean;
+  /** Who has the job folder now (the person fetching it, or the person whose desk it lies on). */
+  onFollowWho: (id: AgentId | null) => void;
   onFps: (fps: number) => void;
   onFailed: (message: string) => void;
   anchors: RefObject<Record<string, HTMLElement | null>>;
@@ -324,6 +403,7 @@ export default function StudioScene(p: StudioSceneProps) {
   const walkers = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, { m: null }])) as Walkers, []);
   // The team's cheer for a finished job waits until Sam has collected the folder (see `Party`).
   const party = useMemo(newParty, []);
+  const tracker = useMemo(newTracker, []);
   const finished = p.feed.job?.stage === "done";
   useLayoutEffect(() => partyOnJob(party, finished), [party, finished, p.jobKey]);
   const actions = useMemo<SceneActions>(() => ({ openBoard: p.onOpenBoard }), [p.onOpenBoard]);
@@ -344,14 +424,14 @@ export default function StudioScene(p: StudioSceneProps) {
         <ActionsProvider value={actions}>
         <EnvProvider value={p.env}>
           <PerspectiveCamera makeDefault fov={38} near={0.1} far={320} position={OVERVIEW.pos} />
-          <CameraRig spot={p.spot} flightKey={p.flightKey} shiftPx={p.shiftPx} intro={p.intro} onIntroDone={p.onIntroDone} />
+          <CameraRig spot={p.spot} flightKey={p.flightKey} shiftPx={p.shiftPx} intro={p.intro} onIntroDone={p.onIntroDone} follow={p.follow} tracker={tracker} walkers={walkers} />
           <Lights />
           <LampPool focus={p.focus} />
           <SkyOnce />
           <GardenOnce />
           <Building accents={ACCENTS} bonsaiGrowth={p.bonsaiGrowth} hanaAlert={p.hanaAlert} onPickRoom={p.onPickRoom} />
           <People moods={p.moods} attention={p.attention} habit={p.habit} walkers={walkers} party={party} chatting={p.chatting} onPickAgent={p.onPickAgent} />
-          <Choreographer jobKey={p.jobKey} holder={p.feed.holder} copy={p.feed.copy} waiting={p.feed.holder !== null && p.feed.waiting.includes(p.feed.holder)} finished={finished} walkers={walkers} party={party} />
+          <Choreographer jobKey={p.jobKey} holder={p.feed.holder} copy={p.feed.copy} waiting={p.feed.holder !== null && p.feed.waiting.includes(p.feed.holder)} finished={finished} walkers={walkers} party={party} tracker={tracker} onSubject={p.onFollowWho} />
           <AnchorSync els={p.anchors} walkers={walkers} />
           <AdaptiveSharpness />
           <FpsMeter onFps={p.onFps} />
