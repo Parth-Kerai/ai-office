@@ -16,6 +16,15 @@ export interface StudioEnv {
 const EnvContext = createContext<StudioEnv | null>(null);
 export const EnvProvider = EnvContext.Provider;
 
+/** What can be asked for by clicking something in the scene (besides people and rooms). */
+export interface SceneActions {
+  /** The jobs board on a wall was clicked. */
+  openBoard: () => void;
+}
+const ActionsContext = createContext<SceneActions>({ openBoard: () => {} });
+export const ActionsProvider = ActionsContext.Provider;
+export const useSceneActions = () => useContext(ActionsContext);
+
 export function useEnv(): StudioEnv {
   const env = useContext(EnvContext);
   if (!env) throw new Error("useEnv must be used inside the 3D office");

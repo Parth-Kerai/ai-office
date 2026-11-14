@@ -91,8 +91,13 @@ export function drawLiveScreens(feed: SceneFeed): void {
     g.fillText("No jobs yet.", 22, 110);
     g.fillText("Tell Maya what a client needs.", 22, 140);
   }
+  g.fillStyle = INK.dim;
+  g.font = `500 14px ${FONT}`;
+  g.textAlign = "right";
+  g.fillText(feed.jobs.length > 4 ? `and ${feed.jobs.length - 4} more · click to open` : "click to open", W - 22, H - 12);
+  g.textAlign = "left";
   feed.jobs.slice(0, 4).forEach((job, i) => {
-    const y = 92 + i * 54;
+    const y = 90 + i * 50;
     g.fillStyle = job.active ? INK.gold : job.done ? INK.green : INK.teal;
     g.beginPath();
     g.roundRect(22, y - 20, 8, 40, 4);

@@ -39,6 +39,15 @@ export interface Party {
 }
 export const newParty = (): Party => ({ n: 0, held: false });
 
+/**
+ * Does someone cheer for their own part when their mood turns to "done"?
+ * Not while a finished job's folder still waits to be collected (the team cheers together then),
+ * and not when they only stopped typing an answer in the chat: that is not finished work.
+ */
+export function cheersForOwnPart(mood: string, party: Party | undefined, wasChatting: boolean): boolean {
+  return mood === "done" && !party?.held && !wasChatting;
+}
+
 /** Another job came into focus, or the job in focus has just finished or been reopened. */
 export function partyOnJob(party: Party, finished: boolean): void {
   party.held = finished;

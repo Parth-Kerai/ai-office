@@ -2,7 +2,8 @@
 
 import { useMemo } from "react";
 import * as THREE from "three";
-import { Box, Cyl, type V3 } from "./bits";
+import { Box, Cyl, Dynamic, type V3 } from "./bits";
+import { useSceneActions } from "./env";
 import { Fern, PlanterRow, Pot, Vine, VineRow } from "./Greenery";
 import { LIVE_KINDS, liveScreenMat, type LiveKind } from "./liveScreens";
 import { dataGlassMat, glassMat, mossMat, panelTexture, screenMat, sheetMat, type PanelKind } from "./mats";
@@ -53,6 +54,36 @@ export function Screen({ at, rotY = 0, w = 0.62, h = 0.4, kind }: { at: V3; rotY
         <planeGeometry args={[w, h]} />
       </mesh>
     </group>
+  );
+}
+
+const CLICK = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+
+/** The jobs board on a wall: the live list of jobs. Clicking it opens the full board, where a job can be picked. */
+export function JobsBoard({ at, rotY = 0, w, h }: { at: V3; rotY?: number; w: number; h: number }) {
+  const { openBoard } = useSceneActions();
+  const hover = (on: boolean) => () => void (document.body.style.cursor = on ? "pointer" : "");
+  return (
+    <>
+      <Screen at={at} rotY={rotY} w={w} h={h} kind="live-jobs" />
+      <Dynamic at={at} rot={[0, rotY, 0]}>
+        <mesh
+          position={[0, 0, 0.03]}
+          material={CLICK}
+          onClick={(e) => {
+            e.stopPropagation();
+            openBoard();
+          }}
+          onPointerOver={(e) => {
+            e.stopPropagation();
+            hover(true)();
+          }}
+          onPointerOut={hover(false)}
+        >
+          <planeGeometry args={[w + 0.05, h + 0.05]} />
+        </mesh>
+      </Dynamic>
+    </>
   );
 }
 

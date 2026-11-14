@@ -11,7 +11,7 @@ const display = Shippori_Mincho({ subsets: ["latin"], weight: ["600", "700"], va
 
 export const metadata: Metadata = {
   title: "AI Office: 3D office",
-  description: "The 3D office. It shows your real jobs; it does not change them.",
+  description: "The 3D office: your real jobs, the chat with Maya and the team, and the jobs board.",
 };
 
 export const dynamic = "force-dynamic";
@@ -34,9 +34,17 @@ function builtSteps(rows: Array<{ job_id: string; output_json: string | null }>)
   return out;
 }
 
+/** Maya's newest brief for each job that has one, as she wrote it (brief.md). Read-only. */
+function briefsByJob(rows: Array<{ job_id: string; output_md: string | null }>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const row of rows) if (!out[row.job_id] && row.output_md) out[row.job_id] = row.output_md;
+  return out;
+}
+
 /**
- * The 3D office. Phase B: it shows the real office (jobs, who is working, costs, Hana's status).
- * It only reads: the same data the 2D office reads. Nothing here changes a job.
+ * The 3D office. It shows the real office (jobs, who is working, costs, Hana's status), read from the
+ * same data the 2D office reads. This page itself changes nothing; the chat inside it uses the
+ * office's existing addresses, exactly as the 2D office does.
  */
 export default function OfficePreviewPage() {
   const db = getDb();
@@ -47,9 +55,10 @@ export default function OfficePreviewPage() {
   }));
   const runs = db.prepare("SELECT id, job_id, agent_id, status, summary, cost_usd, started_at, finished_at FROM agent_runs ORDER BY started_at DESC").all() as LiteRun[];
   const kai = db.prepare("SELECT job_id, output_json FROM agent_runs WHERE agent_id = 'kai' AND output_json IS NOT NULL ORDER BY started_at DESC").all() as Array<{ job_id: string; output_json: string | null }>;
+  const maya = db.prepare("SELECT job_id, output_md FROM agent_runs WHERE agent_id = 'maya' AND output_md IS NOT NULL ORDER BY started_at DESC").all() as Array<{ job_id: string; output_md: string | null }>;
   return (
     <div className={`${inter.variable} ${display.variable}`}>
-      <StudioPreview clients={clients} runs={runs} stepsByJob={builtSteps(kai)} />
+      <StudioPreview clients={clients} runs={runs} stepsByJob={builtSteps(kai)} briefs={briefsByJob(maya)} />
     </div>
   );
 }

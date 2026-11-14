@@ -7,7 +7,7 @@ import { Box, Cyl, Dynamic, StaticBatch, Steam, type V3 } from "./bits";
 import { useEnv } from "./env";
 import { StoneLantern } from "./Garden";
 import { Bonsai, Fern, Kokedama, PlanterRow, Pot, TallPlant, Vine, VineRow } from "./Greenery";
-import { FloorLamp, PaperLantern, Screen, ServerRack, Shoji, plaster, wood, woodDark, woodLight } from "./kit";
+import { FloorLamp, PaperLantern, Screen, ServerRack, Shoji, plaster, wood, woodDark, woodLight, JobsBoard } from "./kit";
 import { dataGlassMat, glassMat, mossMat, sandMat, tatamiMat } from "./mats";
 import { INK, glow, loft, matte, paper, screenTexture } from "./paper";
 
@@ -79,7 +79,7 @@ function Shell() {
   );
 }
 
-/** The moss wall with three small glowing screens, an LED strip and vines. */
+/** The moss wall with its glowing screens (the team, the jobs board, a node map), an LED strip and vines. */
 function MossWall() {
   const tufts: V3[] = [[-1.25, 0.55, 0], [-0.3, -0.7, 0], [0.95, 0.15, 0], [1.3, -0.65, 0]];
   return (
@@ -92,7 +92,8 @@ function MossWall() {
         </group>
       ))}
       <Screen at={[-0.85, 0.3, 0.07]} kind="live-team" />
-      <Screen at={[0.1, -0.22, 0.07]} kind="chart" w={0.56} h={0.36} />
+      {/* the jobs board: click it to see every job and pick one */}
+      <JobsBoard at={[0.12, -0.2, 0.07]} w={0.86} h={0.54} />
       <Screen at={[0.95, 0.42, 0.07]} kind="nodes" w={0.56} h={0.36} />
       <Box size={[2.9, 0.02, 0.03]} at={[0, -1.03, 0.06]} mat={glow("#cfe8a8", "lamp", 2)} cast={false} />
       <VineRow from={[-1.4, 0.98, 0.09]} to={[1.4, 0.98, 0.09]} count={7} seed={2} min={0.3} max={0.85} />

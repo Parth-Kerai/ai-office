@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { BoardRow } from "@/lib/studio/chat";
 import type { ConfirmAsk } from "./AgentCard";
 
-/** The dialogs that open over the office: jump-to palette, keyboard help, and "are you sure?". */
+/** The dialogs that open over the office: jump-to palette, the jobs board, keyboard help, and "are you sure?". */
 
 export interface PaletteItem {
   id: string;
@@ -100,8 +101,53 @@ export function CommandPalette({ items, onClose }: { items: PaletteItem[]; onClo
   );
 }
 
+/** Every job, as on the board on the wall: click one to bring the office's attention to it. */
+export function JobsBoardDialog({ rows, sample, onPick, onNew, onClose }: { rows: BoardRow[]; sample: boolean; onPick: (jobId: string) => void; onNew: () => void; onClose: () => void }) {
+  return (
+    <Modal label="Jobs board" onClose={onClose} className="st-board">
+      <header className="st-board-head">
+        <div>
+          <h2 className="st-title">Jobs</h2>
+          <p className="st-caption">{rows.length === 0 ? "No jobs yet." : `${rows.filter((r) => !r.done).length} in progress · ${rows.filter((r) => r.done).length} finished`}{sample ? " · you are looking at the sample office; picking a job switches to Live" : ""}</p>
+        </div>
+        <button type="button" className="st-btn st-btn-primary" data-autofocus onClick={() => { onClose(); onNew(); }}>
+          New job
+        </button>
+      </header>
+      {rows.length === 0 ? (
+        <div className="st-empty st-board-empty">
+          <h3 className="st-title">Nothing on the board yet</h3>
+          <p className="st-body-2">A job starts when you tell Maya what a client needs. She asks a few questions and writes the brief.</p>
+        </div>
+      ) : (
+        <ul className="st-board-list">
+          {rows.map((r) => (
+            <li key={r.id}>
+              <button type="button" className={`st-board-row ${r.active ? "st-board-on" : ""}`} aria-current={r.active ? "true" : undefined} onClick={() => { onClose(); onPick(r.id); }}>
+                <span className={`st-dot st-dot-${r.paused ? "bad" : r.done ? "ok" : r.waiting ? "busy" : "idle"}`} aria-hidden />
+                <span className="st-board-what">
+                  <span className="st-board-title">{r.title}</span>
+                  <span className="st-caption">
+                    {r.client} · {r.stageLabel}
+                    {r.paused ? " · paused by the cost cap" : r.waiting ? " · waiting for you" : ""}
+                  </span>
+                </span>
+                <span className="st-board-cost">
+                  ${r.cost.toFixed(2)} <span className="st-caption">of ${r.cap.toFixed(2)}</span>
+                </span>
+                {r.active && <span className="st-board-tag">In focus</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Modal>
+  );
+}
+
 export const SHORTCUTS: [string, string][] = [
   ["Ctrl + K", "Jump to any agent, room, job or setting"],
+  ["J", "The jobs board: every job, and “New job”"],
   ["?", "Show this help"],
   ["Esc", "Step back: close a panel, then leave the room, then see the whole floor"],
   ["0", "Whole floor"],
@@ -124,6 +170,12 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
         </li>
         <li>
           <strong>Talk to someone:</strong> click the person or their name. Their panel opens beside them.
+        </li>
+        <li>
+          <strong>Start a job:</strong> “New job” at the top, then tell Maya at the reception what a client needs.
+        </li>
+        <li>
+          <strong>Switch jobs:</strong> click the job&apos;s name at the top, or the jobs board on the wall behind Maya or in Sam&apos;s office.
         </li>
         <li>
           <strong>Go back:</strong> “Whole floor” at the bottom left, or the Esc key.

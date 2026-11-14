@@ -12,10 +12,11 @@ import {
 import {
   MOMENTS, MOMENT_LABEL, REPLAY_SECONDS, defaultJobId, liveFeed, momentFeed, replayFeed, type HanaAlert, type HanaLike, type Moment, type Mood, type SceneFeed,
 } from "@/lib/studio/live";
+import { boardRows } from "@/lib/studio/chat";
 import { NO_RUNS, sampleRuns, type RunLine, type RunsFeed } from "@/lib/studio/runs";
 import { AgentCard, type ConfirmAsk, type RealWork, type ToastKind } from "./AgentCard";
 import type { StudioEnv } from "./env";
-import { CommandPalette, ConfirmDialog, HelpPanel, type PaletteItem } from "./Overlays";
+import { CommandPalette, ConfirmDialog, HelpPanel, JobsBoardDialog, type PaletteItem } from "./Overlays";
 import { Portrait } from "./PaperAvatar";
 import { startAmbience, type Ambience } from "./sound";
 import type { Habit } from "./StudioScene";
@@ -60,17 +61,18 @@ function readParams() {
     room: isAgent(room) ? room : null, view: pick("view", ["overview", "room", "desk"] as const), mode: pick("mode", ["live", "sample"] as const),
     moment: pick("moment", MOMENTS), mood: pick("mood", ["idle", "working", "done", "problem"] as const),
     hana: pick("hana", ["clear", "amber", "red"] as const), tab: pick("tab", ["output", "history", "chat"] as const), act: pick("act", ["sip", "water"] as const),
-    still: q.has("still"), chat: q.get("chat"), tools: q.has("tools"), intro: q.get("intro"), palette: q.has("palette"), help: q.has("help"), panel: q.get("panel"),
+    still: q.has("still"), chat: q.get("chat"), tools: q.has("tools"), intro: q.get("intro"), palette: q.has("palette"), help: q.has("help"), panel: q.get("panel"), board: q.has("board"), job: q.get("job"),
     cam: cam.length === 6 && cam.every((v) => !Number.isNaN(v)) ? ({ pos: [cam[0], cam[1], cam[2]], target: [cam[3], cam[4], cam[5]] } as CameraSpot) : null,
   };
 }
 
 /**
  * The 3D office. In "Live" it shows the real office: the job in focus, who is working, who waits for
- * you, the cost, Hana's status. It only reads. "Sample" shows the same scene with made-up data,
- * including a sample job that walks through the whole building, so everything can be seen without cost.
+ * you, the cost, Hana's status; and (Phase C, step 1) the real chat with Maya and the agents, new jobs
+ * and the jobs board. The chats use the 2D office's own addresses, unchanged. "Sample" shows the same
+ * scene with made-up data, including a sample job that walks through the whole building, at no cost.
  */
-export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClient[]; runs: LiteRun[]; stepsByJob: Record<string, string[]> }) {
+export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: LiteClient[]; runs: LiteRun[]; stepsByJob: Record<string, string[]>; briefs: Record<string, string> }) {
   const router = useRouter();
   const [now, setNow] = useState<Date | null>(null);
   const [hour, setHour] = useState<number | null>(null);
@@ -83,6 +85,11 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
   const [moment, setMoment] = useState<Moment>("building");
   const [replay, setReplay] = useState<null | { run: number; seconds: number }>(null);
   const [jobPick, setJobPick] = useState<string | null>(null);
+  /** "New job": no job is in focus, and the first message to Maya starts one. */
+  const [newJob, setNewJob] = useState(false);
+  /** A job the chat has just created: in focus at once, before the page has read it from the database. */
+  const [createdJob, setCreatedJob] = useState<string | null>(null);
+  const [boardOpen, setBoardOpen] = useState(false);
   const [live, setLive] = useState<LiveState | null>(null);
   const [hana, setHana] = useState<HanaLike | null>(null);
   const [n8nRuns, setN8nRuns] = useState<RunsFeed>(NO_RUNS);
@@ -112,6 +119,7 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
   const toastId = useRef(0);
   const ambience = useRef<Ambience | null>(null);
   const slowCount = useRef(0);
+  const refreshNow = useRef<() => void>(() => {});
 
   useEffect(() => {
     const p = readParams();
@@ -134,6 +142,9 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
     if (p.tools) setToolsOpen(true);
     if (p.palette) setPaletteOpen(true);
     if (p.help) setHelpOpen(true);
+    if (p.board) setBoardOpen(true);
+    if (p.job === "new") setNewJob(true);
+    else if (p.job) setJobPick(p.job);
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const applyMotion = () => setReduced(mq.matches || p.still);
     applyMotion();
@@ -175,7 +186,8 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
   }, []);
 
   // ----- the real office: read what the 2D office reads, change nothing -----
-  const jobId = jobPick && clients.some((c) => c.jobs.some((j) => j.id === jobPick)) ? jobPick : defaultJobId(clients);
+  const known = (id: string | null) => !!id && clients.some((c) => c.jobs.some((j) => j.id === id));
+  const jobId = newJob ? null : known(jobPick) || (jobPick !== null && jobPick === createdJob) ? jobPick : defaultJobId(clients);
 
   // Hana watches n8n whatever job is in focus: ask for her overview once a minute.
   useEffect(() => {
@@ -227,6 +239,7 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
   // The job in focus: its state now, and every change the team reports while it works.
   useEffect(() => {
     setLive(null);
+    refreshNow.current = () => router.refresh();
     if (!jobId || mode !== "live") return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -242,6 +255,7 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
         /* offline: keep the last state */
       }
     };
+    refreshNow.current = refresh;
     refresh();
     const es = new EventSource(`/api/jobs/${jobId}/stream`);
     es.onmessage = () => {
@@ -257,6 +271,26 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
       if (timer) clearTimeout(timer);
     };
   }, [jobId, mode, router]);
+
+  // ----- starting jobs and switching between them -----
+  /** After a message, an approval or a raised cap: read the job again at once. */
+  const onChanged = useCallback(() => void refreshNow.current(), []);
+  const focusJob = useCallback((id: string) => {
+    setMode("live");
+    setReplay(null);
+    setNewJob(false);
+    setJobPick(id);
+  }, []);
+  /** The chat created a job with the first message: it is the job in focus from now on. */
+  const onJobCreated = useCallback(
+    (id: string) => {
+      setCreatedJob(id);
+      setNewJob(false);
+      setJobPick(id);
+      router.refresh();
+    },
+    [router],
+  );
 
   // ----- the sample job: a clock that the replay follows -----
   useEffect(() => {
@@ -362,6 +396,15 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
   }, [soundOn, toast]);
   useEffect(() => ambience.current?.setTyping(anyWorking), [anyWorking, soundOn]);
 
+  /** "New job": the office goes quiet, Maya's chat opens empty, and the first message starts the job. */
+  const startNewJob = useCallback(() => {
+    setMode("live");
+    setReplay(null);
+    setNewJob(true);
+    setStartTab("chat");
+    goDesk("maya");
+  }, [goDesk]);
+
   const showSample = (next: Moment) => {
     setMode("sample");
     setReplay(null);
@@ -400,6 +443,7 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
       if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "?") setHelpOpen(true);
       else if (e.key === "0") goOverview();
+      else if (e.key.toLowerCase() === "j") setBoardOpen(true);
       else if (e.key.toLowerCase() === "m") setSoundOn((s) => !s);
       else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         const i = focus ? ORDER.indexOf(focus) : -1;
@@ -418,7 +462,9 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
       ...([["Dawn", 5.9], ["Day", 13], ["Sunset", 19.4], ["Night", 22.5]] as [string, number][]).map(([label, h]) => ({ id: `v:${label}`, label: `${label} light`, hint: "Try a time of day", group: "Views" as const, run: () => setHour(h) })),
       { id: "v:now", label: "Light as it is now", hint: "Follow Sydney's real time", group: "Views", run: () => setHour(null) },
       ...SEASONS.map((s) => ({ id: `v:${s}`, label: `${s[0].toUpperCase()}${s.slice(1)}`, hint: "Try a season", group: "Views" as const, run: () => setSeasonPick({ season: s, progress: s === "spring" ? 0.4 : s === "autumn" ? 0.75 : 0.5 }) })),
-      ...realJobs.slice(0, 12).map((j) => ({ id: `j:${j.id}`, label: j.title, hint: `${j.client} · your job`, group: "Jobs" as const, run: () => { setMode("live"); setReplay(null); setJobPick(j.id); } })),
+      { id: "j:new", label: "New job", hint: "Tell Maya what a client needs", group: "Jobs", run: startNewJob },
+      { id: "j:board", label: "Jobs board", hint: "Every job, with its stage and cost", group: "Jobs", run: () => setBoardOpen(true) },
+      ...realJobs.slice(0, 12).map((j) => ({ id: `j:${j.id}`, label: j.title, hint: `${j.client} · your job`, group: "Jobs" as const, run: () => focusJob(j.id) })),
       { id: "j:live", label: "Show the real office", hint: "Live data", group: "Jobs", run: () => { setMode("live"); setReplay(null); } },
       { id: "j:sample", label: "Play the sample job", hint: "Watch a made-up job walk through the building", group: "Jobs", run: () => playSampleJob() },
       { id: "s:cabinet", label: "Settings, models and keys", hint: "Sam's cabinet (Phase C)", group: "Settings", run: () => goRoom("sam") },
@@ -429,14 +475,25 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
     );
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [goDesk, goOverview, goRoom, soundOn, reduced, realJobs]);
+  }, [goDesk, goOverview, goRoom, soundOn, reduced, realJobs, startNewJob, focusJob]);
 
-  /** What the focused agent really did on the job in focus (live mode only). */
+  /** The real office for the focused agent (live mode only): what they did, and what their chat needs. */
   const realWork = useMemo<RealWork | null>(() => {
     if (mode !== "live" || !focus) return null;
     const mine = runs.filter((r) => r.job_id === jobId && r.agent_id === focus);
-    return { jobTitle: feed.job?.title ?? null, summary: mine[0]?.summary ?? null, runs: mine.slice(0, 12).map((r) => ({ status: r.status, started_at: r.started_at, cost_usd: r.cost_usd, summary: r.summary })) };
-  }, [mode, focus, runs, jobId, feed.job]);
+    const row = realJobs.find((j) => j.id === jobId);
+    // A job the chat created a moment ago is not in the page's list yet: it is at intake.
+    const job = row ? { id: row.id, title: row.title, stage: row.stage, status: row.status, cost_cap_usd: row.cost_cap_usd } : jobId ? { id: jobId, title: "New job", stage: "intake", status: "active", cost_cap_usd: 2 } : null;
+    return {
+      job, jobTitle: feed.job?.title ?? null, summary: mine[0]?.summary ?? null,
+      runs: mine.slice(0, 12).map((r) => ({ status: r.status, started_at: r.started_at, cost_usd: r.cost_usd, summary: r.summary })),
+      brief: jobId ? (briefs[jobId] ?? null) : null,
+      pendingQuestion: live?.question?.agentId === focus ? live.question.question : null,
+      onJobCreated, onChanged, onNewJob: startNewJob,
+    };
+  }, [mode, focus, runs, jobId, feed.job, realJobs, briefs, live, onJobCreated, onChanged, startNewJob]);
+  const board = useMemo(() => boardRows(clients, mode === "live" ? jobId : null), [clients, mode, jobId]);
+  const openBoard = useCallback(() => setBoardOpen(true), []);
 
   if (!env || !when || !now) return <div className="studio-root" />;
   const todaySeason = japanSeason(now);
@@ -457,8 +514,8 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
       ) : (
         <StudioScene
           env={env} spot={spot} flightKey={flightKey} focus={focus} shiftPx={panelPx} intro={intro} onIntroDone={endIntro}
-          feed={feed} jobKey={jobKey} moods={feed.moods} attention={attention} habit={habit} bonsaiGrowth={growth} hanaAlert={feed.hana.alert}
-          onPickAgent={goDesk} onPickRoom={goRoom} onFps={onFps} onFailed={setFailed} anchors={anchors}
+          feed={feed} jobKey={jobKey} moods={feed.moods} chatting={busy} attention={attention} habit={habit} bonsaiGrowth={growth} hanaAlert={feed.hana.alert}
+          onPickAgent={goDesk} onPickRoom={goRoom} onOpenBoard={openBoard} onFps={onFps} onFailed={setFailed} anchors={anchors}
         />
       )}
       <div className="st-vignette" aria-hidden />
@@ -505,9 +562,9 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
           </span>
         </div>
         <div className="st-top-mid">
-          <span className="st-pill">
-            <span className="st-pill-k">Job</span> {feed.job?.title ?? "None yet"}
-          </span>
+          <button type="button" className="st-pill st-pill-btn st-pill-job" onClick={openBoard} title="Open the jobs board: every job, and “New job” (J)" aria-label={`Job in focus: ${feed.job?.title ?? "none"}. Open the jobs board.`}>
+            <span className="st-pill-k">Job</span> <span className="st-pill-title">{feed.job?.title ?? (mode === "live" && (newJob || jobId) ? "New job" : "None yet")}</span>
+          </button>
           {feed.job && (
             <span className="st-pill">
               <span className="st-pill-k">Client</span> {feed.job.client}
@@ -527,8 +584,13 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
               {feed.job.paused ? " · paused" : ""}
             </span>
           )}
+          {mode === "live" && (
+            <button type="button" className="st-pill st-pill-btn st-pill-cta" onClick={startNewJob} title="Tell Maya what a client needs. Your first message starts the job.">
+              New job
+            </button>
+          )}
           {mode === "live" && !feed.job && (
-            <button type="button" className="st-pill st-pill-btn st-pill-cta" onClick={() => playSampleJob()}>
+            <button type="button" className="st-pill st-pill-btn" onClick={() => playSampleJob()}>
               Play the sample job
             </button>
           )}
@@ -747,7 +809,7 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
             says={feed.says[focus]}
             hasWork={feed.hasWork.includes(focus)}
             real={realWork}
-            nowMinutes={Math.round(sydneyHour(when) * 60)}
+            now={now.getTime()}
             chatEmpty={chatEmpty}
             startTab={startTab}
             onClose={() => setPanelOpen(false)}
@@ -793,6 +855,7 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
       </div>
 
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
+      {boardOpen && <JobsBoardDialog rows={board} sample={mode === "sample"} onPick={focusJob} onNew={startNewJob} onClose={() => setBoardOpen(false)} />}
       {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} />}
       {confirm && <ConfirmDialog ask={confirm} onClose={() => setConfirm(null)} />}
     </div>

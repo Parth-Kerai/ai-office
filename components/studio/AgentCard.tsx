@@ -4,23 +4,36 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AGENT_BY_ID, type AgentId } from "@/config/agents";
 import { ROOM_BY_ID } from "@/lib/studio/building";
-import { ChatPanel, RichText } from "./ChatPanel";
+import { AgentChat, MayaChat, SampleChat, type ChatJob } from "./Chats";
+import { RichText } from "./ChatPanel";
 import { Portrait } from "./PaperAvatar";
 import type { Mood } from "./PaperPerson";
 
 /**
- * The redesigned agent panel: it opens beside the agent, with the same three tabs and the same
- * buttons as today's panel. Phase A: sample content only. Buttons explain what they will do.
+ * The agent panel: it opens beside the agent, with the same three tabs as the 2D office's panel.
+ * Sample office: made-up content, and buttons that explain what they will do.
+ * Live office (Phase C, step 1): the real chat with Maya and with every agent, Maya's real brief,
+ * and what each agent did. The other documents and buttons follow in step 2.
  */
 
 type Tab = "output" | "history" | "chat";
 export type ToastKind = "ok" | "info" | "bad";
 
-/** What an agent really did on the job in focus (Live). The full documents and the buttons come in Phase C. */
+/** The real office, for the agent in focus (Live). */
 export interface RealWork {
+  /** The job in focus. Null: none, so Maya's chat starts a new one. */
+  job: ChatJob | null;
   jobTitle: string | null;
   summary: string | null;
   runs: Array<{ status: string; started_at: string; cost_usd: number; summary: string | null }>;
+  /** Maya's brief for this job, once she has written one. */
+  brief: string | null;
+  /** This agent stopped to ask the owner something. */
+  pendingQuestion: string | null;
+  onJobCreated: (jobId: string) => void;
+  /** Something on the server changed: read the job again. */
+  onChanged: () => void;
+  onNewJob: () => void;
 }
 
 const RUN_LABEL: Record<string, string> = { thinking: "Working", waiting: "Waiting for you", done: "Finished", error: "Stopped with a problem", idle: "Idle" };
@@ -95,7 +108,7 @@ function Skeleton() {
 }
 
 export function AgentCard({
-  agent, mood, says, hasWork, real, nowMinutes, chatEmpty, startTab, onClose, onToast, onConfirm, onBusy,
+  agent, mood, says, hasWork, real, now, chatEmpty, startTab, onClose, onToast, onConfirm, onBusy,
 }: {
   agent: AgentId;
   mood: Mood;
@@ -105,7 +118,8 @@ export function AgentCard({
   hasWork: boolean;
   /** Set in Live: the panel then shows what really happened instead of sample content. */
   real?: RealWork | null;
-  nowMinutes: number;
+  /** The time now, in milliseconds. */
+  now: number;
   chatEmpty?: boolean;
   startTab?: Tab;
   onClose: () => void;
@@ -115,7 +129,12 @@ export function AgentCard({
 }) {
   const a = AGENT_BY_ID[agent];
   const room = ROOM_BY_ID[agent];
-  const [tab, setTab] = useState<Tab>(startTab ?? (agent === "maya" && !real ? "chat" : "output"));
+  const [tab, setTab] = useState<Tab>(startTab ?? (agent === "maya" || real?.pendingQuestion ? "chat" : "output"));
+  // An agent who stops to ask something: their question comes to the front.
+  const asked = real?.pendingQuestion ?? null;
+  useEffect(() => {
+    if (asked) setTab("chat");
+  }, [asked]);
   const [loading, setLoading] = useState(false);
   const [retried, setRetried] = useState(false);
 
@@ -138,7 +157,7 @@ export function AgentCard({
   const in2d = (
     <p className="st-note st-real-note">
       <span>
-        This is your real office, read-only. The full documents, the chat and the buttons are in the 2D office until Phase C.{" "}
+        This is your real office. The chat is here now; the full documents and the other buttons are in the 2D office until the next step of Phase C.{" "}
         <Link href="/" className="st-link">
           Open the 2D office
         </Link>
@@ -175,19 +194,43 @@ export function AgentCard({
         ))}
       </div>
 
-      {real ? (
+      {real && tab === "chat" && agent !== "hana" ? (
+        <div id="st-tabpanel" role="tabpanel" aria-labelledby="st-tab-chat" className="st-agent-chat">
+          {agent === "maya" ? (
+            <MayaChat job={real.job} now={now} onToast={onToast} onBusy={onBusy} onJobCreated={real.onJobCreated} onChanged={real.onChanged} onViewBrief={() => setTab("output")} onNewJob={real.onNewJob} />
+          ) : (
+            <AgentChat agent={agent} jobId={real.job?.id ?? null} pendingQuestion={real.pendingQuestion} now={now} onToast={onToast} onBusy={onBusy} onChanged={real.onChanged} />
+          )}
+        </div>
+      ) : real ? (
         <div id="st-tabpanel" role="tabpanel" aria-labelledby={`st-tab-${tab}`} className="st-agent-body" tabIndex={0}>
           {loading && tab !== "chat" ? (
             <Skeleton />
           ) : tab === "chat" ? (
             <div className="st-empty">
               <Portrait id={agent} size={64} />
-              <h3 className="st-title">Chat with {a.name}</h3>
-              <p className="st-body-2">The chat moves into this panel in Phase C. Until then it is in the 2D office, exactly as before.</p>
+              <h3 className="st-title">Hana works from her problem cards</h3>
+              <p className="st-body-2">Hana has no chat in the office. Her cards, fixes and lessons move into this panel in the last step of Phase C. Until then they are in the 2D office, exactly as before.</p>
               <Link href="/" className="st-btn st-btn-primary">
                 Open the 2D office
               </Link>
             </div>
+          ) : agent === "maya" && tab === "output" && real.brief ? (
+            <>
+              <p className="st-file">brief.md · {real.jobTitle}</p>
+              <RichText text={real.brief} onCopied={copied} />
+              {real.job?.stage === "brief_review" && (
+                <p className="st-note st-note-ok">
+                  <span>
+                    To approve this brief or ask for changes, open the{" "}
+                    <button type="button" className="st-link" onClick={() => setTab("chat")}>
+                      chat with Maya
+                    </button>
+                    .
+                  </span>
+                </p>
+              )}
+            </>
           ) : real.runs.length === 0 ? (
             <div className="st-empty">
               <Portrait id={agent} size={64} />
@@ -195,7 +238,7 @@ export function AgentCard({
               <p className="st-body-2">
                 {real.jobTitle ? `${a.name} has not worked on “${real.jobTitle}” yet.` : "No job is in focus."} {room.about}
               </p>
-              <p className="st-caption">What to do next: {real.jobTitle ? "the job reaches this desk when the steps before it are done." : "start a job with Maya in the 2D office."}</p>
+              <p className="st-caption">What to do next: {real.jobTitle ? "the job reaches this desk when the steps before it are done." : "tell Maya at the reception what a client needs."}</p>
             </div>
           ) : tab === "output" ? (
             <>
@@ -222,7 +265,7 @@ export function AgentCard({
         </div>
       ) : tab === "chat" ? (
         <div id="st-tabpanel" role="tabpanel" aria-labelledby="st-tab-chat" className="st-agent-chat">
-          <ChatPanel key={`${agent}:${chatEmpty ? "empty" : "sample"}`} agent={agent} onBusy={onBusy} onToast={onToast} nowMinutes={nowMinutes} startEmpty={chatEmpty} />
+          <SampleChat key={`${agent}:${chatEmpty ? "empty" : "sample"}`} agent={agent} onBusy={onBusy} onToast={onToast} now={now} startEmpty={chatEmpty} />
         </div>
       ) : (
         <div id="st-tabpanel" role="tabpanel" aria-labelledby={`st-tab-${tab}`} className="st-agent-body" tabIndex={0}>

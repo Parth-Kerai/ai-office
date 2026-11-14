@@ -4,7 +4,7 @@ import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { memo, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { HairStyle, PersonLook } from "@/lib/studio/cast";
-import { cheerStrength, type Motion, type Party } from "@/lib/studio/choreo";
+import { cheerStrength, cheersForOwnPart, type Motion, type Party } from "@/lib/studio/choreo";
 import { mixHex } from "@/lib/studio/clock";
 import type { Mood } from "@/lib/studio/live";
 import { Box, Cyl, Instances, StaticBatch, type Item, type V3 } from "./bits";
@@ -420,10 +420,12 @@ export interface PaperPersonProps {
   walk?: { m: Motion | null };
   /** The team's cheer for a finished job. Read every frame; when its count goes up, this person cheers. */
   party?: Party;
+  /** They are writing an answer in the chat: they type, but stopping is no reason to cheer. */
+  chatting?: boolean;
   onPick?: () => void;
 }
 
-export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention, act, walk, party, onPick }: PaperPersonProps) {
+export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention, act, walk, party, chatting = false, onPick }: PaperPersonProps) {
   const { look: season, still } = useEnv();
   const warm = season.warmClothes;
   const longSleeves = warm >= 0.3;
@@ -513,7 +515,7 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
   const seedN = look.top.charCodeAt(1) + look.hair.charCodeAt(2);
   const state = useRef({
     L: { ...ARM[build].rest }, R: { ...ARM[build].rest }, smile: 0.35, brow: 0, pitch: 0.03, yaw: 0, roll: 0,
-    blinkAt: 1.5 + (seedN % 30) / 10, blink: 0, lookUntil: 0, glanceAt: 4 + (seedN % 50) / 10, glance: 0, cheerSince: -100, partyN: party?.n ?? 0, lastMood: mood as Mood, t: (seedN % 70) / 10,
+    blinkAt: 1.5 + (seedN % 30) / 10, blink: 0, lookUntil: 0, glanceAt: 4 + (seedN % 50) / 10, glance: 0, cheerSince: -100, partyN: party?.n ?? 0, wasChatting: false, lastMood: mood as Mood, t: (seedN % 70) / 10,
     act: null as null | { kind: "sip" | "water"; since: number }, nextSip: 9 + (seedN % 23), nextWater: 30 + (seedN % 47),
     stand: 0, heading: 0, stride: 0, lastX: at[0], lastZ: at[2], wasNear: true,
   });
@@ -586,8 +588,9 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
       s.lastMood = mood;
       s.act = null;
       // Their own part is done: one short cheer. When the whole job has just finished, the cheer waits for the folder.
-      s.cheerSince = mood === "done" && !party?.held ? t : -100;
+      s.cheerSince = cheersForOwnPart(mood, party, s.wasChatting) ? t : -100;
     }
+    s.wasChatting = chatting;
     // The finished job's folder has been collected: everyone who is not busy cheers, once.
     if (party && party.n !== s.partyN) {
       s.partyN = party.n;

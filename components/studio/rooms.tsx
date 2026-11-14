@@ -9,8 +9,7 @@ import { useEnv } from "./env";
 import { Fern, Kokedama, Pot, TallPlant, VineRow } from "./Greenery";
 import {
   Chair, DeskPlant, Drawers, FloorLamp, MossPanel, PaperLantern, RoomShell, Screen, ServerRack, Sheet, Shelf, WorkDesk, wood, woodDark, woodLight,
-  type BackStyle, type LeftStyle,
-} from "./kit";
+  type BackStyle, type LeftStyle, JobsBoard } from "./kit";
 import { glassMat, tatamiMat } from "./mats";
 import { INK, glow, matte, paper } from "./paper";
 
@@ -505,7 +504,7 @@ export function ManagersOffice({ room, accent }: RoomProps) {
   return (
     <Base room={room} accent={accent} back="plaster" left="glass" deskW={2.2}>
       {/* the wall of live screens: jobs, cost, recent n8n runs (with Hana's light in its last line) */}
-      <Screen at={[-1.75, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="live-jobs" />
+      <JobsBoard at={[-1.75, 1.8, z0 + 0.03]} w={1.45} h={0.9} />
       <Screen at={[0, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="live-cost" />
       <Screen at={[1.75, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="live-runs" />
       <Box size={[5.0, 0.02, 0.03]} at={[0, 1.24, z0 + 0.05]} mat={glow("#cfe8a8", "lamp", 2)} cast={false} />

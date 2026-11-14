@@ -13,7 +13,7 @@ import { CAST } from "@/lib/studio/cast";
 import { keyLightDirection } from "@/lib/studio/clock";
 import { Building } from "./Building";
 import { Choreographer, type Walkers } from "./Choreo";
-import { EnvProvider, useEnv, type StudioEnv } from "./env";
+import { ActionsProvider, EnvProvider, useEnv, type SceneActions, type StudioEnv } from "./env";
 import { Garden } from "./Garden";
 import { drawLiveScreens } from "./liveScreens";
 import { INK, driveGlow } from "./paper";
@@ -269,13 +269,13 @@ const SkyOnce = memo(Sky);
 const GardenOnce = memo(Garden);
 
 /** All ten people. Each is redrawn only when their own state changes. */
-const People = memo(function People({ moods, attention, habit, walkers, party, onPickAgent }: { moods: Record<AgentId, Mood>; attention: Partial<Record<AgentId, number>>; habit: Habit | null; walkers: Walkers; party: Party; onPickAgent: (id: AgentId) => void }) {
+const People = memo(function People({ moods, attention, habit, walkers, party, chatting, onPickAgent }: { moods: Record<AgentId, Mood>; attention: Partial<Record<AgentId, number>>; habit: Habit | null; walkers: Walkers; party: Party; chatting: AgentId | null; onPickAgent: (id: AgentId) => void }) {
   const picks = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, () => onPickAgent(a.id)])) as Record<AgentId, () => void>, [onPickAgent]);
   const seats = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, seatOf(a.id)])) as Record<AgentId, [number, number, number]>, []);
   return (
     <>
       {AGENTS.map((a) => (
-        <PaperPerson key={a.id} at={seats[a.id]} look={CAST[a.id]} mood={moods[a.id]} attention={attention[a.id] ?? 0} act={habit?.id === a.id ? habit : undefined} walk={walkers[a.id]} party={party} onPick={picks[a.id]} />
+        <PaperPerson key={a.id} at={seats[a.id]} look={CAST[a.id]} mood={moods[a.id]} attention={attention[a.id] ?? 0} act={habit?.id === a.id ? habit : undefined} walk={walkers[a.id]} party={party} chatting={chatting === a.id} onPick={picks[a.id]} />
       ))}
     </>
   );
@@ -306,11 +306,15 @@ export interface StudioSceneProps {
   /** Changes when another job (or sample moment) is looked at: people and folders then jump into place. */
   jobKey: string;
   moods: Record<AgentId, Mood>;
+  /** Who is writing an answer in the chat right now. */
+  chatting: AgentId | null;
   attention: Partial<Record<AgentId, number>>;
   bonsaiGrowth: number;
   hanaAlert: HanaAlert;
   onPickAgent: (id: AgentId) => void;
   onPickRoom: (id: AgentId) => void;
+  /** The jobs board on a wall was clicked. */
+  onOpenBoard: () => void;
   onFps: (fps: number) => void;
   onFailed: (message: string) => void;
   anchors: RefObject<Record<string, HTMLElement | null>>;
@@ -322,6 +326,7 @@ export default function StudioScene(p: StudioSceneProps) {
   const party = useMemo(newParty, []);
   const finished = p.feed.job?.stage === "done";
   useLayoutEffect(() => partyOnJob(party, finished), [party, finished, p.jobKey]);
+  const actions = useMemo<SceneActions>(() => ({ openBoard: p.onOpenBoard }), [p.onOpenBoard]);
   // the wall screens are redrawn whenever what they show changes
   useEffect(() => drawLiveScreens(p.feed), [p.feed]);
   return (
@@ -336,6 +341,7 @@ export default function StudioScene(p: StudioSceneProps) {
         }}
         aria-label="3D view of the office: ten rooms around a courtyard garden."
       >
+        <ActionsProvider value={actions}>
         <EnvProvider value={p.env}>
           <PerspectiveCamera makeDefault fov={38} near={0.1} far={320} position={OVERVIEW.pos} />
           <CameraRig spot={p.spot} flightKey={p.flightKey} shiftPx={p.shiftPx} intro={p.intro} onIntroDone={p.onIntroDone} />
@@ -344,12 +350,13 @@ export default function StudioScene(p: StudioSceneProps) {
           <SkyOnce />
           <GardenOnce />
           <Building accents={ACCENTS} bonsaiGrowth={p.bonsaiGrowth} hanaAlert={p.hanaAlert} onPickRoom={p.onPickRoom} />
-          <People moods={p.moods} attention={p.attention} habit={p.habit} walkers={walkers} party={party} onPickAgent={p.onPickAgent} />
+          <People moods={p.moods} attention={p.attention} habit={p.habit} walkers={walkers} party={party} chatting={p.chatting} onPickAgent={p.onPickAgent} />
           <Choreographer jobKey={p.jobKey} holder={p.feed.holder} copy={p.feed.copy} waiting={p.feed.holder !== null && p.feed.waiting.includes(p.feed.holder)} finished={finished} walkers={walkers} party={party} />
           <AnchorSync els={p.anchors} walkers={walkers} />
           <AdaptiveSharpness />
           <FpsMeter onFps={p.onFps} />
         </EnvProvider>
+        </ActionsProvider>
       </Canvas>
     </SceneBoundary>
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHEER_SECONDS, cheerStrength, newParty, partyOnJob, partyOnRest, partyOnTake } from "@/lib/studio/choreo";
+import { CHEER_SECONDS, cheerStrength, cheersForOwnPart, newParty, partyOnJob, partyOnRest, partyOnTake } from "@/lib/studio/choreo";
 import { liveFeed, momentFeed } from "@/lib/studio/live";
 import { RUNS_ASKED, newRunsMemo, readRecentRuns, runLines, runState, sampleRuns, whenLabel } from "@/lib/studio/runs";
 import type { N8nExecution } from "@/lib/n8n-client";
@@ -187,6 +187,20 @@ describe("3D office: cheering", () => {
     // he carries it back, sits down, and the finished job stays on screen: no second cheer
     for (let frame = 0; frame < 3000; frame++) partyOnRest(party, true, frame > 600);
     expect(party).toEqual({ n: 1, held: false });
+  });
+
+  it("someone cheers for their own finished part, but not for an answer in the chat, and not before Sam has the finished folder", () => {
+    const party = newParty();
+    expect(cheersForOwnPart("done", party, false)).toBe(true);
+    expect(cheersForOwnPart("done", undefined, false)).toBe(true);
+    // they were only typing an answer in the chat, and their mood goes back to "done"
+    expect(cheersForOwnPart("done", party, true)).toBe(false);
+    expect(cheersForOwnPart("idle", party, false)).toBe(false);
+    expect(cheersForOwnPart("working", party, false)).toBe(false);
+    partyOnJob(party, true);
+    expect(cheersForOwnPart("done", party, false)).toBe(false);
+    partyOnTake(party, true, "sam", "sam");
+    expect(cheersForOwnPart("done", party, false)).toBe(true);
   });
 
   it("handing the job on during the work is not a reason for the whole team to cheer", () => {
