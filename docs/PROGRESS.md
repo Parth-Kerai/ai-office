@@ -444,7 +444,7 @@ The owner's words: "Back up the office database first. Clean up all jobs and cli
 - **Not touched**: Hana's 18 cards, 2 handoffs, 14 lessons and 21 markers (counted before and after, lessons compared), settings, models, `.env`, the agents, the code. Nothing was sent to n8n: the workflows the owner pushed for Smile Bright are still in their n8n, and Hana now lists them as "Not built by the office".
 - `stand-in.txt` in the owner's Downloads folder (left by a staged download test in C2) was deleted.
 
-### Phase C, step 3: Hana's panel, settings in Sam's cabinet, the 2D fallback (2026-11-14, waiting for the owner's feedback)
+### Phase C, step 3: Hana's panel, settings in Sam's cabinet, the 2D fallback (2026-11-14, approved by the owner)
 The owner's go-ahead: "Then go for C3. Same rule as before: never change how the real office builds automations."
 
 - **Hana's panel** (click Hana, or her light in the top bar). The 2D office's Hana panel in the 3D office's look, with the same wording and the same requests:
@@ -472,6 +472,14 @@ The owner's go-ahead: "Then go for C3. Same rule as before: never change how the
 - **Not checked**: any real Hana action that costs money or touches n8n (Diagnose, Fix, Test, Approve, Roll back, Teach in another language, Start redesign job): they were pressed on made-up cards only, and the server side is the unchanged code the 2D office uses. A real "Test keys" (it makes one small paid call) and a real "Import". Reading aloud by ear. A browser without WebGL (the rule is tested; it was not seen on screen). No production build.
 - **Phase C is complete with this step.** What is left is the owner's decision: whether the 3D office is finished, whether it becomes the default, and the merge into `main`.
 
+### Production build (2026-11-14, owner's request after approving C3)
+The owner's words: "Stop the dev server, run a production build, then restart the dev server. Fix anything only inside the 3D office folders. Run all tests and tell me the result. Do not merge yet."
+
+- The dev server was stopped. `npm run build` finished without an error or a warning (compiled, TypeScript passed, all 29 routes built). Nothing had to be fixed.
+- The built app was started for a few minutes (`npm run start`) and opened in the browser, reads only: the 3D office drew at 51 to 56 frames per second with no page errors; "Follow the job", "New job" with Maya's chat, Hana's panel, the settings, the sample job and a sample document all worked; the start page stayed in the 2D office (the default) and the 2D Settings page showed the Office view switch.
+- The built app was stopped and the dev server started again. 532 tests pass; typecheck clean.
+- Not merged. Still the owner's to decide: making the 3D office the default, and the merge into `main`.
+
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
@@ -481,4 +489,4 @@ The office is empty again (clean-up of 2026-11-14) and ready for a new job.
 
 Nothing is open in the 2D office.
 
-3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done; C3 waits for the owner's feedback. All three phases of the plan are built. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
+3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
