@@ -2,11 +2,12 @@
 
 import { OrbitControls, PerspectiveCamera } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Component, memo, useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import { Component, memo, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { AGENTS, type AgentId } from "@/config/agents";
 import { OVERVIEW, ROOM_BY_ID, introAt, labelOf, seatOf, type CameraSpot } from "@/lib/studio/building";
+import { newParty, partyOnJob, type Party } from "@/lib/studio/choreo";
 import type { SceneFeed } from "@/lib/studio/live";
 import { CAST } from "@/lib/studio/cast";
 import { keyLightDirection } from "@/lib/studio/clock";
@@ -268,13 +269,13 @@ const SkyOnce = memo(Sky);
 const GardenOnce = memo(Garden);
 
 /** All ten people. Each is redrawn only when their own state changes. */
-const People = memo(function People({ moods, attention, habit, walkers, onPickAgent }: { moods: Record<AgentId, Mood>; attention: Partial<Record<AgentId, number>>; habit: Habit | null; walkers: Walkers; onPickAgent: (id: AgentId) => void }) {
+const People = memo(function People({ moods, attention, habit, walkers, party, onPickAgent }: { moods: Record<AgentId, Mood>; attention: Partial<Record<AgentId, number>>; habit: Habit | null; walkers: Walkers; party: Party; onPickAgent: (id: AgentId) => void }) {
   const picks = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, () => onPickAgent(a.id)])) as Record<AgentId, () => void>, [onPickAgent]);
   const seats = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, seatOf(a.id)])) as Record<AgentId, [number, number, number]>, []);
   return (
     <>
       {AGENTS.map((a) => (
-        <PaperPerson key={a.id} at={seats[a.id]} look={CAST[a.id]} mood={moods[a.id]} attention={attention[a.id] ?? 0} act={habit?.id === a.id ? habit : undefined} walk={walkers[a.id]} onPick={picks[a.id]} />
+        <PaperPerson key={a.id} at={seats[a.id]} look={CAST[a.id]} mood={moods[a.id]} attention={attention[a.id] ?? 0} act={habit?.id === a.id ? habit : undefined} walk={walkers[a.id]} party={party} onPick={picks[a.id]} />
       ))}
     </>
   );
@@ -317,6 +318,10 @@ export interface StudioSceneProps {
 
 export default function StudioScene(p: StudioSceneProps) {
   const walkers = useMemo(() => Object.fromEntries(AGENTS.map((a) => [a.id, { m: null }])) as Walkers, []);
+  // The team's cheer for a finished job waits until Sam has collected the folder (see `Party`).
+  const party = useMemo(newParty, []);
+  const finished = p.feed.job?.stage === "done";
+  useLayoutEffect(() => partyOnJob(party, finished), [party, finished, p.jobKey]);
   // the wall screens are redrawn whenever what they show changes
   useEffect(() => drawLiveScreens(p.feed), [p.feed]);
   return (
@@ -339,8 +344,8 @@ export default function StudioScene(p: StudioSceneProps) {
           <SkyOnce />
           <GardenOnce />
           <Building accents={ACCENTS} bonsaiGrowth={p.bonsaiGrowth} hanaAlert={p.hanaAlert} onPickRoom={p.onPickRoom} />
-          <People moods={p.moods} attention={p.attention} habit={p.habit} walkers={walkers} onPickAgent={p.onPickAgent} />
-          <Choreographer jobKey={p.jobKey} holder={p.feed.holder} copy={p.feed.copy} waiting={p.feed.holder !== null && p.feed.waiting.includes(p.feed.holder)} walkers={walkers} />
+          <People moods={p.moods} attention={p.attention} habit={p.habit} walkers={walkers} party={party} onPickAgent={p.onPickAgent} />
+          <Choreographer jobKey={p.jobKey} holder={p.feed.holder} copy={p.feed.copy} waiting={p.feed.holder !== null && p.feed.waiting.includes(p.feed.holder)} finished={finished} walkers={walkers} party={party} />
           <AnchorSync els={p.anchors} walkers={walkers} />
           <AdaptiveSharpness />
           <FpsMeter onFps={p.onFps} />

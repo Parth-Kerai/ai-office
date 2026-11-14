@@ -4,7 +4,8 @@ import { routeLength, routeToDesk } from "./paths";
 
 /**
  * Fetching the job: when work is handed to someone, they stand up, walk to the desk of whoever has
- * the folder, take it, carry it back and sit down. Pure timing and geometry, so it is unit-tested.
+ * the folder, take it, carry it back and sit down. Also: when the team cheers.
+ * Pure timing and geometry, so it is unit-tested.
  */
 
 export const WALK_SPEED = 1.9; // metres per second: a brisk walk
@@ -12,6 +13,46 @@ export const HURRY_SPEED = 3.2; // when the real job is already further along
 const STAND = 0.7; // seconds to get up, and to sit down
 const TAKE = 1.2; // seconds at the other desk
 const TAKE_AT = 0.65; // the folder changes hands this long into the pause
+
+// ---------- cheering ----------
+
+/** A cheer lasts this long, then the arms come down and stay down. */
+export const CHEER_SECONDS = 3;
+const CHEER_FADE = 1;
+
+/** How strongly someone cheers `t` seconds after starting: full at first, fading out, and over for good after three seconds. */
+export function cheerStrength(t: number): number {
+  if (!(t >= 0) || t >= CHEER_SECONDS) return 0;
+  return Math.min(1, (CHEER_SECONDS - t) / CHEER_FADE);
+}
+
+/**
+ * The team's cheer for a finished job. It happens once, at the moment the last holder (Sam) takes
+ * the folder: not when the job's stage changes, and not again for as long as the job stays on screen.
+ * One shared object: the choreographer writes it, every person reads it each frame.
+ */
+export interface Party {
+  /** Goes up by one each time the team cheers. */
+  n: number;
+  /** The job has finished but its folder has not been collected yet: nobody cheers for their own part meanwhile. */
+  held: boolean;
+}
+export const newParty = (): Party => ({ n: 0, held: false });
+
+/** Another job came into focus, or the job in focus has just finished or been reopened. */
+export function partyOnJob(party: Party, finished: boolean): void {
+  party.held = finished;
+}
+/** Someone has just taken the folder from a desk. If that is the finished job's last holder, the team cheers. */
+export function partyOnTake(party: Party, finished: boolean, who: AgentId, holder: AgentId | null): void {
+  if (!finished || who !== holder) return;
+  party.n += 1;
+  party.held = false;
+}
+/** The folder already lies where it belongs (a finished job that was opened, or "reduce motion"): nothing to wait for, and no cheer. */
+export function partyOnRest(party: Party, finished: boolean, folderAtHolder: boolean): void {
+  if (!finished || folderAtHolder) party.held = false;
+}
 
 export interface FetchPlan {
   who: AgentId;

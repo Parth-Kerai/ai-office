@@ -4,7 +4,7 @@ import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { memo, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { HairStyle, PersonLook } from "@/lib/studio/cast";
-import type { Motion } from "@/lib/studio/choreo";
+import { cheerStrength, type Motion, type Party } from "@/lib/studio/choreo";
 import { mixHex } from "@/lib/studio/clock";
 import type { Mood } from "@/lib/studio/live";
 import { Box, Cyl, Instances, StaticBatch, type Item, type V3 } from "./bits";
@@ -380,10 +380,12 @@ const ARM: Record<Build, Record<PoseName, Arm>> = {
     water: { p: -0.92, e: -1.24, t: 0.9, r: 0.59, h: 0.2 },
   },
 };
+/** The face while cheering: a wide smile, brows up, the head a little back. It relaxes into the calmer "done" face when the cheer is over. */
+const FACE_CHEER = { headPitch: -0.06, headRoll: 0.05, smile: 1, brow: 0.5 };
 const FACE: Record<Mood, { headPitch: number; headRoll: number; smile: number; brow: number }> = {
   idle: { headPitch: 0.03, headRoll: 0, smile: 0.35, brow: 0 },
   working: { headPitch: 0.17, headRoll: 0, smile: 0.15, brow: -0.1 },
-  done: { headPitch: -0.06, headRoll: 0.05, smile: 1, brow: 0.5 },
+  done: { headPitch: 0, headRoll: 0.02, smile: 0.7, brow: 0.2 },
   problem: { headPitch: 0.1, headRoll: -0.1, smile: -0.6, brow: -1 },
 };
 /** Where the cup and the little watering can stand on the desk, measured from the seat. */
@@ -416,10 +418,12 @@ export interface PaperPersonProps {
   act?: { kind: "sip" | "water"; n: number };
   /** While the person is away from the desk, `walk.m` says where they are. Read every frame; null means seated. */
   walk?: { m: Motion | null };
+  /** The team's cheer for a finished job. Read every frame; when its count goes up, this person cheers. */
+  party?: Party;
   onPick?: () => void;
 }
 
-export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention, act, walk, onPick }: PaperPersonProps) {
+export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention, act, walk, party, onPick }: PaperPersonProps) {
   const { look: season, still } = useEnv();
   const warm = season.warmClothes;
   const longSleeves = warm >= 0.3;
@@ -509,7 +513,7 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
   const seedN = look.top.charCodeAt(1) + look.hair.charCodeAt(2);
   const state = useRef({
     L: { ...ARM[build].rest }, R: { ...ARM[build].rest }, smile: 0.35, brow: 0, pitch: 0.03, yaw: 0, roll: 0,
-    blinkAt: 1.5 + (seedN % 30) / 10, blink: 0, lookUntil: 0, glanceAt: 4 + (seedN % 50) / 10, glance: 0, moodSince: 0, lastMood: mood as Mood, t: (seedN % 70) / 10,
+    blinkAt: 1.5 + (seedN % 30) / 10, blink: 0, lookUntil: 0, glanceAt: 4 + (seedN % 50) / 10, glance: 0, cheerSince: -100, partyN: party?.n ?? 0, lastMood: mood as Mood, t: (seedN % 70) / 10,
     act: null as null | { kind: "sip" | "water"; since: number }, nextSip: 9 + (seedN % 23), nextWater: 30 + (seedN % 47),
     stand: 0, heading: 0, stride: 0, lastX: at[0], lastZ: at[2], wasNear: true,
   });
@@ -580,8 +584,17 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
     }
     if (s.lastMood !== mood) {
       s.lastMood = mood;
-      s.moodSince = t;
       s.act = null;
+      // Their own part is done: one short cheer. When the whole job has just finished, the cheer waits for the folder.
+      s.cheerSince = mood === "done" && !party?.held ? t : -100;
+    }
+    // The finished job's folder has been collected: everyone who is not busy cheers, once.
+    if (party && party.n !== s.partyN) {
+      s.partyN = party.n;
+      if (mood !== "working" && mood !== "problem") {
+        s.cheerSince = t;
+        s.act = null; // the tea can wait
+      }
     }
     const looking = t < s.lookUntil;
     const k = 1 - Math.exp(-dt * (still ? 60 : 6));
@@ -590,12 +603,12 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
     // ----- what each arm is doing -----
     let right: Arm = mood === "working" ? P.type : mood === "problem" ? P.chin : P.rest;
     let left: Arm = mood === "working" ? P.type : P.rest;
-    const cheer = mood === "done" && !still ? Math.max(0, 1 - (t - s.moodSince) / 2.4) : 0;
+    const cheer = still || away ? 0 : cheerStrength(t - s.cheerSince);
     if (cheer > 0) right = left = P.cheer;
     let hold = 0; // 0 = the cup / can stands on the desk, 1 = it is in the hand
     let tilt = 0;
     if (away) s.act = null;
-    if (mood === "idle" && near && !still && !s.act && !mv) {
+    if (mood === "idle" && near && !still && !s.act && !mv && cheer === 0) {
       if (t > s.nextSip) s.act = { kind: "sip", since: t };
       else if (t > s.nextWater) s.act = { kind: "water", since: t };
     }
@@ -660,7 +673,7 @@ export const PaperPerson = memo(function PaperPerson({ at, look, mood, attention
     }
 
     // ----- head and face -----
-    const target = FACE[mood];
+    const target = cheer > 0 ? FACE_CHEER : FACE[mood];
     const sipping = s.act?.kind === "sip" && tilt > 0.2;
     s.smile += ((looking ? Math.max(0.9, target.smile) : target.smile) - s.smile) * k;
     s.brow += ((looking ? 0.6 : target.brow) - s.brow) * k;

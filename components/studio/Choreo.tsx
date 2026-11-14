@@ -4,7 +4,7 @@ import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { AgentId } from "@/config/agents";
-import { HURRY_SPEED, WALK_SPEED, motionAt, planFetch, type FetchPlan, type Motion } from "@/lib/studio/choreo";
+import { HURRY_SPEED, WALK_SPEED, motionAt, partyOnRest, partyOnTake, planFetch, type FetchPlan, type Motion, type Party } from "@/lib/studio/choreo";
 import { folderSpot } from "@/lib/studio/paths";
 import { useEnv } from "./env";
 import { INK, paper } from "./paper";
@@ -19,7 +19,10 @@ interface Token {
   t: number;
   /** The real job moved on while someone was still walking: the next one hurries. */
   behind: boolean;
+  /** The walker of the current plan has picked the folder up. */
+  taken: boolean;
 }
+const newToken = (): Token => ({ at: null, plan: null, t: 0, behind: false, taken: false });
 
 /** A soft round glow for the folder. */
 function haloTexture(): THREE.CanvasTexture {
@@ -41,8 +44,9 @@ function haloTexture(): THREE.CanvasTexture {
  * Moves the job through the office. The job is a glowing folder: it lies on the desk of whoever has
  * the job, and when the job is handed on, the next person walks over, takes it and carries it back.
  * `holder` and `copy` come from the feed (real data or sample); this only decides how to show the change.
+ * It also tells the team when to cheer for a finished job: at the moment Sam takes the folder.
  */
-export function Choreographer({ jobKey, holder, copy, waiting, walkers }: {
+export function Choreographer({ jobKey, holder, copy, waiting, finished, walkers, party }: {
   /** Changes when another job is looked at: then everything jumps into place without walking. */
   jobKey: string;
   holder: AgentId | null;
@@ -50,12 +54,15 @@ export function Choreographer({ jobKey, holder, copy, waiting, walkers }: {
   copy: AgentId | null;
   /** The holder is waiting for the owner: the folder pulses. */
   waiting: boolean;
+  /** The job in focus is done. */
+  finished: boolean;
   walkers: Walkers;
+  party: Party;
 }) {
   const { still } = useEnv();
   const main = useRef<THREE.Group>(null);
   const second = useRef<THREE.Group>(null);
-  const state = useRef({ key: "", main: { at: null, plan: null, t: 0, behind: false } as Token, copy: { at: null, plan: null, t: 0, behind: false } as Token });
+  const state = useRef({ key: "", main: newToken(), copy: newToken() });
   const halo = useMemo(haloTexture, []);
   const glowMat = useMemo(() => new THREE.MeshStandardMaterial({ color: "#f2a51c", emissive: "#ff8f0a", emissiveIntensity: 0.6, roughness: 0.6 }), []);
   const paleMat = useMemo(() => new THREE.MeshStandardMaterial({ color: "#f6e7c4", emissive: "#ffe2a0", emissiveIntensity: 0.7, roughness: 0.7 }), []);
@@ -68,7 +75,7 @@ export function Choreographer({ jobKey, holder, copy, waiting, walkers }: {
     const jump = s.key !== jobKey;
     s.key = jobKey;
 
-    const step = (token: Token, target: AgentId | null, spawnAt: AgentId | null, obj: THREE.Group | null) => {
+    const step = (token: Token, target: AgentId | null, spawnAt: AgentId | null, obj: THREE.Group | null, onTake?: (who: AgentId) => void) => {
       // A new job, no job, a first appearance, or "reduce motion": straight into place.
       if (jump || target === null || still || (token.at === null && spawnAt === null)) {
         if (token.plan) walkers[token.plan.who].m = null;
@@ -82,6 +89,10 @@ export function Choreographer({ jobKey, holder, copy, waiting, walkers }: {
         token.t += dt;
         const m = motionAt(token.plan, token.t);
         if (target !== token.plan.who) token.behind = true;
+        if (m.carrying && !token.taken) {
+          token.taken = true;
+          onTake?.(token.plan.who);
+        }
         if (m.phase === "done") {
           walkers[token.plan.who].m = null;
           token.at = token.plan.who;
@@ -92,6 +103,7 @@ export function Choreographer({ jobKey, holder, copy, waiting, walkers }: {
         token.plan = planFetch(target, token.at, token.behind ? HURRY_SPEED : WALK_SPEED);
         token.t = 0;
         token.behind = false;
+        token.taken = false;
       }
       if (!obj) return;
       obj.visible = token.at !== null;
@@ -110,7 +122,8 @@ export function Choreographer({ jobKey, holder, copy, waiting, walkers }: {
       }
     };
 
-    step(s.main, holder, null, main.current);
+    step(s.main, holder, null, main.current, (who) => partyOnTake(party, finished, who, holder));
+    partyOnRest(party, finished, s.main.at === holder && !s.main.plan);
     // The copy is made on the desk the original lies on at that moment.
     step(s.copy, copy, s.main.at ?? holder, second.current);
     if (second.current && s.copy.at && !s.copy.plan && s.copy.at === s.main.at && !s.main.plan) {

@@ -504,10 +504,10 @@ export function ManagersOffice({ room, accent }: RoomProps) {
   const z1 = room.d / 2;
   return (
     <Base room={room} accent={accent} back="plaster" left="glass" deskW={2.2}>
-      {/* the wall of live screens: jobs, cost, recent runs */}
+      {/* the wall of live screens: jobs, cost, recent n8n runs (with Hana's light in its last line) */}
       <Screen at={[-1.75, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="live-jobs" />
       <Screen at={[0, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="live-cost" />
-      <Screen at={[1.75, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="live-watch" />
+      <Screen at={[1.75, 1.8, z0 + 0.03]} w={1.45} h={0.9} kind="live-runs" />
       <Box size={[5.0, 0.02, 0.03]} at={[0, 1.24, z0 + 0.05]} mat={glow("#cfe8a8", "lamp", 2)} cast={false} />
       <VineRow from={[-2.4, 2.4, z0 + 0.08]} to={[2.4, 2.4, z0 + 0.08]} count={6} seed={81} min={0.12} max={0.3} />
 
@@ -532,7 +532,8 @@ export function ManagersOffice({ room, accent }: RoomProps) {
       {/* cushions for visitors */}
       <Box size={[0.5, 0.07, 0.5]} at={[0.7, 0.04, 1.75]} rot={[0, 0.2, 0]} mat={paper(INK.sakuraDeep, { folded: true })} />
       <Box size={[0.5, 0.07, 0.5]} at={[1.5, 0.04, 2.0]} rot={[0, -0.3, 0]} mat={paper(INK.indigo, { folded: true })} />
-      <TallPlant at={[2.45, 0, -2.35]} height={1.6} seed={83} potColor={INK.indigo} />
+      {/* kept low, so it does not stand in front of the runs screen */}
+      <TallPlant at={[2.45, 0, -2.35]} height={1.0} seed={83} potColor={INK.indigo} />
       {/* her clipboard */}
       <OnDesk room={room}>
         <group position={[-0.55, 0, 0.0]} rotation={[0, 0.3, 0]}>
@@ -620,7 +621,7 @@ export function RepairWorkshop({ room, accent, alert }: RoomProps & { alert: Han
           <Box size={[0.05, 0.36, 0.02]} at={[0.86, -0.2, 0.04]} mat={steel} />
         </group>
         <Screen at={[1.75, 1.95, z0 + 0.03]} w={0.85} h={0.53} kind="live-watch" />
-        <Screen at={[1.75, 1.32, z0 + 0.03]} w={0.85} h={0.53} kind="live-team" />
+        <Screen at={[1.75, 1.32, z0 + 0.03]} w={0.85} h={0.53} kind="live-runs" />
         {/* the room's status light: green, amber or red with Hana's open problems */}
         <Box size={[room.w - 0.6, 0.035, 0.03]} at={[0, 0.56, z0 + 0.05]} mat={status} cast={false} />
         <Box size={[1.78, 0.02, 0.03]} at={[room.seat[0], 0.65, room.seat[1] + 1.03]} mat={status} cast={false} />

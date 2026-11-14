@@ -1,15 +1,16 @@
 import * as THREE from "three";
 import { AGENTS } from "@/config/agents";
 import type { SceneFeed } from "@/lib/studio/live";
+import { RUN_STATE_LABEL, whenLabel, type RunState } from "@/lib/studio/runs";
 
 /**
  * The wall screens that show what is really going on: the jobs, the cost of the job in focus,
- * Hana's watch over n8n, the steps Kai has built, and what everyone is doing.
+ * Hana's watch over n8n, the newest n8n runs, the steps Kai has built, and what everyone is doing.
  * Each is a small picture drawn in code and redrawn whenever the feed changes.
  */
 
-export type LiveKind = "live-jobs" | "live-cost" | "live-watch" | "live-nodes" | "live-team";
-export const LIVE_KINDS: LiveKind[] = ["live-jobs", "live-cost", "live-watch", "live-nodes", "live-team"];
+export type LiveKind = "live-jobs" | "live-cost" | "live-watch" | "live-runs" | "live-nodes" | "live-team";
+export const LIVE_KINDS: LiveKind[] = ["live-jobs", "live-cost", "live-watch", "live-runs", "live-nodes", "live-team"];
 
 interface Screen {
   canvas: HTMLCanvasElement;
@@ -71,13 +72,14 @@ const fit = (g: CanvasRenderingContext2D, text: string, max: number) => {
   return t.trimEnd() + "…";
 };
 const money = (n: number) => `$${n.toFixed(2)}`;
+const hanaCounts = (h: SceneFeed["hana"]) => `${h.red} live · ${h.amber} ${h.amber === 1 ? "warning" : "warnings"}`;
 function clock(iso: string | null): string {
   if (!iso) return "not yet";
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "not yet" : new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Sydney", hour: "numeric", minute: "2-digit", hour12: true }).format(d).toLowerCase();
 }
 
-/** Redraws every live screen from the feed. Cheap: five small pictures, only when something changed. */
+/** Redraws every live screen from the feed. Cheap: six small pictures, only when something changed. */
 export function drawLiveScreens(feed: SceneFeed): void {
   const tag = feed.mode === "live" ? "live" : "sample";
 
@@ -147,7 +149,7 @@ export function drawLiveScreens(feed: SceneFeed): void {
   g.fill();
   g.fillStyle = INK.text;
   g.font = `600 24px ${FONT}`;
-  g.fillText(feed.hana.alert === "clear" ? "All clear" : `${feed.hana.red} live · ${feed.hana.amber} warnings`, 70, 104);
+  g.fillText(feed.hana.alert === "clear" ? "All clear" : hanaCounts(feed.hana), 70, 104);
   g.fillStyle = INK.dim;
   g.font = `500 16px ${FONT}`;
   g.fillText(`Last check: ${clock(feed.hana.lastCheck)}${feed.hana.watching ? ` · ${feed.hana.watching} office workflows` : ""}`, 22, 140);
@@ -163,6 +165,53 @@ export function drawLiveScreens(feed: SceneFeed): void {
   if (feed.hana.lines.length === 0) {
     g.fillStyle = INK.dim;
     g.fillText("No open problems in your workflows.", 22, 178);
+  }
+
+  // ----- the newest runs in n8n, with Hana's light underneath -----
+  g = begin("live-runs", "Recent n8n runs", tag);
+  const now = new Date();
+  const stateInk: Record<RunState, string> = { ok: INK.green, failed: INK.red, running: INK.gold, waiting: INK.gold, stopped: INK.dim, unknown: INK.dim };
+  feed.n8nRuns.list.slice(0, 6).forEach((run, i) => {
+    const y = 86 + i * 31;
+    g.fillStyle = stateInk[run.state];
+    g.beginPath();
+    g.arc(31, y - 5, 6, 0, Math.PI * 2);
+    g.fill();
+    // on the right: what n8n says about the run, and when it started
+    g.font = `500 14px ${FONT}`;
+    g.textAlign = "right";
+    g.fillStyle = run.state === "failed" ? INK.red : INK.dim;
+    const side = `${RUN_STATE_LABEL[run.state]}${run.manual ? " (by hand)" : ""} · ${whenLabel(run.startedAt, now)}`;
+    g.fillText(side, W - 22, y);
+    const sideW = g.measureText(side).width;
+    g.textAlign = "left";
+    g.fillStyle = INK.text;
+    g.font = `500 16px ${FONT}`;
+    g.fillText(fit(g, run.workflow, W - 22 - sideW - 14 - 48), 48, y);
+  });
+  if (feed.n8nRuns.list.length === 0) {
+    g.fillStyle = INK.dim;
+    g.font = `500 20px ${FONT}`;
+    g.fillText(feed.n8nRuns.note ? "The runs could not be read." : feed.mode === "live" ? "No runs in your n8n yet." : "No runs.", 22, 110);
+    if (feed.n8nRuns.note) {
+      g.font = `500 15px ${FONT}`;
+      g.fillText(fit(g, feed.n8nRuns.note, W - 44), 22, 140);
+    }
+  }
+  g.fillStyle = INK.line;
+  g.fillRect(22, H - 40, W - 44, 2);
+  if (feed.n8nRuns.note && feed.n8nRuns.list.length > 0) {
+    g.fillStyle = INK.red;
+    g.font = `500 14px ${FONT}`;
+    g.fillText(fit(g, `Not up to date: ${feed.n8nRuns.note}`, W - 44), 22, H - 16);
+  } else {
+    g.fillStyle = colour;
+    g.beginPath();
+    g.arc(30, H - 21, 6, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = INK.dim;
+    g.font = `500 14px ${FONT}`;
+    g.fillText(fit(g, `Hana: ${feed.hana.alert === "clear" ? "all clear" : hanaCounts(feed.hana)} · last check ${clock(feed.hana.lastCheck)}`, W - 70), 46, H - 16);
   }
 
   // ----- the steps Kai has built -----

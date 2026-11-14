@@ -12,6 +12,7 @@ import {
 import {
   MOMENTS, MOMENT_LABEL, REPLAY_SECONDS, defaultJobId, liveFeed, momentFeed, replayFeed, type HanaAlert, type HanaLike, type Moment, type Mood, type SceneFeed,
 } from "@/lib/studio/live";
+import { NO_RUNS, sampleRuns, type RunLine, type RunsFeed } from "@/lib/studio/runs";
 import { AgentCard, type ConfirmAsk, type RealWork, type ToastKind } from "./AgentCard";
 import type { StudioEnv } from "./env";
 import { CommandPalette, ConfirmDialog, HelpPanel, type PaletteItem } from "./Overlays";
@@ -84,6 +85,7 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
   const [jobPick, setJobPick] = useState<string | null>(null);
   const [live, setLive] = useState<LiveState | null>(null);
   const [hana, setHana] = useState<HanaLike | null>(null);
+  const [n8nRuns, setN8nRuns] = useState<RunsFeed>(NO_RUNS);
   const [moodPick, setMoodPick] = useState<Partial<Record<AgentId, Mood>>>({});
   const [busy, setBusy] = useState<AgentId | null>(null);
   const [hanaPick, setHanaPick] = useState<HanaAlert | null>(null);
@@ -194,6 +196,34 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
     };
   }, []);
 
+  // The newest runs in n8n, for the wall screens: asked once a minute while the real office is on screen. Read-only.
+  useEffect(() => {
+    if (mode !== "live") return;
+    let alive = true;
+    const load = async () => {
+      if (document.hidden) return; // nobody is looking: no call to n8n
+      let note = "The office did not answer.";
+      try {
+        const res = await fetch("/api/studio/n8n-runs");
+        const body = (await res.json()) as { runs?: RunLine[]; error?: string };
+        if (!alive) return;
+        if (res.ok && Array.isArray(body.runs)) return void setN8nRuns({ list: body.runs, note: null });
+        note = body.error ?? "n8n did not answer.";
+      } catch {
+        /* offline: keep the last list, and say so */
+      }
+      if (alive) setN8nRuns((cur) => ({ list: cur.list, note }));
+    };
+    load();
+    const t = setInterval(load, 60_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [mode]);
+  // Sample: made-up runs, with times counted back from the moment the page opened.
+  const sampleRunsFeed = useMemo(() => sampleRuns(Date.now()), []);
+
   // The job in focus: its state now, and every change the team reports while it works.
   useEffect(() => {
     setLive(null);
@@ -239,10 +269,10 @@ export function StudioPreview({ clients, runs, stepsByJob }: { clients: LiteClie
   // The sample job's clock ticks twice a second, but the scene only changes when it reaches a new step.
   const replayStep = replay && mode === "sample" ? replayFeed(replay.seconds).step : null;
   const base = useMemo<SceneFeed>(() => {
-    if (mode === "live") return liveFeed({ clients, runs, jobId, live, hana, nodes: jobId ? stepsByJob[jobId] : [] });
-    return replay ? replayFeed(replay.seconds) : momentFeed(moment);
+    if (mode === "live") return liveFeed({ clients, runs, jobId, live, hana, nodes: jobId ? stepsByJob[jobId] : [], n8nRuns });
+    return { ...(replay ? replayFeed(replay.seconds) : momentFeed(moment)), n8nRuns: sampleRunsFeed };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, clients, runs, jobId, live, hana, stepsByJob, replayStep, replay?.run, moment]);
+  }, [mode, clients, runs, jobId, live, hana, n8nRuns, sampleRunsFeed, stepsByJob, replayStep, replay?.run, moment]);
   const feed = useMemo<SceneFeed>(() => {
     if (!busy && (mode === "live" || (!Object.keys(moodPick).length && !hanaPick))) return base;
     const moods = { ...base.moods };

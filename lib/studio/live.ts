@@ -1,11 +1,13 @@
 import { AGENTS, AGENT_BY_ID, JOB_STAGES, STAGE_LABEL, type AgentId, type AgentStatus, type JobStage } from "@/config/agents";
 import { deriveStatuses } from "@/lib/agent-status";
+import { NO_RUNS, type RunsFeed } from "./runs";
 
 /**
  * Turns the office's real data into what the 3D scene shows. Pure (no browser, no three.js), so it is tested.
  *
  * It only READS what the 2D office already reads: the job list, the agents' runs, a job's live state
- * and Hana's overview. Nothing here changes a job, calls an AI model or talks to n8n.
+ * and Hana's overview, plus the list of recent n8n runs the owner asked for (`runs.ts`).
+ * Nothing here changes a job, calls an AI model or talks to n8n.
  * The same "feed" shape is also produced for the sample moments and the sample job replay,
  * so sample and live data drive the scene through exactly the same code.
  */
@@ -32,6 +34,8 @@ export interface SceneFeed {
   jobs: Array<{ title: string; client: string; stageLabel: string; progress: number; done: boolean; active: boolean }>;
   /** Names of the steps Kai has built, for the big screen in his workshop. */
   nodes: string[];
+  /** The newest runs in the owner's n8n, for the "Recent n8n runs" screens. */
+  n8nRuns: RunsFeed;
 }
 
 const everyone = <T,>(value: (id: AgentId) => T) => Object.fromEntries(AGENTS.map((a) => [a.id, value(a.id)])) as Record<AgentId, T>;
@@ -111,6 +115,7 @@ export function liveFeed(input: {
   live: LiveLike | null;
   hana: HanaLike | null;
   nodes?: string[];
+  n8nRuns?: RunsFeed;
 }): SceneFeed {
   const all = input.clients.flatMap((c) => c.jobs.map((job) => ({ job, client: c.name })));
   const current = all.find((x) => x.job.id === input.jobId) ?? null;
@@ -156,6 +161,7 @@ export function liveFeed(input: {
     hasWork: [...new Set<AgentId>([...jobRuns.map((r) => r.agent_id).filter((id): id is AgentId => id in AGENT_BY_ID), "hana"])],
     hana, jobs,
     nodes: input.nodes ?? [],
+    n8nRuns: input.n8nRuns ?? NO_RUNS,
   };
 }
 
@@ -194,6 +200,7 @@ function sampleFeed(part: {
     },
     jobs: part.stage === null ? [] : SAMPLE_JOBS(part.stage),
     nodes: part.nodes ? SAMPLE_NODES : [],
+    n8nRuns: NO_RUNS, // the page adds made-up runs with times counted back from now (`sampleRuns`)
   };
 }
 

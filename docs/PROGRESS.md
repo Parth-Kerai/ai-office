@@ -346,6 +346,25 @@ The owner approved Phase A ("Go for Phase B as planned. Stop for my feedback whe
 - **Not checked**: a real job running in Live on screen (the office is empty and a job costs money), so the moment-by-moment updates from the stream were not seen with real data. Walking was looked at in single pictures, not as video. No production build (the app was running in the same folder). Sam on his stairs was not looked at up close.
 - **Known rough edges**: when a job finishes, the team cheers while Sam is still walking over to collect the folder; with a finished job in focus all nine cheer for as long as it is in focus; the passage beside the reception is narrow, so a walker passes close to the posts.
 
+### Phase B follow-up: the owner's three answers (2026-11-14)
+The owner's feedback on Phase B: (1) yes to the real, read-only "recent n8n runs" list; (2) walking speed and folder glow stay as they are; (3) fix the two cheering rough edges. Then the size estimate for Phase C.
+
+- **Recent n8n runs on the wall screens.** A new screen, "Recent n8n runs": the six newest runs in the owner's n8n, each with a coloured dot, the workflow's name, what n8n says about the run (ok, failed, running, waiting, stopped, unknown; "by hand" for a run started in the editor) and when it started (the time for today's runs in Sydney, the date for older ones). Its last line keeps Hana's light, counts and last check. It hangs as the third screen on Sam's wall and as the lower screen in Hana's workshop; Hana's own "n8n watch" screen stays in her workshop and in Kai's.
+  - **How it reads** (`lib/studio/runs.ts`, `app/api/studio/n8n-runs/route.ts`): one new address in the app, `GET /api/studio/n8n-runs`. It uses two reads the n8n client already had: the run list (10 runs, without the runs' data) and, for the names, the workflow list (read again after ten minutes, or after a minute when a run belongs to a workflow not seen before). `lib/n8n-client.ts` was not changed. The answer is kept for 30 seconds, so several open tabs share one call; the page asks once a minute, only in Live and only while the tab is visible. Requests from another website are refused.
+  - If n8n cannot be read, the screen says so in plain words and keeps the last list. In Sample the screen shows made-up runs.
+  - Sam's tall plant was made lower: it stood in front of the right edge of this screen.
+  - Also corrected on the screens: "1 warnings" now reads "1 warning".
+- **Cheering.**
+  - Before: when a job reached "done", the people whose part had just finished cheered at once, while Sam was still on his way; and anyone marked "done" kept the wide cheering face for as long as the job was on screen (and some raised their arms for a moment each time the page was opened on a finished job).
+  - Now: nobody cheers when the stage changes. The team cheers once, at the moment Sam takes the folder from the last desk: everyone who is not working or stuck on a problem, Hana included. Sam has his hands full and smiles. The cheer lasts 3 seconds (2 at full strength, 1 fading), then arms come down and the face relaxes into a calmer happy look. It never repeats while the job stays on screen, and opening a job that is already finished starts no cheer.
+  - During a job nothing changed: each person still gives one short cheer when their own part is done.
+  - Code: `Party`, `cheerStrength` and three small rules in `lib/studio/choreo.ts` (pure, tested); `Choreo.tsx` reports the moment the folder is taken; `PaperPerson.tsx` reads it.
+- **Checked**: 452 tests pass (14 new in `tests/studio-runs.test.ts`: what a run's status means, the lines carry no run data, how often n8n is asked, paging, an n8n error, the time labels, the cheer's length, the cheer waiting for Sam, no cheer on opening a finished job). Typecheck clean.
+  - Live, read-only, against the owner's n8n: the new address returned the 10 newest real runs with the right names and Sydney times; a second call was answered from the kept answer; a request with another website's origin got HTTP 403.
+  - Pictures (Edge, this laptop's Intel UHD graphics), in `previews/3d-office/phaseB-followup/` (9, kept out of git): the runs screen with real data in Sam's office, the sample runs in Hana's workshop at night, and the finish of the sample job in close-up: Priya calm while the finished folder still lies on her desk, Sam taking it, Priya and Hana cheering a second later, Priya calm again five seconds after that, and a finished job opened directly with nobody cheering.
+  - Speed unchanged: whole floor 38 to 43 frames per second while the sample job runs (1600x900), Sam's office 49.
+- **Not checked**: a failed or a running real run on the screen (the owner's ten newest runs were all "ok"; those states were seen with the sample runs only). The cheer was looked at in pictures taken every half second, not as video, and in the sample job, not with a real job finishing in Live. No production build (the app was running in the same folder).
+
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
@@ -355,4 +374,4 @@ The office is empty and ready for a first new job.
 
 Nothing is open.
 
-3D office: Phase B (live data and movement) is done on branch `3d-office` and waits for the owner's feedback. After that, Phase C (chat, jobs, settings and approvals inside the office).
+3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Next is Phase C (chat, jobs, settings and approvals inside the office): the size estimate was given to the owner on 2026-11-14; start only on the owner's go-ahead.
