@@ -585,3 +585,8 @@ section.st-jobbar-folded { width: auto; padding: 0; }
 .st-md .st-md-table table { display: table; min-width: 560px; margin: 0; }
 .st-agent-body .st-md .st-md-table table { display: table; overflow: visible; }
 .st-md-table td, .st-md-table th { vertical-align: top; }
+/* while the team works the bar is only as wide as its words */
+section.st-jobbar-slim { width: auto; max-width: 100%; padding: var(--st-2) var(--st-4); }
+/* top bar on narrower screens: the decoration goes first, the job's facts stay */
+@media (max-width: 1700px) { .st-pill-time { display: none; } }
+@media (max-width: 1500px) { .st-pill-job { max-width: 19ch; } .st-pill-cap { display: none; } }

@@ -277,7 +277,7 @@ export function JobBar({ job, live, liveMessage, panelAgent, onChanged, onOpenAg
 
   if (!body) return null;
   return (
-    <section className={`st-jobbar st-card ${tone ? `st-jobbar-${tone}` : ""} ${folded && need.kind === "done" ? "st-jobbar-folded" : ""}`} aria-label="What the job needs from you" data-need={need.kind}>
+    <section className={`st-jobbar st-card ${tone ? `st-jobbar-${tone}` : ""} ${folded && need.kind === "done" ? "st-jobbar-folded" : ""} ${need.kind === "running" || need.kind === "loading" ? "st-jobbar-slim" : ""}`} aria-label="What the job needs from you" data-need={need.kind}>
       {error && (
         <p className="st-jobbar-error" role="alert">
           {error}

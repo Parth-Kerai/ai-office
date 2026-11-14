@@ -401,13 +401,48 @@ The owner's words: "the camera follows whoever picks up the job folder, a toggle
 - **Not checked**: following a real job while it runs (seen with the sample job, and with the owner's finished job, where the camera rests on Sam); as video (timed pictures only).
 - **Found while checking**: the real office is no longer empty. It has one finished job of the owner's own (made after the C1 report). Nothing in it was touched.
 
+### Phase C, step 2: the real documents and every button (2026-11-14, waiting for the owner's feedback)
+The owner's go-ahead: "Then go ahead with C2. Same rule: never change how the real office builds automations. Stop for my feedback when done."
+
+- **Nothing outside the 3D office changed.** Changed or new: `components/studio/`, `lib/studio/`, `app/preview/office/`, and the 3D office's own tests. No route, no agent, no pipeline file, no n8n code, no database code.
+- **The job bar** (above the row of faces, in Live, while the team has the job). It is the 2D office's bottom bar, with the same wording, the same order of checks and the same requests:
+  - the team's newest progress line while they work;
+  - "Lena's architecture is ready": View architecture, Request changes (a text box opens), Approve;
+  - "Kai and Rosa didn't agree after N rounds": View Rosa's issues, Give Kai guidance, Deliver as is;
+  - an agent's question with an answer box; "Paused" with "Raise cap to $X and continue"; a problem with Details and Try again; "The team isn't working right now" with Continue the job;
+  - a finished job: Download package, Proposal PDF, Push to my n8n / Pushed, Test run, Job log & costs. It can be hidden, and folds away by itself while a panel is open.
+  - While Maya has the job it only points to her chat (C1), where the brief is approved.
+- **The agents' panels (Live)**:
+  - "Latest output": the agent's real summary and document, with a Document / JSON switch when both exist; a problem is shown in red. Tables scroll sideways; Lena's diagram is drawn.
+  - Kai: "Your n8n" with Push to my n8n (Push again asks first), the links to the workflow and the error workflow. Rosa: "Test run in n8n" with Upload [TEST] copy / Replace, the three steps, each test with PASS / FAIL / NOT RUN and Send or Check result, "Still to do by hand", and what the app changed. Leo: Preview, Redo proposal, Export as PDF. Sam: Download package, cost by agent, the job log.
+  - "History": every run with its time, summary, problem, tokens and cost.
+  - A new button in the panel's corner makes the panel wide, for reading.
+- **Where the documents come from.** The page reads the runs of one job with the office's own `listRuns` (the 2D page reads the same rows for all jobs at once). The job is named in the address (`?job=<id>`); the address follows the job in focus, so a reload comes back to the same job.
+- **Top bar**: New job, cost and stage now come before the client's name, long names are cut, and on narrower screens the time pill goes first, so the buttons are never pushed out.
+- **Code**: `lib/studio/work.ts` (pure, tested: what a job needs from the owner, an agent's latest work, Rosa's test list, Sam's totals), `components/studio/Work.tsx` (the job bar, the cards, the two tabs), `AgentCard.tsx`, `ChatPanel.tsx` (diagrams and tables in `RichText`), `StudioPreview.tsx`, `app/preview/office/page.tsx`.
+- **Tests**: 505 pass (24 new in `tests/studio-work.test.ts`, 12 in `tests/studio-follow.test.ts`). The new tests also check the rule: `Work.tsx` uses only addresses the 2D office's `TeamBar`, `N8nPanels` and `ExportPanels` use, sends the same data, has no word about switching a workflow on, and imports nothing from the agents, the pipeline, the n8n client or the packages; the page writes nothing. Typecheck clean.
+- **The one real test job the owner agreed to** (client "3D Office Test Client", job "Contact form webhook to Google Sheet + Gmail alert", US$0.69 in all), done entirely from the 3D office in a browser:
+  - New job, one message to Maya, her brief in one turn; "View brief"; **Approve brief**.
+  - "Follow the job" while the team worked: the camera went with Arjun to Maya's desk and back, then to Lena, then to Kai.
+  - The job bar showed the team's progress lines, then "Lena's architecture is ready"; the document and its diagram were read in Lena's panel; **Approve**.
+  - The job finished by itself (no question, no second round). Then: **Redo proposal** (Leo rewrote it), **Export as PDF** (a valid PDF arrived), **Download package** (a zip with 21 files, opened and listed), and one real question to Kai in his chat (C1's agent chat, answered).
+  - Not pressed for this job: Push to my n8n, Upload [TEST] copy and Send, because they create workflows in the owner's n8n. The job and its client are still in the office; nothing was sent to n8n.
+- **Checked without sending anything** (every request that is not a read stayed in the browser):
+  - with the owner's own finished job ("Daily SMS appointment reminders", read only): Kai's pushed state and links, Rosa's eight real test results, Leo's and Sam's cards, the log and costs, the documents, the history;
+  - staged in the browser on that job: the architecture approval, the stuck Kai and Rosa decision, a question, a problem and the working state; each button sent exactly the 2D office's request (`gate` approve and changes, `answer`, `resume`, `push` only after "Push again?" was answered yes, `test-run` create and run, `redo-proposal`, the two downloads);
+  - switching between the two jobs on the board: documents, buttons and address follow the job.
+  - Speed: whole floor 36 to 42 frames per second at laptop size with the job bar; a desk with a document open 57 to 67. No page errors.
+- **Pictures**: `previews/3d-office/phaseC2/` (23, kept out of git).
+- **Not checked**: a real Push to n8n, a real [TEST] copy and a real test Send from the 3D office (see above; the requests are the 2D office's); a real paused job (the cap rule is tested, the bar for it was not seen on screen); a real question from an agent, a real problem and a real "Kai and Rosa stuck" (staged only: the test job met none of them); "Request changes" for real (staged only). No production build.
+- **Left for C3**: Hana's panel; the "From Hana" task lists in Lena's, Kai's, Omar's and Priya's panels and Hana's summary in Sam's panel (they belong to Hana); settings in Sam's cabinet; the 2D fallback switch.
+
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
 
 ## Next
-The office is empty and ready for a first new job.
+The office has two finished jobs: the owner's own ("Daily SMS appointment reminders", Smile Bright Dental) and the 3D office's test job ("3D Office Test Client", may be removed if the owner wants).
 
-Nothing is open.
+Nothing is open in the 2D office.
 
-3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Next: step C2 (the panels' real documents and every button, with one real test job the owner agreed to, about US$1 to 2), then C3 (Hana's panel, settings, the 2D fallback). Stop after each step.
+3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Step C2 (the panels' real documents and every button) is done and waits for the owner's feedback; the one real test job was used (US$0.69). Then C3 (Hana's panel and her task lists, settings, the 2D fallback). Stop after each step.

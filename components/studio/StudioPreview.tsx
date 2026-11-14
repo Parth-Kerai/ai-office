@@ -298,6 +298,9 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
     router.replace(`${window.location.pathname}?${q.toString()}`, { scroll: false });
   }, [mode, jobId, docs.jobId, router]);
 
+  // The state that was read belongs to one job: for a moment after switching it is still the other job's, so it is not used.
+  const liveNow = live && live.job.id === jobId ? live : null;
+
   // ----- starting jobs and switching between them -----
   /** After a message, an approval or a raised cap: read the job again at once. */
   const onChanged = useCallback(() => void refreshNow.current(), []);
@@ -531,14 +534,14 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
     return {
       job, jobTitle: feed.job?.title ?? null,
       work: row ? { id: row.id, title: row.title, stage: row.stage, status: row.status, cost_usd: row.cost_usd, cost_cap_usd: row.cost_cap_usd } : null,
-      live,
+      live: liveNow,
       runCount: runs.filter((r) => r.job_id === jobId && r.agent_id === focus).length,
       // The documents arrive with the page; for a moment after switching jobs they are still the other job's.
       docs: docs.jobId === jobId ? docs.runs.filter((r) => r.agent_id === focus) : null,
-      pendingQuestion: live?.question?.agentId === focus ? live.question.question : null,
+      pendingQuestion: liveNow?.question?.agentId === focus ? liveNow.question.question : null,
       onJobCreated, onChanged, onNewJob: startNewJob,
     };
-  }, [mode, focus, runs, jobId, feed.job, realJobs, docs, live, onJobCreated, onChanged, startNewJob]);
+  }, [mode, focus, runs, jobId, feed.job, realJobs, docs, liveNow, onJobCreated, onChanged, startNewJob]);
   /** The job in focus, for the job bar (the real office only). */
   const barJob = useMemo(() => {
     if (mode !== "live" || newJob) return null;
@@ -625,18 +628,18 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
           )}
           {feed.job && (
             <span className="st-pill">
-              <span className="st-pill-k">Cost so far</span> ${feed.job.cost.toFixed(2)} <span className="st-pill-dim">of ${feed.job.cap.toFixed(2)}</span>
+              <span className="st-pill-k">Cost so far</span> ${feed.job.cost.toFixed(2)} <span className="st-pill-dim st-pill-cap">of ${feed.job.cap.toFixed(2)}</span>
             </span>
           )}
-          <button type="button" className="st-pill st-pill-btn" onClick={() => goDesk("hana")}>
-            <span className={`st-dot st-dot-${feed.hana.alert === "red" ? "bad" : feed.hana.alert === "amber" ? "busy" : "ok"}`} aria-hidden /> {HANA_SHORT(feed.hana)}
-          </button>
           {feed.job && (
             <span className="st-pill">
               <span className="st-pill-k">Stage</span> {feed.job.stageLabel}
               {feed.job.paused ? " · paused" : ""}
             </span>
           )}
+          <button type="button" className="st-pill st-pill-btn" onClick={() => goDesk("hana")}>
+            <span className={`st-dot st-dot-${feed.hana.alert === "red" ? "bad" : feed.hana.alert === "amber" ? "busy" : "ok"}`} aria-hidden /> {HANA_SHORT(feed.hana)}
+          </button>
           {feed.job && (
             <span className="st-pill st-pill-client">
               <span className="st-pill-k">Client</span> <span className="st-pill-title">{feed.job.client}</span>
@@ -923,7 +926,7 @@ export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: Li
             </div>
           ))}
         </div>
-        {barJob && !intro && <JobBar key={barJob.id} job={barJob} live={live} liveMessage={liveMessage} panelAgent={showPanel ? focus : null} onChanged={onChanged} onOpenAgent={openAgentTab} />}
+        {barJob && !intro && <JobBar key={barJob.id} job={barJob} live={liveNow} liveMessage={liveMessage} panelAgent={showPanel ? focus : null} onChanged={onChanged} onOpenAgent={openAgentTab} />}
       </div>
 
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
