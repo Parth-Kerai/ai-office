@@ -14,12 +14,14 @@ import {
 } from "@/lib/studio/live";
 import { boardRows } from "@/lib/studio/chat";
 import { NO_RUNS, sampleRuns, type RunLine, type RunsFeed } from "@/lib/studio/runs";
+import type { DocRun, LiveJob } from "@/lib/studio/work";
 import { AgentCard, type ConfirmAsk, type RealWork, type ToastKind } from "./AgentCard";
 import type { StudioEnv } from "./env";
 import { CommandPalette, ConfirmDialog, HelpPanel, JobsBoardDialog, type PaletteItem } from "./Overlays";
 import { Portrait } from "./PaperAvatar";
 import { startAmbience, type Ambience } from "./sound";
 import type { Habit } from "./StudioScene";
+import { JobBar } from "./Work";
 
 const StudioScene = dynamic(() => import("./StudioScene"), { ssr: false, loading: () => <p className="st-loading">Opening the office…</p> });
 
@@ -27,8 +29,8 @@ const StudioScene = dynamic(() => import("./StudioScene"), { ssr: false, loading
 export interface LiteJob { id: string; client_id: string; title: string; stage: string; status: string; cost_usd: number; cost_cap_usd: number; created_at: string }
 export interface LiteClient { id: string; name: string; jobs: LiteJob[] }
 export interface LiteRun { id: string; job_id: string; agent_id: string; status: string; summary: string | null; cost_usd: number; started_at: string; finished_at: string | null }
-/** The part of a job's live state the scene needs (from the same address the 2D office asks). */
-interface LiveState { gate: null | string; question: null | { agentId: string; question: string }; error: null | { agentId: string; message: string } }
+/** The runs of the job in focus with their documents: what the agents' panels show. */
+export interface FocusDocs { jobId: string | null; runs: DocRun[] }
 
 type Nav = { kind: "overview" } | { kind: "room"; id: AgentId } | { kind: "desk"; id: AgentId };
 type Mode = "live" | "sample";
@@ -68,11 +70,12 @@ function readParams() {
 
 /**
  * The 3D office. In "Live" it shows the real office: the job in focus, who is working, who waits for
- * you, the cost, Hana's status; and (Phase C, step 1) the real chat with Maya and the agents, new jobs
- * and the jobs board. The chats use the 2D office's own addresses, unchanged. "Sample" shows the same
- * scene with made-up data, including a sample job that walks through the whole building, at no cost.
+ * you, the cost, Hana's status; and (Phase C) the real chat with Maya and the agents, new jobs, the
+ * jobs board, each agent's documents, and the approvals and n8n buttons. All of it uses the 2D office's
+ * own addresses, unchanged. "Sample" shows the same scene with made-up data, including a sample job
+ * that walks through the whole building, at no cost.
  */
-export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: LiteClient[]; runs: LiteRun[]; stepsByJob: Record<string, string[]>; briefs: Record<string, string> }) {
+export function StudioPreview({ clients, runs, stepsByJob, docs }: { clients: LiteClient[]; runs: LiteRun[]; stepsByJob: Record<string, string[]>; docs: FocusDocs }) {
   const router = useRouter();
   const [now, setNow] = useState<Date | null>(null);
   const [hour, setHour] = useState<number | null>(null);
@@ -93,7 +96,10 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
   /** "Follow the job": the camera stays with whoever has the job folder. Looking only; nothing is changed. */
   const [follow, setFollow] = useState(false);
   const [followWho, setFollowWho] = useState<AgentId | null>(null);
-  const [live, setLive] = useState<LiveState | null>(null);
+  const [live, setLive] = useState<LiveJob | null>(null);
+  /** The team's newest progress line, from the job's stream. */
+  const [liveMessage, setLiveMessage] = useState<string | null>(null);
+  const [showTab, setShowTab] = useState<{ tab: "output" | "history" | "chat"; n: number } | null>(null);
   const [hana, setHana] = useState<HanaLike | null>(null);
   const [n8nRuns, setN8nRuns] = useState<RunsFeed>(NO_RUNS);
   const [moodPick, setMoodPick] = useState<Partial<Record<AgentId, Mood>>>({});
@@ -104,6 +110,8 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
   const [reduced, setReduced] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
+  /** The panel at reading width, for long documents. */
+  const [panelWide, setPanelWide] = useState(false);
   const [chatEmpty, setChatEmpty] = useState(false);
   const [startTab, setStartTab] = useState<"output" | "history" | "chat" | undefined>(undefined);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -243,6 +251,7 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
   // The job in focus: its state now, and every change the team reports while it works.
   useEffect(() => {
     setLive(null);
+    setLiveMessage(null);
     refreshNow.current = () => router.refresh();
     if (!jobId || mode !== "live") return;
     let alive = true;
@@ -251,10 +260,7 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
       router.refresh(); // new runs, stages and costs come in through the page
       try {
         const res = await fetch(`/api/jobs/${jobId}/state`);
-        if (res.ok && alive) {
-          const s = (await res.json()) as LiveState;
-          setLive({ gate: s.gate, question: s.question, error: s.error });
-        }
+        if (res.ok && alive) setLive((await res.json()) as LiveJob);
       } catch {
         /* offline: keep the last state */
       }
@@ -262,7 +268,13 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
     refreshNow.current = refresh;
     refresh();
     const es = new EventSource(`/api/jobs/${jobId}/stream`);
-    es.onmessage = () => {
+    es.onmessage = (ev) => {
+      try {
+        const e = JSON.parse(ev.data) as { message?: string };
+        if (e.message && alive) setLiveMessage(e.message);
+      } catch {
+        /* a line that is not an event: ignore it */
+      }
       if (timer) clearTimeout(timer);
       timer = setTimeout(refresh, 250);
     };
@@ -275,6 +287,16 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
       if (timer) clearTimeout(timer);
     };
   }, [jobId, mode, router]);
+
+  // The documents in the panels belong to one job. The page reads them for the job named in the address,
+  // so the address follows the job in focus (and a reload comes back to the same job).
+  useEffect(() => {
+    if (mode !== "live" || !jobId || docs.jobId === jobId) return;
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("job") === jobId) return; // already asked for
+    q.set("job", jobId);
+    router.replace(`${window.location.pathname}?${q.toString()}`, { scroll: false });
+  }, [mode, jobId, docs.jobId, router]);
 
   // ----- starting jobs and switching between them -----
   /** After a message, an approval or a raised cap: read the job again at once. */
@@ -371,6 +393,15 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
   const spot = customCam ?? (nav.kind === "overview" ? OVERVIEW : nav.kind === "room" ? roomSpot(nav.id) : deskSpot(nav.id));
   const flightKey = `${nav.kind}:${focus ?? ""}:${resetSignal}:${customCam ? "c" : ""}:${follow ? "f" : ""}`;
   const showPanel = nav.kind === "desk" && panelOpen && !intro;
+  /** Go to someone's desk and open their panel on a tab (from the job bar: "View architecture", "Details"…). */
+  const openAgentTab = useCallback(
+    (id: AgentId, tab: "output" | "chat") => {
+      setStartTab(tab);
+      setShowTab((cur) => ({ tab, n: (cur?.n ?? 0) + 1 }));
+      goDesk(id);
+    },
+    [goDesk],
+  );
 
   // How much of the screen the panel covers, so the scene can stay centred in the rest.
   useEffect(() => {
@@ -494,18 +525,26 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
   /** The real office for the focused agent (live mode only): what they did, and what their chat needs. */
   const realWork = useMemo<RealWork | null>(() => {
     if (mode !== "live" || !focus) return null;
-    const mine = runs.filter((r) => r.job_id === jobId && r.agent_id === focus);
     const row = realJobs.find((j) => j.id === jobId);
     // A job the chat created a moment ago is not in the page's list yet: it is at intake.
     const job = row ? { id: row.id, title: row.title, stage: row.stage, status: row.status, cost_cap_usd: row.cost_cap_usd } : jobId ? { id: jobId, title: "New job", stage: "intake", status: "active", cost_cap_usd: 2 } : null;
     return {
-      job, jobTitle: feed.job?.title ?? null, summary: mine[0]?.summary ?? null,
-      runs: mine.slice(0, 12).map((r) => ({ status: r.status, started_at: r.started_at, cost_usd: r.cost_usd, summary: r.summary })),
-      brief: jobId ? (briefs[jobId] ?? null) : null,
+      job, jobTitle: feed.job?.title ?? null,
+      work: row ? { id: row.id, title: row.title, stage: row.stage, status: row.status, cost_usd: row.cost_usd, cost_cap_usd: row.cost_cap_usd } : null,
+      live,
+      runCount: runs.filter((r) => r.job_id === jobId && r.agent_id === focus).length,
+      // The documents arrive with the page; for a moment after switching jobs they are still the other job's.
+      docs: docs.jobId === jobId ? docs.runs.filter((r) => r.agent_id === focus) : null,
       pendingQuestion: live?.question?.agentId === focus ? live.question.question : null,
       onJobCreated, onChanged, onNewJob: startNewJob,
     };
-  }, [mode, focus, runs, jobId, feed.job, realJobs, briefs, live, onJobCreated, onChanged, startNewJob]);
+  }, [mode, focus, runs, jobId, feed.job, realJobs, docs, live, onJobCreated, onChanged, startNewJob]);
+  /** The job in focus, for the job bar (the real office only). */
+  const barJob = useMemo(() => {
+    if (mode !== "live" || newJob) return null;
+    const row = realJobs.find((j) => j.id === jobId);
+    return row ? { id: row.id, title: row.title, stage: row.stage, status: row.status, cost_usd: row.cost_usd, cost_cap_usd: row.cost_cap_usd } : null;
+  }, [mode, newJob, realJobs, jobId]);
   const board = useMemo(() => boardRows(clients, mode === "live" ? jobId : null), [clients, mode, jobId]);
   const openBoard = useCallback(() => setBoardOpen(true), []);
 
@@ -579,10 +618,10 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
           <button type="button" className="st-pill st-pill-btn st-pill-job" onClick={openBoard} title="Open the jobs board: every job, and “New job” (J)" aria-label={`Job in focus: ${feed.job?.title ?? "none"}. Open the jobs board.`}>
             <span className="st-pill-k">Job</span> <span className="st-pill-title">{feed.job?.title ?? (mode === "live" && (newJob || jobId) ? "New job" : "None yet")}</span>
           </button>
-          {feed.job && (
-            <span className="st-pill">
-              <span className="st-pill-k">Client</span> {feed.job.client}
-            </span>
+          {mode === "live" && (
+            <button type="button" className="st-pill st-pill-btn st-pill-cta" onClick={startNewJob} title="Tell Maya what a client needs. Your first message starts the job.">
+              New job
+            </button>
           )}
           {feed.job && (
             <span className="st-pill">
@@ -598,10 +637,10 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
               {feed.job.paused ? " · paused" : ""}
             </span>
           )}
-          {mode === "live" && (
-            <button type="button" className="st-pill st-pill-btn st-pill-cta" onClick={startNewJob} title="Tell Maya what a client needs. Your first message starts the job.">
-              New job
-            </button>
+          {feed.job && (
+            <span className="st-pill st-pill-client">
+              <span className="st-pill-k">Client</span> <span className="st-pill-title">{feed.job.client}</span>
+            </span>
           )}
           {mode === "live" && !feed.job && (
             <button type="button" className="st-pill st-pill-btn" onClick={() => playSampleJob()}>
@@ -827,7 +866,7 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
 
       {/* the agent's panel, beside them */}
       {showPanel && focus && (
-        <div ref={panel} className="st-panel">
+        <div ref={panel} className={`st-panel ${panelWide ? "st-panel-wide" : ""}`}>
           <AgentCard
             key={`${focus}:${mode}`}
             agent={focus}
@@ -838,6 +877,9 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
             now={now.getTime()}
             chatEmpty={chatEmpty}
             startTab={startTab}
+            showTab={showTab}
+            wide={panelWide}
+            onWide={setPanelWide}
             onClose={() => setPanelOpen(false)}
             onToast={toast}
             onConfirm={setConfirm}
@@ -872,12 +914,16 @@ export function StudioPreview({ clients, runs, stepsByJob, briefs }: { clients: 
         </div>
       )}
 
-      <div className="st-toasts" role="status" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className={`st-toast st-toast-${t.kind}`}>
-            {t.message}
-          </div>
-        ))}
+      {/* low in the middle, above the row of faces: short messages, and what the job needs from you */}
+      <div className="st-low">
+        <div className="st-toasts" role="status" aria-live="polite">
+          {toasts.map((t) => (
+            <div key={t.id} className={`st-toast st-toast-${t.kind}`}>
+              {t.message}
+            </div>
+          ))}
+        </div>
+        {barJob && !intro && <JobBar key={barJob.id} job={barJob} live={live} liveMessage={liveMessage} panelAgent={showPanel ? focus : null} onChanged={onChanged} onOpenAgent={openAgentTab} />}
       </div>
 
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}

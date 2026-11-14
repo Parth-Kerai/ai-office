@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { Inter, Shippori_Mincho } from "next/font/google";
-import { StudioPreview, type LiteClient, type LiteRun } from "@/components/studio/StudioPreview";
-import { getDb, listClientsWithJobs } from "@/lib/db";
+import { StudioPreview, type FocusDocs, type LiteClient, type LiteRun } from "@/components/studio/StudioPreview";
+import { getDb, listClientsWithJobs, listRuns } from "@/lib/db";
+import { defaultJobId } from "@/lib/studio/live";
 import "./studio.css";
 
 // Both fonts are downloaded once when the app is built and then served by the app itself:
@@ -11,7 +12,7 @@ const display = Shippori_Mincho({ subsets: ["latin"], weight: ["600", "700"], va
 
 export const metadata: Metadata = {
   title: "AI Office: 3D office",
-  description: "The 3D office: your real jobs, the chat with Maya and the team, and the jobs board.",
+  description: "The 3D office: your real jobs, the chat with Maya and the team, their documents, approvals and the jobs board.",
 };
 
 export const dynamic = "force-dynamic";
@@ -34,19 +35,16 @@ function builtSteps(rows: Array<{ job_id: string; output_json: string | null }>)
   return out;
 }
 
-/** Maya's newest brief for each job that has one, as she wrote it (brief.md). Read-only. */
-function briefsByJob(rows: Array<{ job_id: string; output_md: string | null }>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const row of rows) if (!out[row.job_id] && row.output_md) out[row.job_id] = row.output_md;
-  return out;
-}
-
 /**
  * The 3D office. It shows the real office (jobs, who is working, costs, Hana's status), read from the
- * same data the 2D office reads. This page itself changes nothing; the chat inside it uses the
- * office's existing addresses, exactly as the 2D office does.
+ * same data the 2D office reads. This page itself changes nothing; the chat and the buttons inside it
+ * use the office's existing addresses, exactly as the 2D office does.
+ *
+ * The agents' documents are read for one job only, the one named in the address (`?job=<id>`), or the
+ * job the office opens on. The 2D office's page reads the same rows for every job at once.
  */
-export default function OfficePreviewPage() {
+export default async function OfficePreviewPage({ searchParams }: { searchParams: Promise<{ job?: string | string[] }> }) {
+  const asked = (await searchParams).job;
   const db = getDb();
   const clients: LiteClient[] = listClientsWithJobs(db).map((c) => ({
     id: c.id,
@@ -55,10 +53,20 @@ export default function OfficePreviewPage() {
   }));
   const runs = db.prepare("SELECT id, job_id, agent_id, status, summary, cost_usd, started_at, finished_at FROM agent_runs ORDER BY started_at DESC").all() as LiteRun[];
   const kai = db.prepare("SELECT job_id, output_json FROM agent_runs WHERE agent_id = 'kai' AND output_json IS NOT NULL ORDER BY started_at DESC").all() as Array<{ job_id: string; output_json: string | null }>;
-  const maya = db.prepare("SELECT job_id, output_md FROM agent_runs WHERE agent_id = 'maya' AND output_md IS NOT NULL ORDER BY started_at DESC").all() as Array<{ job_id: string; output_md: string | null }>;
+  const askedId = typeof asked === "string" && clients.some((c) => c.jobs.some((j) => j.id === asked)) ? asked : null;
+  const focusId = askedId ?? (asked === "new" ? null : defaultJobId(clients));
+  const docs: FocusDocs = {
+    jobId: focusId,
+    runs: focusId
+      ? listRuns(db, focusId).map((r) => ({
+          id: r.id, agent_id: r.agent_id, status: r.status, summary: r.summary, error: r.error, output_md: r.output_md, output_json: r.output_json,
+          input_tokens: r.input_tokens, output_tokens: r.output_tokens, cost_usd: r.cost_usd, started_at: r.started_at,
+        }))
+      : [],
+  };
   return (
     <div className={`${inter.variable} ${display.variable}`}>
-      <StudioPreview clients={clients} runs={runs} stepsByJob={builtSteps(kai)} briefs={briefsByJob(maya)} />
+      <StudioPreview clients={clients} runs={runs} stepsByJob={builtSteps(kai)} docs={docs} />
     </div>
   );
 }

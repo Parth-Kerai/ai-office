@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Children, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AGENT_BY_ID, type AgentId } from "@/config/agents";
@@ -85,14 +85,66 @@ function CodeBlock({ children, onCopied }: { children?: ReactNode; onCopied: (ok
   );
 }
 
-/** Formatted text: headings, lists, bold, links, and code blocks with a copy button. */
+/** A diagram written as text (Lena's architecture has one). If it cannot be drawn, its text is shown instead. */
+function Diagram({ code, onCopied }: { code: string; onCopied: (ok: boolean) => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const id = "stmmd" + useId().replace(/[^a-zA-Z0-9]/g, "");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const mermaid = (await import("mermaid")).default;
+        mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: "neutral" });
+        const { svg } = await mermaid.render(id, code);
+        if (alive && box.current) {
+          box.current.innerHTML = svg;
+          setFailed(false);
+        }
+      } catch {
+        if (alive) setFailed(true);
+        document.getElementById("d" + id)?.remove(); // the drawing library leaves an error note behind
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [code, id]);
+  if (failed) {
+    return (
+      <>
+        <p className="st-caption">This diagram could not be drawn. Here is its text instead.</p>
+        <CodeBlock onCopied={onCopied}>
+          <code>{code}</code>
+        </CodeBlock>
+      </>
+    );
+  }
+  return <div ref={box} className="st-diagram" role="img" aria-label="Diagram" />;
+}
+
+type MdNode = { children?: Array<{ tagName?: string; properties?: { className?: unknown }; children?: Array<{ value?: string }> }> };
+
+/** Formatted text: headings, lists, tables, bold, links, diagrams, and code blocks with a copy button. */
 export function RichText({ text, onCopied }: { text: string; onCopied: (ok: boolean) => void }) {
   return (
     <div className="st-md">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
-          pre: ({ children }) => <CodeBlock onCopied={onCopied}>{children}</CodeBlock>,
+          pre: ({ node, children }) => {
+            const code = (node as MdNode | undefined)?.children?.[0];
+            const cls = code?.properties?.className;
+            if (code?.tagName === "code" && Array.isArray(cls) && cls.includes("language-mermaid")) {
+              return <Diagram code={(code.children ?? []).map((c) => c.value ?? "").join("").trim()} onCopied={onCopied} />;
+            }
+            return <CodeBlock onCopied={onCopied}>{children}</CodeBlock>;
+          },
+          table: ({ children }) => (
+            <div className="st-md-table" tabIndex={0}>
+              <table>{children}</table>
+            </div>
+          ),
           a: ({ href, children }) => (
             <a href={href} target={href?.startsWith("#") ? undefined : "_blank"} rel="noreferrer noopener" onClick={(e) => href?.startsWith("#") && e.preventDefault()}>
               {children}

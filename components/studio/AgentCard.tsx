@@ -4,16 +4,19 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AGENT_BY_ID, type AgentId } from "@/config/agents";
 import { ROOM_BY_ID } from "@/lib/studio/building";
+import type { DocRun, LiveJob, WorkJob } from "@/lib/studio/work";
 import { AgentChat, MayaChat, SampleChat, type ChatJob } from "./Chats";
 import { RichText } from "./ChatPanel";
 import { Portrait } from "./PaperAvatar";
 import type { Mood } from "./PaperPerson";
+import { HistoryTab, WorkTab } from "./Work";
 
 /**
  * The agent panel: it opens beside the agent, with the same three tabs as the 2D office's panel.
  * Sample office: made-up content, and buttons that explain what they will do.
- * Live office (Phase C, step 1): the real chat with Maya and with every agent, Maya's real brief,
- * and what each agent did. The other documents and buttons follow in step 2.
+ * Live office (Phase C, steps 1 and 2): the real chat with Maya and with every agent, each agent's
+ * real documents and history, and the buttons that belong to them (see `Work.tsx`).
+ * Hana's cards follow in step 3.
  */
 
 type Tab = "output" | "history" | "chat";
@@ -24,10 +27,14 @@ export interface RealWork {
   /** The job in focus. Null: none, so Maya's chat starts a new one. */
   job: ChatJob | null;
   jobTitle: string | null;
-  summary: string | null;
-  runs: Array<{ status: string; started_at: string; cost_usd: number; summary: string | null }>;
-  /** Maya's brief for this job, once she has written one. */
-  brief: string | null;
+  /** The job in focus with its cost, for the documents and buttons. */
+  work: WorkJob | null;
+  /** The job's live state (gate, n8n, test run, log). Null while it is being read. */
+  live: LiveJob | null;
+  /** How many times this agent worked on the job (known at once, from the page's light list). */
+  runCount: number;
+  /** This agent's runs on the job with their documents, newest first. Null while they are being read. */
+  docs: DocRun[] | null;
   /** This agent stopped to ask the owner something. */
   pendingQuestion: string | null;
   onJobCreated: (jobId: string) => void;
@@ -35,12 +42,6 @@ export interface RealWork {
   onChanged: () => void;
   onNewJob: () => void;
 }
-
-const RUN_LABEL: Record<string, string> = { thinking: "Working", waiting: "Waiting for you", done: "Finished", error: "Stopped with a problem", idle: "Idle" };
-const whenLabel = (iso: string) => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Sydney", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(d);
-};
 
 export interface ConfirmAsk {
   title: string;
@@ -108,7 +109,7 @@ function Skeleton() {
 }
 
 export function AgentCard({
-  agent, mood, says, hasWork, real, now, chatEmpty, startTab, onClose, onToast, onConfirm, onBusy,
+  agent, mood, says, hasWork, real, now, chatEmpty, startTab, showTab, wide, onWide, onClose, onToast, onConfirm, onBusy,
 }: {
   agent: AgentId;
   mood: Mood;
@@ -122,6 +123,11 @@ export function AgentCard({
   now: number;
   chatEmpty?: boolean;
   startTab?: Tab;
+  /** Asks the open panel to show a tab now (a new `n` each time). */
+  showTab?: { tab: Tab; n: number } | null;
+  /** The panel is at reading width (for long documents). */
+  wide?: boolean;
+  onWide?: (wide: boolean) => void;
   onClose: () => void;
   onToast: (message: string, kind?: ToastKind) => void;
   onConfirm: (ask: ConfirmAsk) => void;
@@ -135,16 +141,19 @@ export function AgentCard({
   useEffect(() => {
     if (asked) setTab("chat");
   }, [asked]);
+  useEffect(() => {
+    if (showTab) setTab(showTab.tab);
+  }, [showTab]);
   const [loading, setLoading] = useState(false);
   const [retried, setRetried] = useState(false);
 
   // In the real office a tab shows this while its content is fetched.
   useEffect(() => {
-    if (tab === "chat") return;
+    if (tab === "chat" || real) return; // the real office shows its documents as soon as it has them
     setLoading(true);
     const t = window.setTimeout(() => setLoading(false), 420);
     return () => window.clearTimeout(t);
-  }, [tab]);
+  }, [tab, real]);
 
   const copied = (ok: boolean) => onToast(ok ? "Copied to the clipboard" : "Could not copy. Select the text and press Ctrl+C.", ok ? "ok" : "bad");
   const run = (act: Action) => {
@@ -153,17 +162,7 @@ export function AgentCard({
     else go();
   };
   const out = OUTPUT[agent];
-  const tabs: [Tab, string][] = [["output", agent === "sam" ? "Job log & costs" : "Latest output"], ["history", `History (${real ? real.runs.length : hasWork ? HISTORY.length : 0})`], ["chat", "Chat"]];
-  const in2d = (
-    <p className="st-note st-real-note">
-      <span>
-        This is your real office. The chat is here now; the full documents and the other buttons are in the 2D office until the next step of Phase C.{" "}
-        <Link href="/" className="st-link">
-          Open the 2D office
-        </Link>
-      </span>
-    </p>
-  );
+  const tabs: [Tab, string][] = [["output", agent === "sam" ? "Job log & costs" : "Latest output"], ["history", `History (${real ? real.runCount : hasWork ? HISTORY.length : 0})`], ["chat", "Chat"]];
 
   return (
     <section className="st-card st-agent" style={{ ["--accent" as string]: a.color }} aria-label={`${a.name}, ${a.role}`}>
@@ -179,6 +178,13 @@ export function AgentCard({
             {says}
           </p>
         </div>
+        {onWide && (
+          <button type="button" className={`st-icon-btn ${wide ? "st-icon-btn-on" : ""}`} onClick={() => onWide(!wide)} aria-pressed={!!wide} aria-label={wide ? "Make the panel narrower" : "Make the panel wider, to read a document"} title={wide ? "Narrower panel" : "Wider panel, for reading"}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              {wide ? <path d="M4 12h6M7 9l3 3-3 3M20 12h-6M17 9l-3 3 3 3" /> : <path d="M10 12H4M7 9l-3 3 3 3M14 12h6M17 9l3 3-3 3" />}
+            </svg>
+          </button>
+        )}
         <button type="button" className="st-icon-btn" onClick={onClose} aria-label={`Close ${a.name}'s panel`}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
             <path d="M6 6l12 12M18 6L6 18" />
@@ -215,23 +221,18 @@ export function AgentCard({
                 Open the 2D office
               </Link>
             </div>
-          ) : agent === "maya" && tab === "output" && real.brief ? (
-            <>
-              <p className="st-file">brief.md · {real.jobTitle}</p>
-              <RichText text={real.brief} onCopied={copied} />
-              {real.job?.stage === "brief_review" && (
-                <p className="st-note st-note-ok">
-                  <span>
-                    To approve this brief or ask for changes, open the{" "}
-                    <button type="button" className="st-link" onClick={() => setTab("chat")}>
-                      chat with Maya
-                    </button>
-                    .
-                  </span>
-                </p>
-              )}
-            </>
-          ) : real.runs.length === 0 ? (
+          ) : agent === "hana" ? (
+            <div className="st-empty">
+              <Portrait id={agent} size={64} />
+              <h3 className="st-title">Hana&apos;s cards come next</h3>
+              <p className="st-body-2">Her problem cards, fixes and lessons move into this panel in the last step of Phase C. Until then they are in the 2D office, exactly as before.</p>
+              <Link href="/" className="st-btn st-btn-primary">
+                Open the 2D office
+              </Link>
+            </div>
+          ) : agent === "sam" && tab === "output" && real.work ? (
+            <WorkTab agent={agent} job={real.work} live={real.live} runs={real.docs} onChanged={real.onChanged} onConfirm={onConfirm} onCopied={copied} />
+          ) : real.runCount === 0 && !(tab === "output" && real.work && real.live?.hasBuild && (agent === "kai" || agent === "rosa")) ? (
             <div className="st-empty">
               <Portrait id={agent} size={64} />
               <h3 className="st-title">Nothing here yet</h3>
@@ -240,27 +241,27 @@ export function AgentCard({
               </p>
               <p className="st-caption">What to do next: {real.jobTitle ? "the job reaches this desk when the steps before it are done." : "tell Maya at the reception what a client needs."}</p>
             </div>
-          ) : tab === "output" ? (
-            <>
-              <p className="st-file">{real.jobTitle}</p>
-              <h3 className="st-section">{RUN_LABEL[real.runs[0].status] ?? real.runs[0].status}</h3>
-              <p className="st-real-summary">{real.summary ?? "No summary was written for this step."}</p>
-              {in2d}
-            </>
+          ) : !real.work ? null : tab === "output" ? (
+            <WorkTab
+              agent={agent} job={real.work} live={real.live} runs={real.docs} onChanged={real.onChanged} onConfirm={onConfirm} onCopied={copied}
+              footer={
+                agent === "maya" && real.job?.stage === "brief_review" ? (
+                  <p className="st-note st-note-ok">
+                    <span>
+                      To approve this brief or ask for changes, open the{" "}
+                      <button type="button" className="st-link" onClick={() => setTab("chat")}>
+                        chat with Maya
+                      </button>
+                      .
+                    </span>
+                  </p>
+                ) : undefined
+              }
+            />
+          ) : real.docs ? (
+            <HistoryTab runs={real.docs} />
           ) : (
-            <>
-              <ol className="st-runs">
-                {real.runs.map((r, i) => (
-                  <li key={i}>
-                    <span className={`st-dot st-dot-${r.status === "done" ? "ok" : r.status === "error" ? "bad" : "busy"}`} aria-hidden />
-                    <span className="st-run-what">{RUN_LABEL[r.status] ?? r.status}</span>
-                    <span className="st-caption">{whenLabel(r.started_at)}</span>
-                    <span className="st-run-cost">{r.cost_usd > 0 ? `$${r.cost_usd.toFixed(2)}` : ""}</span>
-                  </li>
-                ))}
-              </ol>
-              {in2d}
-            </>
+            <Skeleton />
           )}
         </div>
       ) : tab === "chat" ? (
