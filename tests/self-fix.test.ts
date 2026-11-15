@@ -566,5 +566,14 @@ describe("a secret the workflow itself checks", () => {
     expect(JSON.stringify(office.workflows.get("t1")!.nodes)).toContain(secret);
     // A later build of the same job keeps the same secret: an address already pasted keeps working.
     expect(getFlow(db, job.id).webhookSecret).toBe(secret);
+
+    // A failed run carries the secret (the test sent it): it is taken out before Rosa, Kai or the record see the evidence.
+    const failing = fakeOffice(() => ({ "Booking Webhook": { query: { token: secret }, body: { type: "discovery-call" } }, "Only Discovery Calls": "nothing" }));
+    const debug = fakeModel({ submit_diagnosis: [diagnosis({ fixBy: "owner", fixForKai: "", ownerSteps: ["Do it."] })] });
+    const stopped = await runSelfFix(db, job.id, debug.streamer, deps(failing));
+    expect(stopped.status).toBe("needs_owner");
+    expect(JSON.stringify(debug.requests)).not.toContain(secret);
+    expect(JSON.stringify(debug.requests)).toContain("(this job's secret)");
+    expect(JSON.stringify(stopped)).not.toContain(secret);
   });
 });

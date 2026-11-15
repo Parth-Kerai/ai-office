@@ -412,9 +412,12 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
 
       // ---- it did not pass: what does the real run show? ----
       const f = loadJobFiles(db, jobId);
-      const evidence = ex
-        ? explainRun(f.build!.workflow as N8nWorkflowInput, ex, result, mustRun)
-        : ({ test: t.name, verdict: result.message, executionId: result.executionId, step: null, stepType: null, kind: "not_run", error: null, category: "unknown", received: null, compared: [], settings: null, login: null, notRun: [], nodesRun: [] } satisfies RunEvidence);
+      // A real run carries the job's own secret (the test sent it). It is taken out before anyone, or any AI, is shown the evidence.
+      const jobsSecret = getFlow(db, jobId).webhookSecret;
+      const withoutSecret = <T,>(v: T): T => (jobsSecret ? (JSON.parse(JSON.stringify(v).split(jobsSecret).join("(this job's secret)")) as T) : v);
+      const evidence: RunEvidence = ex
+        ? withoutSecret(explainRun(f.build!.workflow as N8nWorkflowInput, ex, result, mustRun))
+        : { test: t.name, verdict: result.message, executionId: result.executionId, step: null, stepType: null, kind: "not_run", error: null, category: "unknown", received: null, compared: [], settings: null, login: null, notRun: [], nodesRun: [] };
       entry.step = evidence.step;
       entry.evidence = evidenceText(evidence);
 
