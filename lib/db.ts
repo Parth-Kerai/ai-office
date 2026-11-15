@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { dailyBackup } from "./backup";
 
 export type DB = Database.Database;
 
@@ -213,6 +214,9 @@ export function getDb(): DB {
     migrate(globalForDb.__aiOfficeDb);
     migratedThisLoad = true;
   }
+  // The running office (not a command, not a test) saves one checked copy of the database a day, by itself, into
+  // backups\daily. It costs nothing once today's copy is there, never holds a request up and never fails one.
+  if (process.env.NEXT_RUNTIME && !process.env.VITEST) void dailyBackup(globalForDb.__aiOfficeDb);
   return globalForDb.__aiOfficeDb;
 }
 

@@ -966,6 +966,14 @@ The owner's request: "Review the whole codebase on the self-fix branch for bugs,
 - The other ten findings of the review are not fixed: text typed by a customer reaching Hana with no "treat as data" rule; masking that hides long numbers; workflows that look up rows in a sheet; a failing finish line that says nothing; Kai's check and long lists; and the four low ones. The installed packages were not checked for known vulnerabilities.
 - There is no automatic backup: the live database no longer syncs by itself, so a copy only exists when `npm run backup` is run (or a job is deleted).
 
+### Automatic daily backup (2026-11-15, the owner's yes: "add an automatic daily backup into OneDrive")
+- `lib/backup.ts`: the running office saves one checked copy of the database a day by itself, the first time it is used that day (the owner's day, Sydney), into `backups\daily\ai-office-<date>.db`. It is made in the background with SQLite's own backup, opened and checked before it gets its name, and never replaces or deletes a backup. A copy that cannot be saved is written to the server's log and tried again after 30 minutes; it never fails a request. Commands and tests do not make it (`getDb` in `lib/db.ts`: only under the running app).
+- Each backup is now one file that stands by itself (seen on the first live go: checking a copy left two helper files beside it; the copy is switched out of write-ahead mode before it is named).
+- `npm run backup` uses the same code and says which automatic copy is the newest, and when that is not today's.
+- Checked: 768 tests pass (4 new, `tests/backup.test.ts`); on the running office today's copy appeared after the first request, opens, passes its check and holds the 2 jobs and 27 lessons; a second request made no second copy.
+- Not checked: a second day (the next copy is due with the first use of the office tomorrow), and a copy that fails for real.
+- Nothing is ever removed: at about 1.2 MB a day the folder grows by roughly 440 MB a year. Thinning old copies would need the owner's yes.
+
 ## Can't do yet
 <!-- cant-do-yet:start -->
 _The office keeps this list itself. Each time "Test and fix" meets something it cannot handle, it is counted here; something new is added with a suggested upgrade. Do not edit between the two markers: the office rewrites this part. To see it fresh: `npm run cant-do`._

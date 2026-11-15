@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { backupsRoot } from "./backup";
 import { addEvent, getClient, getFlow, getJob, type DB, type JobFlowState } from "./db";
 import { acting, switchedOn, type DeleteItem, type DeletePreview, type DeleteResult } from "./job-tools";
 import { N8nError, isLive, type N8nClient, type N8nWorkflow } from "./n8n-client";
@@ -33,7 +34,7 @@ import { projectsRoot } from "./project-files";
 
 export class DeleteError extends Error {}
 
-export const backupsRoot = (): string => process.env.BACKUPS_DIR || path.join(process.cwd(), "backups");
+export { backupsRoot };
 const deletedRoot = (): string => path.join(backupsRoot(), "deleted-jobs");
 
 type Kind = "workflow" | "error_workflow" | "test_copy" | "earlier" | "earlier_error";
