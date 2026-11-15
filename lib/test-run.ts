@@ -34,7 +34,10 @@ const EMAIL_NODES: Record<string, { to: string; ccBcc: string[]; ccBccIn?: strin
   "n8n-nodes-base.emailSend": { to: "toEmail", ccBcc: ["ccEmail", "bccEmail"] },
 };
 
-/** Nodes that message people through channels we can't redirect to an email address. */
+/**
+ * Nodes that message people through channels we can't redirect to an email address. These are the ones known by
+ * heart (every operation of theirs counts). Any OTHER app is recognised by what its step does: see `sendsMessage`.
+ */
 const MESSAGING_NODES = new Set([
   "n8n-nodes-base.slack", "n8n-nodes-base.telegram", "n8n-nodes-base.whatsApp", "n8n-nodes-base.twilio",
   "n8n-nodes-base.discord", "n8n-nodes-base.googleChat", "n8n-nodes-base.mandrill", "n8n-nodes-base.sendGrid",
@@ -49,6 +52,11 @@ function aiConnectionOf(wf: N8nWorkflowInput, name: string): string | null {
   return Object.keys(outs ?? {}).find((type) => type !== "main") ?? null;
 }
 
+/**
+ * Steps that reach outside the workflow without a login of their own: they run ANOTHER workflow (which may email
+ * or message real people), or a command on a computer. No test copy can make them safe, so they are switched off
+ * in every test copy (found in the review of 2026-11-15: the office's own copies used to leave them on).
+ */
 const RISKY_WITHOUT_LOGIN = new Set(["n8n-nodes-base.executeWorkflow", "n8n-nodes-base.executeCommand", "n8n-nodes-base.ssh", "n8n-nodes-base.ftp"]);
 
 type Node = Record<string, unknown> & {
@@ -72,13 +80,32 @@ const sendsEmail = (n: Node) =>
       : false;
 /** A Gmail reply goes to whoever wrote the original email: the recipient can't be redirected. */
 const repliesByEmail = (n: Node) => n.type === "n8n-nodes-base.gmail" && String(n.parameters?.operation ?? "") === "reply";
+const SEND_OPERATION = /^(send|post|reply|forward|notify|broadcast|publish|sms|call)/i;
+const PEOPLE_RESOURCE = /^(message|sms|mms|email|mail|chat|call|voice|notification|post|tweet|comment|directMessage)/i;
+const MAKES_ONE = /^(create|add|send|post|reply)/i;
+/**
+ * Does this step send something to a person: a message, an email, an SMS, a call, a public post? Told from the kind
+ * of step (its resource and its operation), for ANY app, so an app the office has never seen is covered: "send",
+ * "post", "reply"..., or making a new "message", "sms", "email", "comment"... A step that only reads is never one.
+ * Found in the review of 2026-11-15: an app that was not on the list above counted as an ordinary write, and with
+ * the owner's yes to test records it would have sent to whoever the sample data named.
+ */
+export function sendsMessage(step: { type: string; parameters?: Record<string, unknown> }): boolean {
+  if (MESSAGING_NODES.has(step.type)) return true;
+  if (step.type.startsWith(AI_PREFIX) || step.type === HTTP || step.type === SHEETS || isTriggerType(step.type) || step.type === MANUAL) return false;
+  const operation = String(step.parameters?.operation ?? "");
+  const resource = String(step.parameters?.resource ?? "");
+  if (READ_OPERATION.test(operation)) return false;
+  return SEND_OPERATION.test(operation) || (PEOPLE_RESOURCE.test(resource) && MAKES_ONE.test(operation));
+}
+
 /** How the test rules treat a step: where its output goes in a test, told from its type and its operation. */
 export function stepRole(step: { type: string; parameters?: Record<string, unknown> }): "trigger" | "sheet" | "email" | "message" | "http_write" | "ai" | "other" {
   const n = step as Node;
   if (isTriggerType(n.type) || n.type === MANUAL) return "trigger";
   if (n.type === SHEETS) return "sheet";
   if ((EMAIL_NODES[n.type] && sendsEmail(n)) || repliesByEmail(n)) return "email";
-  if (MESSAGING_NODES.has(n.type)) return "message";
+  if (sendsMessage(n)) return "message";
   if (isWriteHttp(n)) return "http_write";
   if (n.type.startsWith(AI_PREFIX)) return "ai";
   return "other";
@@ -397,6 +424,13 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
       switchedOff.push(n.name);
       continue;
     }
+    // Another workflow, or a command on a computer: off in every test copy, the office's own included.
+    if (RISKY_WITHOUT_LOGIN.has(n.type)) {
+      n.disabled = true;
+      switchedOff.push(n.name);
+      changes.push(`"${n.name}": switched off for the test (it runs another workflow or a command, which a test cannot make safe).`);
+      continue;
+    }
     if (n.type === SHEETS) {
       if (opts.sheet) {
         // Only the document and tab change. Column mappings, "column to match on" and values stay as Kai built them.
@@ -415,9 +449,9 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
       changes.push(`"${n.name}": recipient replaced with your own email; cc/bcc removed.`);
       continue;
     }
-    if (MESSAGING_NODES.has(n.type) || isWriteHttp(n) || repliesByEmail(n)) {
+    if (sendsMessage(n) || isWriteHttp(n) || repliesByEmail(n)) {
       // The owner named a test channel for this job: the step runs, pointed at that channel only.
-      const channel = hasReal && MESSAGING_NODES.has(n.type) ? opts.auto?.testChannels.find((c) => c.nodeType === n.type) : undefined;
+      const channel = hasReal && sendsMessage(n) ? opts.auto?.testChannels.find((c) => c.nodeType === n.type) : undefined;
       if (channel) {
         n.parameters[channel.param] = structuredClone(channel.value);
         changes.push(`"${n.name}": sends to your test channel "${channel.label}" for the test, not to the real one.`);
@@ -445,7 +479,7 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
     // stores are plugged in through other connection types and could read or write real data.
     const aiPart = keepsOwn && n.type.startsWith(AI_PREFIX) ? aiConnectionOf(copy, n.name) : null;
     const safeAi = keepsOwn && n.type.startsWith(AI_PREFIX) && (aiPart === null || aiPart === "ai_languageModel");
-    if (opts.liveWorkflow && ((keepsOwn && !safeAi) || RISKY_WITHOUT_LOGIN.has(n.type))) {
+    if (opts.liveWorkflow && keepsOwn && !safeAi) {
       n.disabled = true;
       switchedOff.push(n.name);
       changes.push(aiPart && n.type.startsWith(AI_PREFIX)
@@ -634,7 +668,9 @@ export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string, opts: { 
       const extra = email.ccBcc.filter((k) => String(holder?.[k] ?? "").trim() !== "");
       if (to.toLowerCase() !== ownerEmail.toLowerCase()) problems.push(`"${n.name}" would email "${to || "(empty)"}", not your own address.`);
       if (extra.length) problems.push(`"${n.name}" has cc/bcc recipients.`);
-    } else if (MESSAGING_NODES.has(n.type) || repliesByEmail(n)) {
+    } else if (RISKY_WITHOUT_LOGIN.has(n.type)) {
+      problems.push(`"${n.name}" (it runs another workflow or a command) is switched on.`);
+    } else if (sendsMessage(n) || repliesByEmail(n)) {
       // A message step may only be on when it points at the test channel the owner named for this job.
       const channel = repliesByEmail(n) ? undefined : (opts.testChannels ?? []).find((c) => c.nodeType === n.type);
       if (!channel) problems.push(`"${n.name}" (messaging node) is switched on.`);

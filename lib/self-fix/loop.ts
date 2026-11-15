@@ -514,7 +514,8 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       for (const line of state.notTested) {
         const off = (loadJobFiles(db, jobId).build!.workflow.nodes as Node[]).find((n) => n.name === /^"([^"]+)":/.exec(line)?.[1]);
         if (!off) continue;
-        if (/test records were not allowed/.test(line)) cant("write_step_off", off.type);
+        if (/runs another workflow or a command/.test(line)) cant("sub_workflow_off", off.type);
+        else if (/test records were not allowed/.test(line)) cant("write_step_off", off.type);
         else if (/could message real people or change another system/.test(line)) cant(stepRole(off) === "http_write" ? "http_write_off" : "message_step_off", off.type);
         else if (/uses a real login|AI step's memory/.test(line)) cant("other_login_off", off.type);
       }

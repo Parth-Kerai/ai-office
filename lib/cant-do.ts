@@ -44,13 +44,23 @@ export const KNOWN = {
   },
   message_step_off: {
     title: "A message step is left off when no test channel was named",
-    now: "A step that messages people stays switched off in the test copy unless the owner named a test channel for that kind of step, or the step cannot be pointed at one. It is reported as not tested.",
-    upgrade: "For message steps that cannot be redirected (a direct message, an SMS), let the owner name a test recipient per job, the way emails already go to the owner's own address.",
+    now: "A step that sends something to a person (a message, an SMS, a call, a public post, or an email from any app other than Gmail and Send Email) stays switched off in the test copy unless the owner named a test channel for that kind of step. It is told from what the step does, for any app, and reported as not tested.",
+    upgrade: "For message steps that cannot be pointed at a channel (a direct message, an SMS, an email from another app), read from the step's definition which setting holds the recipient, and point it at a test recipient the owner names per job, the way Gmail already goes to the owner's own address.",
   },
   write_step_off: {
     title: "A step that writes into a real place is left off without the owner's yes",
     now: "Without the owner's yes to clearly fake [TEST] records, steps that change real data stay off and are reported as not tested.",
     upgrade: "Offer a test copy of the place itself (a duplicate table, list or database made for the job) so nothing real is written and no yes is needed.",
+  },
+  sub_workflow_off: {
+    title: "A step that runs another workflow, or a command, is never run in a test",
+    now: "The other workflow is a real one and may email or message real people, and a command acts on a real computer. No test copy can make that safe, so the step is switched off in every test copy and what comes after it gets no result from it. It is reported as not tested.",
+    upgrade: "Make a [TEST] copy of the other workflow too, by the same safety rules, and point the step at that copy for the test.",
+  },
+  side_effect_messages: {
+    title: "A step that reaches people as a side effect is not recognised as a message",
+    now: "Some steps tell people something without \"sending a message\": a calendar event that emails its guests, a task that notifies the person it is given to. The office tells a message step from its kind (send, post, reply, a new message), so these count as ordinary writes: they run only with the owner's yes to test records, with the sample data's names.",
+    upgrade: "Ask once per job, for each step that writes, whether it tells anybody; and read the step's definition for settings such as \"send updates\" or \"notify\" and switch them off in the test copy.",
   },
   http_write_off: {
     title: "A web call that changes something is never run in a test",
@@ -168,8 +178,8 @@ export const KNOWN = {
     upgrade: "Also compare with the last build the office applied or pushed, and list those differences first.",
   },
   never_tried: {
-    title: "Never tried: sub-workflows, files and attachments, loops over many items",
-    now: "No job so far ran another workflow, carried a file, or looped over many items in a test. How the test copy and the judging behave there is not known.",
+    title: "Never tried: files and attachments, loops over many items",
+    now: "No job so far carried a file or looped over many items in a test. How the test copy and the judging behave there is not known.",
     upgrade: "One throwaway workflow of each kind through `npm run check:triggers`-style checks, then rules for what was found.",
   },
   unexpected_stop: {
