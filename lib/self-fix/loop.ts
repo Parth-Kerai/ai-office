@@ -337,15 +337,14 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     }
 
     /**
-     * The tests of one pass: the happy path first, then Rosa's order. Every pass gets IDs the real place has never
-     * seen (a fresh value where Rosa wrote {{RUN}}), the same for all tests of the pass so they can build on each other.
+     * The tests of one pass, in exactly Rosa's order: her order is what lets a test build on an earlier one (a
+     * cancellation after the booking it cancels). Every pass gets IDs the real place has never seen (a fresh value
+     * where Rosa wrote {{RUN}}), the same for all tests of the pass.
      */
     const tests = (): Array<{ name: string; payload: unknown }> => {
       if (trigger.kind === "manual") return [{ name: "manual-run", payload: null }];
-      const qa = loadJobFiles(db, jobId).qa!;
-      const happy = new Set(qa.testCases.filter((t) => t.kind === "happy_path").map((t) => t.payloadFile));
       const tag = freshRunTag();
-      return [...qa.payloads].sort((a, b) => Number(happy.has(b.fileName)) - Number(happy.has(a.fileName))).map((p) => ({ name: p.fileName, payload: withFreshIds(markTestPayload(p.payload), tag) }));
+      return loadJobFiles(db, jobId).qa!.payloads.map((p) => ({ name: p.fileName, payload: withFreshIds(markTestPayload(p.payload), tag) }));
     };
     /** Tests that prove the workflow's main purpose. One that does not reach its end can never count as passed. */
     const mainTests = new Set<string>();
@@ -353,7 +352,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     let rewrites = 0;
 
     /** Starts one test in n8n by itself, waits for the run, and judges it. */
-    const runOnce = async (t: { name: string; payload: unknown }): Promise<{ result: TestResult; ex: N8nExecution | null; mustRun: string[] }> => {
+    const runOnce = async (t: { name: string; payload: unknown }, firstOfPass: boolean): Promise<{ result: TestResult; ex: N8nExecution | null; mustRun: string[] }> => {
       const now = new Date().toISOString();
       const f = loadJobFiles(db, jobId);
       const flow = getFlow(db, jobId);
@@ -373,7 +372,8 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       let webhook: { method: string; body: Record<string, unknown>; query?: Record<string, string>; headers?: Record<string, string> } | undefined;
       if (t.payload !== null) {
         const sent = webhookRequest(t.payload);
-        const query = { ...sent.query, ...(expect?.happyPath ? { [CLEAR_PARAM]: "1" } : {}), ...(secret?.sentAs === "query" && flow.webhookSecret ? { [secret.name]: flow.webhookSecret } : {}) };
+        // The test sheet is cleared once, at the start of a pass: later tests of the pass build on what earlier ones wrote.
+        const query = { ...sent.query, ...(firstOfPass ? { [CLEAR_PARAM]: "1" } : {}), ...(secret?.sentAs === "query" && flow.webhookSecret ? { [secret.name]: flow.webhookSecret } : {}) };
         const headers = secret?.sentAs === "header" && flow.webhookSecret ? { [secret.name]: flow.webhookSecret } : {};
         webhook = { method: flow.testRun?.httpMethod ?? "POST", body: (sent.body ?? {}) as Record<string, unknown>, query, headers };
       }
@@ -449,7 +449,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       runs++;
       const runNo = state.tries.filter((x) => x.test === t.name).length + 1;
       say("rosa", "thinking", `Running the test "${t.name}" in n8n${runNo > 1 ? ` (run ${runNo})` : ""}…`);
-      const { result, ex, mustRun } = await runOnce(t);
+      const { result, ex, mustRun } = await runOnce(t, index === 0);
       patch(db, jobId, (f) => { if (f.testRun) f.testRun.results[t.name] = result; });
       const entry: SelfFix["tries"][number] = { test: t.name, run: runNo, status: result.status, message: result.message, executionId: result.executionId, at: result.at };
       state.tries.push(entry);

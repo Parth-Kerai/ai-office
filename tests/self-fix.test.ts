@@ -522,6 +522,33 @@ describe("the self-fix loop", () => {
     expect(loadJobFiles(db, job.id).qa!.payloads).toHaveLength(2);
   });
 
+  it("runs the tests in exactly Rosa's order, so a main test can build on an earlier test that is not one (found in the third real go)", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const ordered = {
+      ...QA,
+      testCases: [
+        QA.testCases[0],
+        { id: "T3", title: "Booking without a company", kind: "edge_case", payloadFile: "created-2.json", mustRunNodes: [], steps: ["Send it"], expected: "A page" },
+        { id: "T4", title: "Cancel that booking", kind: "happy_path", payloadFile: "cancelled.json", mustRunNodes: STEPS, steps: ["Send it"], expected: "Cancelled" },
+        QA.testCases[1],
+      ],
+      payloads: [
+        { fileName: "happy-path.json", description: "A new booking", payload: { type: "discovery-call", uid: "test-{{RUN}}-001", name: "[TEST] Jordan Lee" } },
+        { fileName: "created-2.json", description: "Another booking", payload: { type: "discovery-call", uid: "test-{{RUN}}-002", name: "[TEST] Sam Rivera" } },
+        { fileName: "cancelled.json", description: "The second booking is cancelled", payload: { type: "discovery-call", event: "CANCELLED", uid: "test-{{RUN}}-002", name: "[TEST] Sam Rivera" } },
+      ],
+    };
+    insertRun(db, { job_id: job.id, agent_id: "rosa", status: "done", output_json: JSON.stringify(ordered), finished_at: new Date().toISOString() });
+    const office = officeThatRemembers([]);
+    const state = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect(state.status).toBe("passed");
+    expect(state.summary).toBe("All 3 tests pass in n8n without a single fix.");
+    expect(state.tries.map((t) => t.test)).toEqual(["happy-path.json", "created-2.json", "cancelled.json"]);
+    // The test sheet is cleared once, at the start of the pass, not before every main test.
+    expect(office.log.started.map((s) => "aiOfficeClear" in (((s.inputs as any).webhookData.query ?? {}) as object))).toEqual([true, false, false]);
+  });
+
   it("uses new IDs on every pass and on every go", async () => {
     const db = openDb(":memory:");
     const job = doneJob(db, goodBuild());
