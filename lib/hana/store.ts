@@ -221,6 +221,32 @@ export function relatedLessons(db: DB, issue: { category: string; node_type: str
     .all(issue.category, lessonSignature(issue), limit) as LessonRow[];
 }
 
+/**
+ * Saves a lesson unless the same one is already there (same tags, same
+ * problem, same fix): the office meets the same cause in many jobs, and one
+ * lesson says it. Returns the lesson, and whether it is new.
+ */
+export function addLessonOnce(db: DB, l: NewLesson): { lesson: LessonRow; added: boolean } {
+  const same = db.prepare("SELECT * FROM hana_lessons WHERE signature = ? AND problem = ? AND fix = ? LIMIT 1").get(l.signature, l.problem, l.fix) as LessonRow | undefined;
+  return same ? { lesson: same, added: false } : { lesson: addLesson(db, l), added: true };
+}
+
+/**
+ * The lessons to read before building or reviewing a workflow that uses
+ * these kinds of step: every lesson with a real cause for one of them, newest
+ * first, each cause and fix once. Lessons that only say "it went away by
+ * itself" teach nothing and are left out. Not tied to a client.
+ */
+export function lessonsForSteps(db: DB, nodeTypes: string[], limit = 8): LessonRow[] {
+  const types = [...new Set(nodeTypes)].filter(Boolean);
+  if (types.length === 0) return [];
+  const rows = db
+    .prepare(`SELECT * FROM hana_lessons WHERE how_fixed <> 'recovered' AND node_type IN (${types.map(() => "?").join(", ")}) ORDER BY created_at DESC, rowid DESC`)
+    .all(...types) as LessonRow[];
+  const seen = new Set<string>();
+  return rows.filter((l) => l.cause && l.fix && !/^Not diagnosed/i.test(l.cause) && !seen.has(`${l.cause}|${l.fix}`) && !!seen.add(`${l.cause}|${l.fix}`)).slice(0, limit);
+}
+
 export function countLessons(db: DB): number {
   return (db.prepare("SELECT COUNT(*) AS n FROM hana_lessons").get() as { n: number }).n;
 }

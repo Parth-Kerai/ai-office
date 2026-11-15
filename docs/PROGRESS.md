@@ -709,6 +709,37 @@ Both throwaway workflows were deleted; none is left. No other workflow in n8n ch
 - A roll back restores the workflow; it does not restore anything a live run did in between.
 - The 3D office has no "Test and fix" or "Finish line" card yet (step 5).
 
+### Step 4: lessons before every build and every debug (2026-11-15, built; waiting for the owner's feedback)
+The owner's go-ahead: "Yes, step 4." The owner's words for it: "every new cause and fix becomes a general lesson for Hana, written so it applies to any app. Kai and Rosa check Hana's lessons before every build and every debug."
+
+- **Every cause and fix becomes a lesson** (all in Hana's own lessons, `hana_lessons`, tagged by kind of error and kind of step, never tied to a client):
+  - **What Kai's check finds before any test** (new): a setting name the step does not have, a login that is not one of the owner's or is of the wrong type, an empty chooser, a name or ID the account does not have, a step switched off without a reason, something n8n's own check refuses. The lesson is written in code the moment the check finds the cause, in words for any workflow that uses that kind of step (no step, workflow or client names in it).
+  - **What the self-fix loop fixes** (since step 2): Rosa writes the lesson with her diagnosis; it is saved when Kai's fix made the test pass.
+  - **What only the owner can fix**: Rosa's lesson when she finds it (since step 2), and now also the three cases the loop knows without an AI (a sign-in, a permission, a usage limit).
+  - The same lesson is saved once (`addLessonOnce`), however many jobs meet the same cause.
+- **Kai reads them before every build**: his first build, a fix after Rosa's review, a pass that fills in what his check found, a fix in the self-fix loop, and a rebuild. He gets the lessons for the kinds of step in Lena's plan (`lessonsForSteps`), newest first, at most 8.
+- **Rosa reads them before every review** (the kinds of step in the build), and before every debug she already got the lessons for that kind of error, also from other kinds of step (step 2).
+- Lessons that only say "it went away by itself" are left out: they teach nothing.
+- No other agent is given lessons.
+
+**Where the code is**: `addLessonOnce` and `lessonsForSteps` in `lib/hana/store.ts`; the `lesson` on each finding in `lib/handover/check.ts`, saved in `closeCheck` (`lib/handover/run.ts`); `OWNER_ONLY_LESSONS` in `lib/self-fix/loop.ts`; `lessonsBlock` in `lib/agents/team.ts` (Kai's and Rosa's input only); one sentence each in `agents/kai.md` and `agents/rosa.md`.
+
+**Checked**
+- 631 tests pass (3 new at the end of `tests/self-fix.test.ts`: the check's findings become lessons once, written without step or workflow names; Kai gets the lessons for his plan's kinds of step on every build and no others; Rosa gets them before her review; no other agent does; an owner-only stop is kept once). Typecheck clean.
+- **With the real data, free** (database backed up first: `backups/ai-office-2026-11-15-before-lessons.db`; n8n was only read): Kai's check was run on BrightPath's original build of 2026-11-14 and its causes were saved as lessons, 17 to 21:
+  1. Slack: built with a login that is not one of the owner's (built for `slackApi`; the owner's is `slackOAuth2Api`).
+  2. Notion (get many pages): built with a setting it does not have, `databaseId`; the real names are listed.
+  3. Notion (create a page): the same, with that step's own setting names.
+  4. Notion: the chooser `dataSourceId` left empty; name the thing and leave the value empty so the office looks it up.
+- Before his next build of BrightPath, Kai would now be given 6 lessons: those four, the owner's "not found: check which account the login is connected to", and one older lesson of Hana's for a Set step. Rosa's review input has them too.
+
+**Not checked**: a real (paid) build with the lessons in Kai's input, to see that he follows them.
+
+**Limits (told to the owner)**
+- Hana's older lessons were written about one workflow and name its steps (the one for a Set step names "Make Greeting", from the throwaway check of 2026-11-13). They are handed over as they are; only new lessons are written in general words.
+- Lessons are matched by the kind of step. A lesson about one app is not handed to Kai for another app, even where the mistake is of the same kind (Rosa does get those when she debugs).
+- At most 8 lessons per build, the newest first.
+
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
@@ -720,4 +751,4 @@ Nothing is open in the 2D office.
 
 3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
 
-Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) ran four times for real on BrightPath on 2026-11-15. The faults the first goes showed are fixed (fresh IDs on every pass; a main test that does not reach its end is never a pass; Rosa's order of tests is kept), and the fourth go passed all 9 tests. Not yet seen for real: Kai fixing a build inside the loop. Step 3 (the finish line and the go-live list) is built and was proven on throwaway workflows in the real n8n (create, apply after a backup, roll back, ask first when changed by hand); it has not run on a real job, and for BrightPath (switched on, set up by hand) it only ever asks. Waiting for the owner's feedback. Then step 4 (lessons before every build), only after the owner's yes.
+Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) ran four times for real on BrightPath on 2026-11-15. The faults the first goes showed are fixed (fresh IDs on every pass; a main test that does not reach its end is never a pass; Rosa's order of tests is kept), and the fourth go passed all 9 tests. Not yet seen for real: Kai fixing a build inside the loop. Step 3 (the finish line and the go-live list) is built and was proven on throwaway workflows in the real n8n (create, apply after a backup, roll back, ask first when changed by hand); it has not run on a real job, and for BrightPath (switched on, set up by hand) it only ever asks. Step 4 (every cause and fix becomes a lesson; Kai and Rosa read the matching lessons before every build, review and debug) is built, and the lessons from BrightPath's original build are saved. Waiting for the owner's feedback. Then step 5 (the live view in the 2D and the 3D office), only after the owner's yes.

@@ -122,6 +122,10 @@ The owner's request of 2026-11-15, the six points, the owner's answers and the s
   - Only the build the tests passed on is applied (`selfFix.passedBuild`, `buildHash`): a build that changed since is refused before n8n is contacted.
   - The real workflow gets the owner's real saved logins the build names (`keepRealLogins`), the job's secret (`withSecret`) and the real channel: the test channel exists only in the `[TEST]` copy. "Push to my n8n" keeps real logins the same way.
   - Verify any change to `finishJob` or `rollbackFinish` on a throwaway workflow, with the owner's go-ahead, never on a real one.
+- Lessons (step 4; the owner's rule: every new cause and fix becomes a general lesson for Hana, and Kai and Rosa check them before every build and every debug). All lessons live in Hana's `hana_lessons`, tagged by kind of error and kind of step, never tied to a client. Rules to keep:
+  - A new lesson is written for any workflow that uses that kind of step: no step, workflow or client names in its text. The findings of Kai's check carry their lesson (`lesson` on a `HandoverItem`), written in code; Rosa writes the lesson of a diagnosis; `OWNER_ONLY_LESSONS` holds the three the loop knows without an AI.
+  - Save with `addLessonOnce` (same tags, problem and fix: saved once).
+  - Kai's input gets `lessonsBlock` for the kinds of step in the plan on every build of his; Rosa's for the kinds of step in the build on every review; when they debug they get the lessons for that kind of error (`lessonsAbout`). No other agent is given lessons. A lesson never fails a build: reading them is wrapped so an error only leaves the block out.
 
 ## Workflow with the user
 - Build in phases (S, 1–6). After each phase: run tests, start the app, tell the user exactly how to try it, commit to git (`Phase N: <summary>`, never `.env`), then wait for "next".

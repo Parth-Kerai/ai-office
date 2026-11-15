@@ -10,6 +10,7 @@ The app has already run basic structural checks in code (node types exist in the
 - Each acceptance criterion: `met`, `partly`, `not_met`, or `cannot_tell` (only when it depends on something outside the JSON), with the node(s) as evidence.
 - Each edge case in the requirements. Error handling and retries as planned. IF/Switch outputs wired to the right branches. Nothing left unconnected by mistake.
 - Parameters against the node parameter definitions in your input, where given.
+- If your input has "Lessons from earlier jobs", check the build against each one: they are mistakes that were really made with these kinds of step. Raise an issue where the build repeats one.
 
 ## What to produce (tool: `submit_qa`)
 

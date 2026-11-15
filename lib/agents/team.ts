@@ -5,6 +5,7 @@ import { TEST_CREDENTIALS } from "../../config/test-run";
 import { handoverForKai, type HandoverReport } from "../handover/check";
 import { variantOfNode, variantOfPlanStep } from "../handover/definition";
 import type { KaiFacts } from "../handover/run";
+import { lessonsForSteps, ready } from "../hana/store";
 import { catalogSummary, loadCatalog, nodeTypeDocs, type DocVariant } from "../knowledge";
 import { removeJobFile, writeJobFile } from "../project-files";
 import {
@@ -109,6 +110,25 @@ function usedVariants(b: Build): DocVariant[] {
   return [...b.workflow.nodes, ...(b.errorWorkflow?.nodes ?? [])].map((n) => variantOfNode(n));
 }
 
+/**
+ * Hana's lessons for the kinds of step a plan or a build uses, read before
+ * every build (Kai) and every review (Rosa): what went wrong with such a step
+ * in any earlier job, why, and what to do. The owner's rule of 2026-11-15.
+ */
+function lessonsBlock(db: DB, types: string[]): string {
+  let lessons: ReturnType<typeof lessonsForSteps> = [];
+  try {
+    lessons = lessonsForSteps(ready(db), types);
+  } catch {
+    return ""; // lessons are a help, never a reason for a build to fail
+  }
+  if (lessons.length === 0) return "";
+  return text(
+    "Lessons from earlier jobs for the kinds of step used here (read these first; each one cost a failed test or a wrong build before)",
+    lessons.map((l) => `- [${(l.node_type ?? "any step").split(".").pop()}] When: ${l.problem}\n  Cause: ${l.cause}\n  What to do: ${l.fix}`).join("\n"),
+  );
+}
+
 function paramDocs(types: string[], variants: DocVariant[] = []): string {
   const { docs, missing } = nodeTypeDocs(types, variants);
   return join(
@@ -199,6 +219,7 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
           aiLogins.map((c) => `- ${c.nodeTypes.join(", ")}: "credentials": { "${c.credentialType}": { "id": "REPLACE_ME", "name": ${JSON.stringify(c.name)} } }`).join("\n"),
         ),
         ((ex) => ex && text("Real nodes from the owner's own workflows (copy their parameter style where it fits)", ex))(exampleNodesFor(types)),
+        lessonsBlock(db, types),
         fixes,
         notes,
       );
@@ -223,6 +244,7 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
           ].filter(Boolean).join("\n"),
         ))(getFlow(db, f.jobId).handover),
         paramDocs(usedTypes(b), usedVariants(b)),
+        lessonsBlock(db, usedTypes(b)),
         extra.dataRewrite && text(
           "Your sample data did not fit a real run: write your test cases and sample data again",
           `The test "${extra.dataRewrite.test}" was really run in n8n and could not reach its end, although the workflow did the right thing.\n` +

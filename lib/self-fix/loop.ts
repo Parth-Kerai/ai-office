@@ -5,7 +5,7 @@ import { addEvent, getFlow, getJob, setFlow, type DB, type JobFlowState } from "
 import { MAX_HANDOVER_PASSES, itemsForKai, withSecret, type HandoverTools } from "../handover/check";
 import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, variantOfNode } from "../handover/definition";
 import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools } from "../handover/run";
-import { addLesson, lessonsFor, relatedLessons, ready, type LessonRow } from "../hana/store";
+import { addLessonOnce, lessonsFor, relatedLessons, ready, type LessonRow } from "../hana/store";
 import { loadCatalog } from "../knowledge";
 import { pushAndVerify, type N8nClient, type N8nExecution, type N8nWorkflowInput } from "../n8n-client";
 import { startTestRun, type N8nMcp } from "../n8n-mcp";
@@ -197,6 +197,25 @@ export function ownerOnly(e: RunEvidence): string[] | null {
   }
   return null;
 }
+
+/** What the office remembers from each kind of "only the owner can fix this", written for any app. */
+const OWNER_ONLY_LESSONS: Partial<Record<string, { problem: string; cause: string; fix: string }>> = {
+  credentials: {
+    problem: "A step could not sign in to its app during a test run.",
+    cause: "The saved login is missing, expired, or connected to another account. No change to the workflow can fix a login.",
+    fix: 'Stop and tell the owner: in n8n, "Credentials", open the login the step uses, sign in again (or paste a fresh key), and check it is connected to the right account or workspace. Then test again.',
+  },
+  access: {
+    problem: "A step signed in to its app, but was not allowed to use the item it works on.",
+    cause: "The item (a channel, page, database, sheet or folder) is not shared with the account behind the saved login, or the app was not added to it.",
+    fix: "Stop and tell the owner: share the item with the account behind the login (or add the app to it) in the app itself. If the item is right but the account is not, check which account or workspace the login is connected to.",
+  },
+  quota: {
+    problem: "A step was refused by its app because a usage limit was reached.",
+    cause: "The plan's quota, the rate limit or the account's credit ran out. The workflow is not at fault.",
+    fix: "Stop and tell the owner: check the plan, the billing and the usage limits in the app's own account page, and add credit or wait until the limit resets.",
+  },
+};
 
 // ---------- Rosa reads the run ----------
 
@@ -460,7 +479,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         // A fix that made this test pass is worth remembering, for any app.
         for (const p of pending.splice(0).filter((x) => x.test === t.name)) {
           try {
-            addLesson(ready(db), {
+            addLessonOnce(ready(db), {
               signature: `${p.evidence.category}|${p.evidence.stepType ?? "-"}`, problem: p.diagnosis.lesson.problem, cause: p.diagnosis.lesson.cause, fix: p.diagnosis.lesson.fix,
               how_fixed: "fixed_by_office", workflow_name: first.build!.workflow.name, client_name: first.clientName,
             });
@@ -493,6 +512,15 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         entry.fixBy = "owner";
         entry.cause = fixed[0];
         state.ownerSteps = fixed;
+        // Kept as a lesson too: the next time this kind of step fails this way, nobody tries to "fix" the workflow.
+        const about = OWNER_ONLY_LESSONS[evidence.category];
+        if (about) {
+          try {
+            addLessonOnce(ready(db), { signature: `${evidence.category}|${evidence.stepType ?? "-"}`, ...about, how_fixed: "taught", workflow_name: first.build!.workflow.name, client_name: first.clientName });
+          } catch {
+            /* not worth stopping for */
+          }
+        }
         return end("needs_owner", `The test "${t.name}" needs you: ${fixed[0]}`);
       }
       const done = fixes.get(t.name) ?? 0;
@@ -524,7 +552,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       if (d.fixBy === "owner") {
         state.ownerSteps = d.ownerSteps.length ? d.ownerSteps : [d.cause];
         try {
-          addLesson(ready(db), { signature: `${evidence.category}|${evidence.stepType ?? "-"}`, problem: d.lesson.problem, cause: d.lesson.cause, fix: d.lesson.fix, how_fixed: "taught", workflow_name: first.build!.workflow.name, client_name: first.clientName });
+          addLessonOnce(ready(db), { signature: `${evidence.category}|${evidence.stepType ?? "-"}`, problem: d.lesson.problem, cause: d.lesson.cause, fix: d.lesson.fix, how_fixed: "taught", workflow_name: first.build!.workflow.name, client_name: first.clientName });
         } catch {
           /* not worth stopping for */
         }

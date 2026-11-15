@@ -56,6 +56,11 @@ export interface HandoverItem {
   kai: string | null;
   /** What the owner must do if it stays open: the exact clicks. */
   owner: string;
+  /**
+   * What the office learns from it, written for any workflow that uses this kind of step (no step, client or workflow
+   * names). Present on findings Kai can settle: the cause and the fix are known the moment the check finds them.
+   */
+  lesson?: { errorType: string; nodeType: string; problem: string; cause: string; fix: string };
 }
 
 export interface HandoverReport {
@@ -141,6 +146,14 @@ function loginIsOptional(node: WfNode, def: StepDefinition | null): boolean {
   return none && (def?.choices.authentication ?? []).some((c) => /^none$/i.test(c));
 }
 
+/** What the office learns when a step points at something the connected account does not have (the owner's lesson of 2026-11-15, for any app). */
+const notFoundLesson = (nodeType: string, path: string): NonNullable<HandoverItem["lesson"]> => ({
+  errorType: "wrong_resource", nodeType,
+  problem: `A step of this kind pointed at something ("${path}") that the connected account does not have.`,
+  cause: "The name or ID was assumed instead of read from the account, or the saved login is connected to a different account or workspace than the one meant.",
+  fix: "Take the name or ID from the list read from the real account. If it is not in the list, check which account or workspace the saved login is connected to before changing the workflow: reconnecting a login is for the owner, not for the builder.",
+});
+
 async function inBatches<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
   for (let i = 0; i < items.length; i += size) out.push(...(await Promise.all(items.slice(i, i + size).map(fn))));
@@ -206,6 +219,12 @@ export async function checkHandover(
         problem: `The step "${label(where, node.name)}" is switched off and no reason is written on it.`,
         kai: `"${node.name}" is switched off ("disabled": true) with no reason. Either switch it on (remove "disabled"), or keep it off and write the reason in the step's "notes" in words the owner can read.`,
         owner: `The step "${label(where, node.name)}" is switched off and nobody wrote why. In n8n: open the workflow, click the step, and either switch it on (the three dots on the step, "Activate") or write the reason in its Settings tab under "Notes".`,
+        lesson: {
+          errorType: "disabled_step", nodeType: node.type,
+          problem: "A step was handed over switched off with no reason written on it.",
+          cause: "The builder switched the step off and did not say why, so nobody can tell whether it is meant to stay off.",
+          fix: "Switch the step on, or keep it off and write the reason in the step's notes in words the owner can read.",
+        },
       });
     }
   }
@@ -322,6 +341,12 @@ export async function checkHandover(
         owner:
           `${plural(names.length, "The step", "The steps")} ${quote(names.map((n) => label(g.where, n)))} ${plural(names.length, "has", "have")} no saved login chosen. In n8n: open the workflow, double-click ${plural(names.length, "the step", "each step")}, ` +
           `and in "Credential to connect with" choose ${g.candidates.length === 1 ? `"${g.candidates[0].name}"` : `one of: ${quote(g.candidates.map((c) => c.name))}`}.`,
+        lesson: ((built) => ({
+          errorType: "credentials", nodeType: g.steps[0].type,
+          problem: `A step of this kind was built with a login that is not one of the owner's saved logins${built.length ? ` (it was built for the login type ${built.join(", ")})` : ""}.`,
+          cause: "The login was written from memory instead of copied from the owner's list of saved logins, so its name or its type did not match a real one.",
+          fix: `Use a saved login of a type the step accepts (${g.accepted.join(", ")}); the owner's is of type ${[...new Set(g.candidates.map((c) => c.type))].join(", ")}. Copy its type, id and name exactly, and set the step's sign-in setting to the value that belongs to that login type.`,
+        }))(Object.keys(g.steps[0].credentials ?? {})),
       });
     }
     for (const g of needsOwner.values()) {
@@ -374,6 +399,12 @@ export async function checkHandover(
         problem: `The step "${label(where, node.name)}" has ${plural(unknown.length, "a setting", "settings")} this kind of step does not have: ${unknown.join(", ")}.`,
         kai: `"${node.name}" has ${plural(unknown.length, "the setting", "the settings")} ${quote(unknown)}, which this step does not have. Its settings are: ${d.def.settings.join(", ")}. Use the right setting from its definition below (move the value there), or remove it.`,
         owner: `The step "${label(where, node.name)}" was built with ${plural(unknown.length, "a setting", "settings")} n8n does not know (${unknown.join(", ")}), so n8n ignores ${plural(unknown.length, "it", "them")}. In n8n: open the workflow, double-click the step, and fill in every field it shows.`,
+        lesson: {
+          errorType: "node_config", nodeType: node.type,
+          problem: `A step of this kind was built with ${plural(unknown.length, "a setting", "settings")} it does not have: ${unknown.join(", ")}.`,
+          cause: "The setting names were written from memory instead of from the step's definition in n8n. n8n ignores a setting it does not know, so the step looks filled in and is not.",
+          fix: `Use only the setting names in the step's definition from n8n. For this kind of step they are: ${d.def.settings.join(", ")}.`,
+        },
       });
     }
     for (const where of ["main", "error"] as const) {
@@ -391,6 +422,12 @@ export async function checkHandover(
               problem: `n8n's own check of the step "${label(where, node.name)}" says: ${c.errors.join("; ")}`,
               kai: `n8n's own check of "${node.name}" says: ${c.errors.join("; ")}. Change the step so that it passes (its exact definition is below).`,
               owner: `n8n's check of the step "${label(where, node.name)}" still reports: ${c.errors.join("; ")}. In n8n: open the workflow and double-click the step; the field is marked there.`,
+              lesson: {
+                errorType: "node_config", nodeType: node.type,
+                problem: `n8n's own check refused a step of this kind: ${c.errors.join("; ")}`,
+                cause: "A setting the step requires was missing, or held a value of a kind the step does not accept.",
+                fix: "Fill every setting the step's definition marks as required, with a value of the kind the definition names, before handing the build over.",
+              },
             });
           });
         } catch (err) {
@@ -506,6 +543,14 @@ export async function checkHandover(
               owner:
                 `The step "${step}": "${hit.at}" is not chosen.${wrongName} The account behind your login "${login.name}" has: ${named(list)}. ` +
                 `In n8n: open the workflow, double-click the step, and choose the right one in that field. If it is missing from the list, check which account or workspace the login "${login.name}" is connected to (Credentials, open the login).`,
+              lesson: wrongName
+                ? notFoundLesson(node.type, look.path)
+                : {
+                    errorType: "placeholder", nodeType: node.type,
+                    problem: `A step of this kind was handed over with its chooser "${look.path}" empty or holding a stand-in.`,
+                    cause: "The builder did not know the ID of the thing the step works on, and left the chooser empty instead of naming the thing.",
+                    fix: `Name the thing and leave the value empty ({"__rl": true, "mode": "list", "value": "", "cachedResultName": "<exact name>"}): the office looks the name up in the real account and fills in the ID. Or use the ID from the list the check read from the account.`,
+                  },
             });
             continue;
           }
@@ -526,6 +571,7 @@ export async function checkHandover(
               `The step "${step}" uses "${v.text}" (${hit.at}), but the account behind your login "${login.name}" has nothing with that name or ID. It has: ${named(list)}. ` +
               `Either the name is wrong, or the login is connected to a different account or workspace. In n8n: Credentials, open "${login.name}", and check which account or workspace it is connected to; reconnect it if it is the wrong one. ` +
               `If the account is right, create "${v.text}" in the app, or open the step and choose another one.`,
+            lesson: notFoundLesson(node.type, look.path),
           });
         }
       }

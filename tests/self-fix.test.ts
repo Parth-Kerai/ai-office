@@ -15,7 +15,7 @@ import { comparisonsOf, evidenceText, explainRun } from "@/lib/self-fix/explain"
 import { MAX_FIX_TRIES, SELF_FIX_LIMIT_USD, SelfFixError, answerAsk, fixedIds, needsAnswers, ownerOnly, prepareAsk, runSelfFix } from "@/lib/self-fix/loop";
 import { makeTestCopy, markTestPayload, readsOnly, stepRole, unsafeNodes, type TestChannel } from "@/lib/test-run";
 import { SAMPLE_ARCHITECTURE, SAMPLE_BRIEF, SAMPLE_DOCS, SAMPLE_PROPOSAL, SAMPLE_QA_PASS, SAMPLE_REQUIREMENTS, SAMPLE_SECURITY } from "./fixtures";
-import { LOGINS, fakeN8n, fixedBuild } from "./handover-fixtures";
+import { BROKEN_BUILD, LOGINS, fakeN8n, fixedBuild } from "./handover-fixtures";
 
 /**
  * The self-fix loop: the [TEST] copy with real logins, what the owner is
@@ -896,5 +896,108 @@ describe("the finish line", () => {
     const next = { name: "W", nodes: [{ name: "A", type: "x", parameters: { a: 2 } }, { name: "New", type: "x", parameters: {} }], connections: {} };
     expect(describeChange(now as any, next as any)).toEqual(["Steps added: New.", "Steps removed: Old.", "Steps whose settings change: A."]);
     expect(describeChange(now as any, { ...now, connections: {} } as any)).toEqual(["Nothing differs: the workflow in n8n already matches the tested build."]);
+  });
+});
+
+describe("lessons: every cause and fix is kept, and read before every build and every debug", () => {
+  it("turns what Kai's check finds into lessons for any workflow that uses that kind of step, once each", async () => {
+    const db = openDb(":memory:");
+    const client = createClient(db, `Lesson Cafe ${++n}`);
+    const job = createJob(db, client.id, SAMPLE_BRIEF.jobTitle);
+    insertRun(db, { job_id: job.id, agent_id: "maya", status: "done", output_json: JSON.stringify(SAMPLE_BRIEF), finished_at: new Date().toISOString() });
+    updateJob(db, job.id, { stage: "requirements", status: "active" });
+    useHandoverTools(fakeN8n().tools);
+    const team = () => ({
+      submit_requirements: [SAMPLE_REQUIREMENTS], submit_architecture: [SAMPLE_ARCHITECTURE], submit_workflow: [BROKEN_BUILD, fixedBuild()], submit_qa: [QA],
+      submit_security: [SAMPLE_SECURITY], submit_docs: [SAMPLE_DOCS], submit_proposal: [SAMPLE_PROPOSAL],
+    });
+    const m = fakeModel(team());
+    await runPipeline(db, job.id, m.streamer);
+    gateDecision(db, job.id, m.streamer, { action: "approve" });
+    for (let i = 0; i < 600 && isRunning(job.id); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(getJob(db, job.id)).toMatchObject({ stage: "done", status: "done" });
+
+    const lessons = db.prepare("SELECT * FROM hana_lessons ORDER BY rowid").all() as Array<Record<string, string>>;
+    expect(lessons.map((l) => `${l.error_type}|${l.node_type}`).sort()).toEqual(["credentials|n8n-nodes-base.slack", "node_config|n8n-nodes-base.notion", "placeholder|n8n-nodes-base.notion"]);
+    const setting = lessons.find((l) => l.error_type === "node_config")!;
+    expect(setting.problem).toBe("A step of this kind was built with a setting it does not have: databaseId.");
+    expect(setting.fix).toContain("dataSourceId");
+    expect(setting.how_fixed).toBe("fixed_by_office");
+    const login = lessons.find((l) => l.error_type === "credentials")!;
+    expect(login.fix).toContain("the owner's is of type slackOAuth2Api");
+    // Written for any workflow: no step name and no workflow name in the lesson itself.
+    for (const l of lessons) expect(`${l.problem} ${l.cause} ${l.fix}`).not.toMatch(/Create Lead Page|Post New Lead|Sample: bookings/);
+
+    // The same mistakes in another job do not make the same lessons again.
+    const again = createJob(db, client.id, "Second job");
+    insertRun(db, { job_id: again.id, agent_id: "maya", status: "done", output_json: JSON.stringify(SAMPLE_BRIEF), finished_at: new Date().toISOString() });
+    updateJob(db, again.id, { stage: "requirements", status: "active" });
+    const m2 = fakeModel(team());
+    await runPipeline(db, again.id, m2.streamer);
+    gateDecision(db, again.id, m2.streamer, { action: "approve" });
+    for (let i = 0; i < 600 && isRunning(again.id); i++) await new Promise((r) => setTimeout(r, 5));
+    expect((db.prepare("SELECT COUNT(*) AS c FROM hana_lessons").get() as { c: number }).c).toBe(3);
+
+    // The second job's plan uses none of those kinds of step (Gmail, Code, Sheets, Telegram): Kai is not handed lessons that do not apply.
+    expect(String(m2.requests.find((r) => r.tool === "submit_workflow")!.messages[0].content)).not.toContain("Lessons from earlier jobs");
+    // Rosa reviews a build that does use them: she is given them before her review.
+    const rosa = String(m2.requests.find((r) => r.tool === "submit_qa")!.messages[0].content);
+    expect(rosa).toContain("Lessons from earlier jobs for the kinds of step used here");
+    expect(rosa).toContain("[notion] When: A step of this kind was built with a setting it does not have: databaseId.");
+    expect(rosa).toContain("[slack] When: A step of this kind was built with a login that is not one of the owner's saved logins");
+  });
+
+  it("gives Kai the lessons for the kinds of step in the plan before he builds, also when he fixes and rebuilds", async () => {
+    const db = openDb(":memory:");
+    const { addLesson, lessonsForSteps, addLessonOnce } = await import("@/lib/hana/store");
+    const base = { how_fixed: "fixed_by_office" as const, workflow_name: "Some workflow", client_name: "Some client" };
+    addLesson(db, { ...base, signature: "node_config|n8n-nodes-base.googleSheets", problem: "A Sheets step wrote into the wrong tab.", cause: "The tab was given by position.", fix: "Give the tab by its name." });
+    addLesson(db, { ...base, signature: "credentials|n8n-nodes-base.telegram", problem: "A Telegram step could not sign in.", cause: "The bot token was revoked.", fix: "Tell the owner to make a new bot token." });
+    addLesson(db, { ...base, signature: "node_config|n8n-nodes-base.notion", problem: "A Notion lesson.", cause: "Not for this plan.", fix: "Not shown." });
+    addLesson(db, { ...base, how_fixed: "recovered", signature: "unknown|n8n-nodes-base.googleSheets", problem: "It failed once.", cause: "Not diagnosed: it stopped happening before anyone looked.", fix: "Nothing was changed." });
+    // The same lesson is not saved twice.
+    expect(addLessonOnce(db, { ...base, signature: "node_config|n8n-nodes-base.googleSheets", problem: "A Sheets step wrote into the wrong tab.", cause: "x", fix: "Give the tab by its name." }).added).toBe(false);
+    expect(lessonsForSteps(db, ["n8n-nodes-base.googleSheets", "n8n-nodes-base.telegram"]).map((l) => l.problem)).toEqual(["A Telegram step could not sign in.", "A Sheets step wrote into the wrong tab."]);
+    expect(lessonsForSteps(db, [])).toEqual([]);
+
+    const client = createClient(db, `Lesson Cafe ${++n}`);
+    const job = createJob(db, client.id, SAMPLE_BRIEF.jobTitle);
+    insertRun(db, { job_id: job.id, agent_id: "maya", status: "done", output_json: JSON.stringify(SAMPLE_BRIEF), finished_at: new Date().toISOString() });
+    updateJob(db, job.id, { stage: "requirements", status: "active" });
+    useHandoverTools(null);
+    const { SAMPLE_BUILD, SAMPLE_QA_FAIL, SAMPLE_QA_PASS } = await import("./fixtures");
+    const m = fakeModel({
+      submit_requirements: [SAMPLE_REQUIREMENTS], submit_architecture: [SAMPLE_ARCHITECTURE], submit_workflow: [SAMPLE_BUILD, SAMPLE_BUILD], submit_qa: [SAMPLE_QA_FAIL, SAMPLE_QA_PASS],
+      submit_security: [SAMPLE_SECURITY], submit_docs: [SAMPLE_DOCS], submit_proposal: [SAMPLE_PROPOSAL],
+    });
+    await runPipeline(db, job.id, m.streamer);
+    gateDecision(db, job.id, m.streamer, { action: "approve" });
+    for (let i = 0; i < 600 && isRunning(job.id); i++) await new Promise((r) => setTimeout(r, 5));
+    const builds = m.requests.filter((r) => r.tool === "submit_workflow").map((r) => String(r.messages[0].content));
+    expect(builds).toHaveLength(2); // the build, and the fix after Rosa's review
+    for (const text of builds) {
+      expect(text).toContain("Lessons from earlier jobs for the kinds of step used here");
+      expect(text).toContain("[googleSheets] When: A Sheets step wrote into the wrong tab.\n  Cause: The tab was given by position.\n  What to do: Give the tab by its name.");
+      expect(text).toContain("[telegram] When: A Telegram step could not sign in.");
+      expect(text).not.toContain("A Notion lesson.");
+      expect(text).not.toContain("Not diagnosed");
+      expect(text).not.toContain("Some client"); // a lesson is never tied to a client
+    }
+    // No other agent is given lessons.
+    for (const tool of ["submit_requirements", "submit_architecture", "submit_security", "submit_docs", "submit_proposal"]) {
+      expect(String(m.requests.find((r) => r.tool === tool)!.messages[0].content)).not.toContain("Lessons from earlier jobs");
+    }
+  });
+
+  it("keeps what only the owner could fix as a lesson too, once", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const office = fakeOffice(() => ({ ...ALL_RAN, "Post New Lead": { error: "invalid_auth" } }));
+    await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    const lessons = db.prepare("SELECT * FROM hana_lessons").all() as Array<Record<string, string>>;
+    expect(lessons).toHaveLength(1);
+    expect(lessons[0]).toMatchObject({ error_type: "credentials", node_type: "n8n-nodes-base.slack", how_fixed: "taught", problem: "A step could not sign in to its app during a test run." });
+    expect(lessons[0].fix).toContain("check it is connected to the right account or workspace");
   });
 });

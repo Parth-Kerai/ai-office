@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { OfficeEvent } from "../agents/runner";
 import { loadJobFiles } from "../agents/team";
 import { addEvent, getFlow, insertRun, setFlow, updateRun, type DB } from "../db";
+import { addLessonOnce, ready } from "../hana/store";
 import { n8nBaseUrl } from "../key-checks";
 import { lacksDoc, saveFetchedDoc } from "../knowledge";
 import { mcpFromEnv, mcpTokenSet } from "../n8n-mcp";
@@ -151,6 +152,20 @@ export function closeCheck(db: DB, jobId: string, runId: string, report: Handove
       addresses: report.addresses.map((a) => ({ step: a.step, method: a.method, url: webhookUrl(a, access.baseUrl, access.secret), secret: a.secret })),
     };
     setFlow(db, jobId, flow);
+  }
+  // Every cause the check found and Kai can settle is a lesson for the next build of that kind of step (any client, any app).
+  if (!final) {
+    for (const item of itemsForKai(report)) {
+      if (!item.lesson) continue;
+      try {
+        addLessonOnce(ready(db), {
+          signature: `${item.lesson.errorType}|${item.lesson.nodeType}`, problem: item.lesson.problem, cause: item.lesson.cause, fix: item.lesson.fix,
+          how_fixed: "fixed_by_office", workflow_name: build.workflow.name, client_name: files.clientName,
+        });
+      } catch {
+        /* a lesson that could not be saved must not stop a build */
+      }
+    }
   }
   // The run carries the build (with what the check filled in), so it is the job's newest build from here on.
   updateRun(db, runId, { status: "done", summary, output_md: md, output_json: JSON.stringify(build, null, 2), finished_at: new Date().toISOString() });
