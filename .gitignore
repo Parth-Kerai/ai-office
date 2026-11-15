@@ -1,4 +1,7 @@
 .env
+# Any other settings file with real values (.env.local, .env.production ...); only the empty example is kept
+.env.*
+!.env.example
 node_modules
 /projects
 /data
