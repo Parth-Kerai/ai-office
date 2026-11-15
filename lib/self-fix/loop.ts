@@ -1,7 +1,7 @@
 import type { ModelStreamer } from "../agents/llm";
 import { runAgent, type AgentSpec, type OfficeEvent, type RunResult } from "../agents/runner";
 import { FINALIZE, SPECS, buildInput, loadJobFiles, type InputExtra } from "../agents/team";
-import { addEvent, getFlow, getJob, insertRun, setFlow, type DB, type JobFlowState } from "../db";
+import { addEvent, closeStaleRuns, getFlow, getJob, insertRun, setFlow, type DB, type JobFlowState } from "../db";
 import { MAX_HANDOVER_PASSES, itemsForKai, ownerList, withSecret, type HandoverTools } from "../handover/check";
 import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, variantOfNode } from "../handover/definition";
 import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools } from "../handover/run";
@@ -11,7 +11,7 @@ import { kindsOfNotChecked, noteCantDo, noteNew, syncCantDoFile, type CantDoKind
 import { investigateStep, investigationBlock, investigationLines, ownerStepsFromFacts, type Investigation } from "../investigate";
 import { pushAndVerify, type N8nClient, type N8nExecution, type N8nWorkflowInput } from "../n8n-client";
 import { pinShapes, startTestRun, testWithPins, type N8nMcp } from "../n8n-mcp";
-import { holdJob, publish as publishToJob, writeJobLog } from "../orchestrator";
+import { holdJob, isRunning, publish as publishToJob, writeJobLog } from "../orchestrator";
 import { DiagnosisSchema, qaPassed, type Build, type Diagnosis } from "../schemas/team";
 import {
   CLEAR_PARAM, RUN_MARK, SETUP_PREFIX, autoTrigger, buildExpectations, chatMessage, formFields, freshRunTag, handTest, judgeExecution, makeTestCopy, markTestPayload, readsOnly, stepRole, triggerItems,
@@ -47,6 +47,29 @@ import { buildHash } from "./finish";
 export const MAX_FIX_TRIES = 3;
 /** The loop's own cost limit per job, in US dollars (the owner's number). */
 export const SELF_FIX_LIMIT_USD = 1.5;
+/** What "Add to the testing limit" adds each time, in US dollars. */
+export const SELF_FIX_STEP_USD = 1;
+/** Below this much left of the limit there is not enough for one more fix, and the card offers to add to it. */
+export const SELF_FIX_LOW_USD = 0.25;
+
+/** This job's testing limit: the loop's own limit plus what the owner added. */
+export const loopLimit = (flow: Pick<JobFlowState, "selfFixExtraUsd">): number => Number((SELF_FIX_LIMIT_USD + (flow.selfFixExtraUsd ?? 0)).toFixed(2));
+
+/**
+ * The owner adds to this job's testing limit (the loop's US$1.50 is counted over all its goes, so a job that needed
+ * several fixes would otherwise be paused for good). It only moves the loop's own limit: the job's cost cap still
+ * applies, and nothing is spent by this.
+ */
+export function raiseLoopLimit(db: DB, jobId: string): number {
+  const flow = getFlow(db, jobId);
+  flow.selfFixExtraUsd = Number(((flow.selfFixExtraUsd ?? 0) + SELF_FIX_STEP_USD).toFixed(2));
+  const limit = loopLimit(flow);
+  if (flow.selfFix) flow.selfFix = { ...flow.selfFix, limitUsd: limit };
+  setFlow(db, jobId, flow);
+  addEvent(db, jobId, "owner", "selffix", `Added US$${SELF_FIX_STEP_USD.toFixed(2)} to this job's testing limit: it is now US$${limit.toFixed(2)} (inside the job's cost cap).`);
+  return limit;
+}
+
 /** How long the loop waits before starting a test again when n8n says "too many requests": twice, then it gives up. */
 export const RATE_LIMIT_WAITS_MS = [20_000, 45_000];
 /** Tests started in one go of the loop, at most (a run is free, but a loop must end). */
@@ -307,6 +330,27 @@ export function selfFixReportMd(s: SelfFix): string {
   ].join("\n");
 }
 
+// ---------- a go that was cut off ----------
+
+/**
+ * A go that says "running" while nothing is running was cut off: the app was
+ * stopped (or the computer slept) in the middle of it. Which jobs are being
+ * worked on is only held in memory, so after a restart nobody would ever end
+ * that go, and "Test and fix" would stay on "Working…" for good. This ends it
+ * as "stopped", closes the runs it left open, and says so. Returns true when
+ * it did. Running a test is free and nothing is lost: the owner starts again.
+ */
+export function recoverInterruptedGo(db: DB, jobId: string): boolean {
+  const flow = getFlow(db, jobId);
+  if (flow.selfFix?.status !== "running" || isRunning(jobId)) return false;
+  const message = "The app was stopped while the tests were running, so this go did not finish. Nothing was lost: press “Test and fix” again.";
+  flow.selfFix = { ...flow.selfFix, status: "stopped", finishedAt: new Date().toISOString(), now: message, summary: message };
+  setFlow(db, jobId, flow);
+  closeStaleRuns(db, jobId);
+  addEvent(db, jobId, "rosa", "selffix", message);
+  return true;
+}
+
 // ---------- the loop ----------
 
 export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer, deps: SelfFixDeps): Promise<SelfFix> {
@@ -324,7 +368,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
 
   const tools = deps.tools === undefined ? handoverTools() : deps.tools;
   const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  const limit = deps.limitUsd ?? SELF_FIX_LIMIT_USD;
+  const limit = deps.limitUsd ?? loopLimit(getFlow(db, jobId));
   const sheet = deps.sheet ?? undefined;
   const pub = (e: OfficeEvent) => publishToJob(jobId, e);
   const costStart = job.cost_usd;

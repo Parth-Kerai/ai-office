@@ -22,7 +22,7 @@ describe("3D office: the Test and fix card is the 2D card, unchanged", () => {
   });
 
   it("sends the same data with each request as the 2D card does", () => {
-    for (const body of ['{ action: "start" }', '{ action: "finish" }', '{ action: "finish", create: true }', '{ action: "finish", approve: true }', '{ action: "rollback" }', 'action: "answer", allowWrites, channels: Object.fromEntries(ask.messages.map((m) => [m.nodeType, channels[m.nodeType] || null]))']) {
+    for (const body of ['{ action: "start" }', '{ action: "raise_limit" }', '{ action: "finish" }', '{ action: "finish", create: true }', '{ action: "finish", approve: true }', '{ action: "rollback" }', 'action: "answer", allowWrites, channels: Object.fromEntries(ask.messages.map((m) => [m.nodeType, channels[m.nodeType] || null]))']) {
       expect(card, `SelfFix.tsx should send ${body}`).toContain(body);
       expect(twoD, `SelfFixPanel.tsx sends ${body}`).toContain(body);
     }

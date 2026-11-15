@@ -10,10 +10,10 @@ import { GENERATED_SECRET_STANDIN, checkHandover, renderHandoverMd, webhookUrl, 
 import { useHandoverTools } from "@/lib/handover/run";
 import { N8nError, type N8nClient, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "@/lib/n8n-client";
 import { FinishError, buildHash, describeChange, finishJob, rollbackFinish } from "@/lib/self-fix/finish";
-import { gateDecision, isRunning, runPipeline } from "@/lib/orchestrator";
+import { gateDecision, holdJob, isRunning, runPipeline } from "@/lib/orchestrator";
 import type { Build } from "@/lib/schemas/team";
 import { comparisonsOf, evidenceText, explainRun } from "@/lib/self-fix/explain";
-import { MAX_FIX_TRIES, RATE_LIMIT_WAITS_MS, SELF_FIX_LIMIT_USD, SelfFixError, answerAsk, fixedIds, needsAnswers, ownerOnly, prepareAsk, runSelfFix, selfFixReportMd } from "@/lib/self-fix/loop";
+import { MAX_FIX_TRIES, RATE_LIMIT_WAITS_MS, SELF_FIX_LIMIT_USD, SELF_FIX_STEP_USD, SelfFixError, loopLimit, raiseLoopLimit, recoverInterruptedGo, answerAsk, fixedIds, needsAnswers, ownerOnly, prepareAsk, runSelfFix, selfFixReportMd } from "@/lib/self-fix/loop";
 import { makeTestCopy, markTestPayload, readsOnly, stepRole, unsafeNodes, type TestChannel } from "@/lib/test-run";
 import { SAMPLE_ARCHITECTURE, SAMPLE_BRIEF, SAMPLE_DOCS, SAMPLE_PROPOSAL, SAMPLE_QA_PASS, SAMPLE_REQUIREMENTS, SAMPLE_SECURITY } from "./fixtures";
 import { BROKEN_BUILD, LISTS as LISTS_FOR_CHECK, LOGINS, fakeN8n, fixedBuild } from "./handover-fixtures";
@@ -1207,5 +1207,70 @@ describe("the \"Can't do yet\" list: what a go could not do is counted, once per
     expect(after.endsWith("\n<!-- cant-do-yet:end -->\n\n## Next\nNotes below.\n")).toBe(true);
     expect(after).toContain("#### Met in real jobs\n1. **What a workflow does when a step fails is not tested** (met 1 time, last on ");
     expect(after).not.toContain("(empty)");
+  });
+});
+
+describe("found in the review of 2026-11-15: a go that was cut off, and a testing limit that is used up", () => {
+  const going = (over: Record<string, unknown> = {}) => ({ status: "running", startedAt: "2026-11-15T08:00:00.000Z", finishedAt: null, spentUsd: 0.2, limitUsd: 1.5, now: 'Running the test "happy-path.json" in n8n…', tries: [], ownerSteps: [], notTested: [], summary: "", ...over });
+
+  it("ends a go that says \"running\" while nothing is running, so the button works again; a go that really runs is left alone", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const flow = getFlow(db, job.id);
+    flow.selfFix = going() as never;
+    setFlow(db, job.id, flow);
+    insertRun(db, { job_id: job.id, agent_id: "rosa", status: "thinking", summary: "Reading the failed run" });
+
+    // The app was restarted: nothing holds the job any more.
+    expect(isRunning(job.id)).toBe(false);
+    expect(recoverInterruptedGo(db, job.id)).toBe(true);
+    const after = getFlow(db, job.id).selfFix!;
+    expect(after.status).toBe("stopped");
+    expect(after.summary).toContain("The app was stopped while the tests were running");
+    expect(after.summary).toContain("press “Test and fix” again");
+    expect(after.spentUsd).toBe(0.2); // what was spent stays counted
+    expect(listRuns(db, job.id).filter((r) => r.status === "thinking")).toEqual([]);
+    expect(recoverInterruptedGo(db, job.id)).toBe(false); // once
+    // The next go starts normally.
+    const next = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(fakeOffice(() => ALL_RAN)));
+    expect(next.status).toBe("passed");
+
+    // A go that is really running (the job is held) is never ended from outside.
+    const busy = doneJob(db, goodBuild());
+    const f2 = getFlow(db, busy.id);
+    f2.selfFix = going() as never;
+    setFlow(db, busy.id, f2);
+    const release = holdJob(busy.id)!;
+    expect(recoverInterruptedGo(db, busy.id)).toBe(false);
+    expect(getFlow(db, busy.id).selfFix!.status).toBe("running");
+    release();
+  });
+
+  it("lets the owner add to a job's testing limit when it is used up, inside the job's cap, without spending anything", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db);
+    const flow = getFlow(db, job.id);
+    expect(loopLimit(flow)).toBe(SELF_FIX_LIMIT_USD);
+    // Earlier goes used the whole limit.
+    flow.selfFix = going({ status: "paused", spentUsd: SELF_FIX_LIMIT_USD, finishedAt: "x" }) as never;
+    setFlow(db, job.id, flow);
+    const office = fakeOffice((_n, wf) => (JSON.stringify(wf.nodes).includes("REPLACE_WITH_EVENT_SLUG") ? STOPS_AT_FILTER : ALL_RAN));
+    const stuck = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect(stuck.status).toBe("paused");
+    expect(stuck.summary).toContain("reached its own cost limit");
+
+    const cost = getJob(db, job.id)!.cost_usd;
+    expect(raiseLoopLimit(db, job.id)).toBe(SELF_FIX_LIMIT_USD + SELF_FIX_STEP_USD);
+    expect(getJob(db, job.id)!.cost_usd).toBe(cost); // adding to the limit costs nothing
+    expect(getFlow(db, job.id).selfFix!.limitUsd).toBe(2.5); // the card shows the new limit at once
+    expect(getFlow(db, job.id).selfFixExtraUsd).toBe(1);
+    expect((db.prepare("SELECT message FROM job_events WHERE job_id = ? ORDER BY id DESC LIMIT 1").get(job.id) as { message: string }).message).toContain("it is now US$2.50 (inside the job's cost cap)");
+
+    // Now the office can pay for the fix, and the go passes.
+    const m = fakeModel({ submit_diagnosis: [diagnosis()], submit_workflow: [goodBuild()] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+    expect(state).toMatchObject({ status: "passed", limitUsd: 2.5 });
+    expect(m.requests.map((r) => r.tool)).toEqual(["submit_diagnosis", "submit_workflow"]);
+    expect(raiseLoopLimit(db, job.id)).toBe(3.5); // and again, a dollar at a time
   });
 });

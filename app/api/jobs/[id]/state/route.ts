@@ -7,6 +7,7 @@ import { keyStatus } from "@/lib/key-checks";
 import type { N8nWorkflowInput } from "@/lib/n8n-client";
 import { TestRunError, testTrigger } from "@/lib/test-run";
 import { isRunning } from "@/lib/orchestrator";
+import { recoverInterruptedGo } from "@/lib/self-fix/loop";
 import { projectsRoot } from "@/lib/project-files";
 import path from "node:path";
 
@@ -18,6 +19,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   const db = getDb();
   const job = getJob(db, id);
   if (!job) return Response.json({ error: "Job not found" }, { status: 404 });
+  // A go that was cut off when the app stopped is ended here, so its card never stays on "Working…".
+  recoverInterruptedGo(db, id);
   const flow = getFlow(db, id);
   const client = getClient(db, job.client_id)!;
   // What the n8n buttons need: is there a build, can it be test-run, which payloads exist.

@@ -491,6 +491,8 @@ export interface JobFlowState {
   testSetup?: { answeredAt: string; allowWrites: boolean; testChannels: Array<{ nodeType: string; param: string; value: unknown; label: string }> };
   /** Rosa's sample data was looked at once for IDs that are the same on every run (and written again if it had any). */
   freshIdsChecked?: boolean;
+  /** What the owner added to this job's testing limit (US dollars), on top of the loop's own limit. Still inside the job's cost cap. */
+  selfFixExtraUsd?: number;
   /** The self-fix loop: what it is doing now and everything it tried. */
   selfFix?: {
     status: "running" | "passed" | "needs_owner" | "stopped" | "paused" | "failed";

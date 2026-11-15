@@ -185,6 +185,14 @@ export function SelfFixCard({ jobId, live, onChanged, onConfirm }: { jobId: stri
           <p className="st-caption">
             Cost of testing and fixing on this job: ${state.spentUsd.toFixed(2)} of its ${state.limitUsd.toFixed(2)} limit (inside the job&apos;s cap).
           </p>
+          {state.limitUsd - state.spentUsd < 0.25 && (
+            <p className="st-caption">
+              The testing limit is used up, so the office cannot pay for another fix on this job.{" "}
+              <button type="button" className="st-btn" disabled={busy || working} onClick={() => act({ action: "raise_limit" })}>
+                Add US$1.00 to the testing limit
+              </button>
+            </p>
+          )}
         </>
       )}
 

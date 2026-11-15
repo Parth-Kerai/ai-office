@@ -195,6 +195,14 @@ export function SelfFixPanel({ jobId, live, onChanged }: { jobId: string; live: 
           <p className="text-muted">
             Cost of testing and fixing on this job: ${state.spentUsd.toFixed(2)} of its ${state.limitUsd.toFixed(2)} limit (inside the job&apos;s cap).
           </p>
+          {state.limitUsd - state.spentUsd < 0.25 && (
+            <p className="flex flex-wrap items-center gap-2">
+              <span>The testing limit is used up, so the office cannot pay for another fix on this job.</span>
+              <button type="button" className={btn} disabled={busy || working} onClick={() => act({ action: "raise_limit" })}>
+                Add US$1.00 to the testing limit
+              </button>
+            </p>
+          )}
         </div>
       )}
       {state?.status === "passed" && <FinishLine live={live} busy={busy || working} act={act} />}

@@ -10,7 +10,7 @@ import { CHANGE_NOTE_MAX, CHANGE_NOTE_MIN } from "@/lib/job-tools";
 import { RebuildError } from "@/lib/rebuild";
 import { ChangeError, startChange, testThenFinish } from "@/lib/self-fix/change";
 import { FinishError, finishJob, rollbackFinish } from "@/lib/self-fix/finish";
-import { SelfFixError, answerAsk, needsAnswers, prepareAsk } from "@/lib/self-fix/loop";
+import { SelfFixError, answerAsk, needsAnswers, prepareAsk, raiseLoopLimit, recoverInterruptedGo } from "@/lib/self-fix/loop";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +20,8 @@ const Body = z.discriminatedUnion("action", [
   // The finish line. `approve`: yes to changing a workflow that is switched on or was changed by hand. `create`: make the real workflow.
   z.object({ action: z.literal("finish"), approve: z.boolean().optional(), create: z.boolean().optional() }),
   z.object({ action: z.literal("rollback") }),
+  // The owner adds US$1.00 to this job's testing limit (inside the job's cost cap). Nothing is spent by it.
+  z.object({ action: z.literal("raise_limit") }),
   // "Fix or change this job": the owner's note. Kai changes his build with it, Rosa reviews, then the tests run by themselves.
   z.object({ action: z.literal("change"), note: z.string().trim().min(CHANGE_NOTE_MIN).max(CHANGE_NOTE_MAX) }),
 ]);
@@ -50,7 +52,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       return Response.json({ setup: answerAsk(db, id, { allowWrites: body.data.allowWrites, channels: body.data.channels }) });
     }
     if (job.status !== "done") throw new SelfFixError("The office tests and fixes by itself once a job is finished.");
+    recoverInterruptedGo(db, id); // a go cut off by a restart never blocks the next one
     if (isRunning(id)) throw new SelfFixError("The team is still working on this job.");
+    if (body.data.action === "raise_limit") return Response.json({ limitUsd: raiseLoopLimit(db, id) });
     if (body.data.action === "finish") return Response.json({ finish: await finishJob(db, id, n8nFromEnv(), { approve: body.data.approve === true, create: body.data.create === true }) });
     if (body.data.action === "rollback") return Response.json({ finish: await rollbackFinish(db, id, n8nFromEnv()) });
     const mcp = mcpFromEnv(); // throws with the exact clicks when the token is missing
