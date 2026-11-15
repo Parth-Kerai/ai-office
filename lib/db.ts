@@ -458,6 +458,8 @@ export interface JobFlowState {
   };
   /** The owner's answers, kept for the job. */
   testSetup?: { answeredAt: string; allowWrites: boolean; testChannels: Array<{ nodeType: string; param: string; value: unknown; label: string }> };
+  /** Rosa's sample data was looked at once for IDs that are the same on every run (and written again if it had any). */
+  freshIdsChecked?: boolean;
   /** The self-fix loop: what it is doing now and everything it tried. */
   selfFix?: {
     status: "running" | "passed" | "needs_owner" | "stopped" | "paused" | "failed";

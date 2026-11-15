@@ -11,7 +11,7 @@ import type { N8nClient, N8nExecution, N8nWorkflow, N8nWorkflowInput } from "@/l
 import { gateDecision, isRunning, runPipeline } from "@/lib/orchestrator";
 import type { Build } from "@/lib/schemas/team";
 import { comparisonsOf, evidenceText, explainRun } from "@/lib/self-fix/explain";
-import { MAX_FIX_TRIES, SELF_FIX_LIMIT_USD, SelfFixError, answerAsk, needsAnswers, ownerOnly, prepareAsk, runSelfFix } from "@/lib/self-fix/loop";
+import { MAX_FIX_TRIES, SELF_FIX_LIMIT_USD, SelfFixError, answerAsk, fixedIds, needsAnswers, ownerOnly, prepareAsk, runSelfFix } from "@/lib/self-fix/loop";
 import { makeTestCopy, markTestPayload, readsOnly, stepRole, unsafeNodes, type TestChannel } from "@/lib/test-run";
 import { SAMPLE_ARCHITECTURE, SAMPLE_BRIEF, SAMPLE_DOCS, SAMPLE_PROPOSAL, SAMPLE_QA_PASS, SAMPLE_REQUIREMENTS, SAMPLE_SECURITY } from "./fixtures";
 import { LOGINS, fakeN8n, fixedBuild } from "./handover-fixtures";
@@ -470,10 +470,35 @@ describe("the self-fix loop", () => {
     return qa;
   };
 
+  it("has Rosa write old sample data again BEFORE the first test when its IDs are the same on every run (once per job)", async () => {
+    expect(fixedIds([{ fileName: "a.json", payload: { payload: { uid: "test-uid-001", rescheduleUid: "x-1", booking_id: "b-9", orderNumber: "1001", attendees: [{ id: "p1", email: "a@example.com" }] }, paid: "yes", valid: "true", android: "x", eventTypeId: 12, fresh: { uid: "t-{{RUN}}-1" } } }]).map((f) => f.path))
+      .toEqual(["payload.uid", "payload.rescheduleUid", "payload.booking_id", "payload.orderNumber", "payload.attendees[0].id"]);
+
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    insertRun(db, { job_id: job.id, agent_id: "rosa", status: "done", output_json: JSON.stringify(withUid()), finished_at: new Date().toISOString() });
+    const office = officeThatRemembers(); // "test-uid-001" is already in the real place
+    const m = fakeModel({ submit_qa: [QA_FRESH] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+    expect(state.status).toBe("passed");
+    expect(m.requests.map((r) => r.tool)).toEqual(["submit_qa"]); // no test had to fail first
+    expect(String(m.requests[0].messages[0].content)).toContain('happy-path.json: uid = "test-uid-001"');
+    expect(office.log.started.map(uidOf).every((id) => /^test-[a-z0-9]{8,}-001$/.test(id))).toBe(true);
+    expect(getFlow(db, job.id).freshIdsChecked).toBe(true);
+    // The next go does not ask her again.
+    const next = fakeModel({});
+    expect((await runSelfFix(db, job.id, next.streamer, deps(office))).status).toBe("passed");
+    expect(next.requests).toHaveLength(0);
+  });
+
   it("never counts a main test that did not reach its end: Rosa writes the sample data again with fresh IDs, and it runs again", async () => {
     const db = openDb(":memory:");
     const job = doneJob(db, goodBuild());
     insertRun(db, { job_id: job.id, agent_id: "rosa", status: "done", output_json: JSON.stringify(withUid()), finished_at: new Date().toISOString() });
+    // The sample data was already looked at once for this job, so nothing is written again up front.
+    const checked = getFlow(db, job.id);
+    checked.freshIdsChecked = true;
+    setFlow(db, job.id, checked);
     const office = officeThatRemembers();
     const m = fakeModel({ submit_diagnosis: [usedId], submit_qa: [QA_FRESH] });
     const state = await runSelfFix(db, job.id, m.streamer, deps(office));

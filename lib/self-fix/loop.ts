@@ -12,7 +12,7 @@ import { startTestRun, type N8nMcp } from "../n8n-mcp";
 import { holdJob, publish as publishToJob, writeJobLog } from "../orchestrator";
 import { DiagnosisSchema, qaPassed, type Build, type Diagnosis } from "../schemas/team";
 import {
-  CLEAR_PARAM, buildExpectations, freshRunTag, judgeExecution, makeTestCopy, markTestPayload, readsOnly, stepRole, testTrigger, unsafeNodes, webhookRequest, withFreshIds,
+  CLEAR_PARAM, RUN_MARK, buildExpectations, freshRunTag, judgeExecution, makeTestCopy, markTestPayload, readsOnly, stepRole, testTrigger, unsafeNodes, webhookRequest, withFreshIds,
   type TestChannel, type TestResult, type TestSheet,
 } from "../test-run";
 import { validateWorkflows } from "../validator";
@@ -146,6 +146,23 @@ export function answerAsk(db: DB, jobId: string, answer: { allowWrites: boolean;
   patch(db, jobId, (f) => { f.testSetup = setup; });
   addEvent(db, jobId, "owner", "answer", `Tests for this job: test records in the real place ${setup.allowWrites ? "allowed" : "not allowed"}; test channel ${testChannels.length ? testChannels.map((c) => `"${c.label}"`).join(", ") : "none (message steps stay off)"}.`);
   return setup;
+}
+
+// ---------- sample data with the same IDs on every run ----------
+
+/** A setting's name that says "this identifies one thing": id, uid, bookingId, order_number, reference... (any app). */
+const ID_KEY = /^(id|uid|uuid|guid|ref|reference|number|ID|UID)$|[_-](id|uid|uuid|guid|ref|reference|number|no)$|(Id|ID|Uid|UID|Uuid|Guid|Ref|Reference|Number)$/;
+
+/** IDs in Rosa's sample data that would be the same on every run (no {{RUN}} in them). Told from the field's name. */
+export function fixedIds(payloads: Array<{ fileName: string; payload: unknown }>): Array<{ file: string; path: string; value: string }> {
+  const out: Array<{ file: string; path: string; value: string }> = [];
+  const walk = (file: string, v: unknown, path: string, key: string) => {
+    if (Array.isArray(v)) v.forEach((x, i) => walk(file, x, `${path}[${i}]`, key));
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(file, x, path ? `${path}.${k}` : k, k);
+    else if (typeof v === "string" && v.trim() && ID_KEY.test(key) && !v.includes(RUN_MARK) && !v.includes("@")) out.push({ file, path, value: v });
+  };
+  for (const p of payloads) walk(p.fileName, p.payload, "", "");
+  return out;
 }
 
 // ---------- only the owner can fix it: known without asking an AI ----------
@@ -384,6 +401,41 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       return { result: judgeExecution(t.name, ex, now, expect), ex, mustRun: expect?.mustRun ?? [] };
     };
 
+    /** Rosa writes her test cases and sample data again (her ordinary review, told why). Returns the loop's end when that stops it. */
+    const rosaRewrites = async (why: NonNullable<InputExtra["dataRewrite"]>): Promise<SelfFix | null> => {
+      const noMoneyForData = over();
+      if (noMoneyForData) return end("paused", `${noMoneyForData} The tests' sample data does not fit, and Rosa has not written it again: ${why.cause}`);
+      rewrites++;
+      const again = (await runAgent({
+        db, jobId, streamer, publish: pub, doing: "Writing the sample data again", spec: SPECS.rosa as never, allowQuestion: false, evenWhenDone: true,
+        input: buildInput(db, "rosa", loadJobFiles(db, jobId), { qaRound: 1, dataRewrite: why }),
+        finalize: ((q: never) => FINALIZE.rosa(loadJobFiles(db, jobId), q, 1)) as never,
+      })) as RunResult<unknown>;
+      if (again.kind !== "output") return end(again.kind === "paused" ? "paused" : "failed", again.kind === "question" ? again.question : again.message);
+      const qa = loadJobFiles(db, jobId).qa!;
+      if (!qaPassed(qa)) {
+        state.ownerSteps = qa.issues.filter((i) => i.severity !== "minor").map((i) => `${i.nodeName ? `"${i.nodeName}": ` : ""}${i.problem} Fix: ${i.fix}`);
+        return end("stopped", `While writing the sample data again, Rosa found ${state.ownerSteps.length} problem${state.ownerSteps.length === 1 ? "" : "s"} in the build. Rebuild the job so Kai fixes ${state.ownerSteps.length === 1 ? "it" : "them"}.`);
+      }
+      return null;
+    };
+
+    // Sample data written before the "fresh IDs" rule has the same IDs on every run. Rosa writes it again, once per job,
+    // before the first test: otherwise the second run of a "new" thing is an old thing to the real place.
+    if (trigger.kind === "webhook" && !getFlow(db, jobId).freshIdsChecked) {
+      const fixed = fixedIds(loadJobFiles(db, jobId).qa!.payloads);
+      patch(db, jobId, (f) => { f.freshIdsChecked = true; });
+      if (fixed.length) {
+        say("rosa", "thinking", "The tests' sample data has the same IDs on every run. Writing it again with fresh IDs…");
+        const stoppedBy = await rosaRewrites({
+          test: fixed[0].file,
+          cause: `These values in your sample data are the same on every run, so a real place that keeps earlier test records sees a "new" thing as an old one: ${fixed.slice(0, 8).map((x) => `${x.file}: ${x.path} = "${x.value}"`).join("; ")}.`,
+          dataFix: "Every ID of a new thing must contain {{RUN}}, and tests that belong together must share that ID.",
+        });
+        if (stoppedBy) return stoppedBy;
+      }
+    }
+
     const fixes = new Map<string, number>();
     const pending: Array<{ evidence: RunEvidence; diagnosis: Diagnosis; test: string }> = [];
     let runs = 0;
@@ -481,21 +533,9 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         // The workflow is right and the sample data does not fit. That is never a pass: Rosa writes the data again
         // (once per go), and every test runs again with it.
         if (rewrites < 1) {
-          const noMoneyForData = over();
-          if (noMoneyForData) return end("paused", `${noMoneyForData} The sample data of "${t.name}" does not fit, and Rosa has not written it again: ${d.cause}`);
-          rewrites++;
           say("rosa", "thinking", `The sample data of "${t.name}" does not fit a real run. Writing the tests' sample data again…`);
-          const again = (await runAgent({
-            db, jobId, streamer, publish: pub, doing: "Writing the sample data again", spec: SPECS.rosa as never, allowQuestion: false, evenWhenDone: true,
-            input: buildInput(db, "rosa", loadJobFiles(db, jobId), { qaRound: 1, dataRewrite: { test: t.name, cause: d.cause, dataFix: d.dataFix } }),
-            finalize: ((q: never) => FINALIZE.rosa(loadJobFiles(db, jobId), q, 1)) as never,
-          })) as RunResult<unknown>;
-          if (again.kind !== "output") return end(again.kind === "paused" ? "paused" : "failed", again.kind === "question" ? again.question : again.message);
-          const qa = loadJobFiles(db, jobId).qa!;
-          if (!qaPassed(qa)) {
-            state.ownerSteps = qa.issues.filter((i) => i.severity !== "minor").map((i) => `${i.nodeName ? `"${i.nodeName}": ` : ""}${i.problem} Fix: ${i.fix}`);
-            return end("stopped", `While writing the sample data again, Rosa found ${state.ownerSteps.length} problem${state.ownerSteps.length === 1 ? "" : "s"} in the build. Rebuild the job so Kai fixes ${state.ownerSteps.length === 1 ? "it" : "them"}.`);
-          }
+          const stoppedBy = await rosaRewrites({ test: t.name, cause: d.cause, dataFix: d.dataFix });
+          if (stoppedBy) return stoppedBy;
           entry.fix = "Rosa wrote the tests' sample data again, with IDs that are fresh on every run.";
           mainTests.clear();
           setAside.clear();
