@@ -159,6 +159,29 @@ export function readsOnly(n: { parameters?: Record<string, unknown> }): boolean 
   return READ_OPERATION.test(String(n.parameters?.operation ?? ""));
 }
 
+/** What Rosa writes inside every ID of a new thing in her sample data ("test-{{RUN}}-001"). */
+export const RUN_MARK = "{{RUN}}";
+
+/** A short value nobody has used before, for one pass through the tests. */
+export function freshRunTag(now: number = Date.now(), random: number = Math.random()): string {
+  return `${now.toString(36)}${Math.floor(random * 46_656).toString(36).padStart(3, "0")}`;
+}
+
+/**
+ * Puts a fresh value where Rosa wrote {{RUN}}, so every pass through the
+ * tests uses IDs the real place has never seen (the owner's rule,
+ * 2026-11-15). All payloads of one pass get the same value, so a test that
+ * cancels a booking finds the booking an earlier test of that pass made.
+ */
+export function withFreshIds<T>(payload: T, tag: string): T {
+  const fill = (v: unknown): unknown =>
+    typeof v === "string" ? v.split(RUN_MARK).join(tag)
+    : Array.isArray(v) ? v.map(fill)
+    : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]))
+    : v;
+  return fill(payload) as T;
+}
+
 const PERSON_OR_COMPANY = new Set(["name", "fullname", "firstname", "lastname", "customername", "clientname", "contactname", "patientname", "company", "companyname"]);
 /** A "name" under one of these is the name of a thing the workflow may compare (an event type, a status), not of a person. */
 const NOT_A_PERSON = /event|type|trigger|product|plan|tag|label|status|category|workflow|field|question/i;

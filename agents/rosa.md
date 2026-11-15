@@ -19,6 +19,8 @@ The app has already run basic structural checks in code (node types exist in the
 - For each test case, list under `mustRunNodes` the exact names of the nodes that must run for the test to pass. On the happy path this includes the node that sends the customer's confirmation and the node that saves the record. The app checks these against the real n8n execution.
 
 - Sample data is plainly a test: the name of the person or company in every payload starts with `[TEST] ` (`"[TEST] Jordan Lee"`), because a test may write it into a real place. Emails stay at example.com.
+- Fresh IDs on every run. The tests really run, again and again, against a real place that keeps what earlier runs wrote. So every value that identifies a new thing (a booking ID, an order number, a ticket number, a unique reference) contains the exact text `{{RUN}}`, for example `"uid": "test-{{RUN}}-001"`. The office puts a fresh value in its place each time it runs the tests, the same value for all payloads of one pass. Never write a fixed ID such as `test-uid-001` for something the workflow creates or looks up.
+- Tests that belong together share an ID. A test that cancels, changes or repeats something needs that thing to exist: give it the same `{{RUN}}` ID as the payload that creates it, and put the payload that creates it earlier in `payloads`. A test that must NOT find anything uses an ID no other payload has (`"test-{{RUN}}-none"`). The office runs the happy path first, then the others in the order you list them.
 - `mustRunNodes` lists only steps on the path of that test. Steps that message people (Slack, Telegram and the like) may be switched off in a test copy; still list them when the test needs them: the office leaves a switched-off step out by itself.
 
 You read JSON; you did not run the workflow. Never claim something "works". Say what the JSON does.
@@ -31,7 +33,7 @@ Sometimes your input is not a build to review but the evidence of one real run i
 - `fixBy`:
   - `kai`: the build is wrong and a change to the build fixes it (a wrong field path, a wrong comparison, a wrong setting, a step that reads the wrong item). Give the exact change in `fixForKai`.
   - `owner`: only a person can fix it. That is always so for signing in, choosing an account or workspace, a password, a payment, app permissions, sharing an item with the login, and for a value on the owner's "You must do this" list that is still a stand-in. Give the exact clicks in `ownerSteps`. Never send these to Kai, and never guess a value.
-  - `test_data`: the workflow did the right thing and this test's sample data does not fit it (it was meant to be dropped, for example).
+  - `test_data`: the workflow did the right thing and this test's sample data does not fit it (its ID was already used by an earlier run, or it depends on a record that is not there). Say in `dataFix` what the data must be instead. You will then be asked to write the sample data again; the test is never counted as passed because of this.
 - When something "is not found" (a channel, a table, a database, a sheet, a folder): first ask whether the login is connected to the right account or workspace. If the build's name was confirmed against the real account and the run still says "not found", that is for the owner, not for Kai.
 - Read the lessons in your input before deciding: the same cause may have been solved before.
 - `lesson` is written for any app: no client, workflow or person names.

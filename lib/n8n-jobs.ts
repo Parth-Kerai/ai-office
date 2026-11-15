@@ -7,7 +7,7 @@ import { loadCatalog } from "./knowledge";
 import { N8nError, pushAndVerify, type N8nClient, type N8nCredential, type N8nWorkflowInput } from "./n8n-client";
 import { writeJobFile } from "./project-files";
 import {
-  CLEAR_PARAM, TestRunError, buildExpectations, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, slowWebhookMessage, unsafeNodes,
+  CLEAR_PARAM, TestRunError, buildExpectations, freshRunTag, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, slowWebhookMessage, unsafeNodes, withFreshIds,
   type TestExpectations, type TestResult, type TestSheet,
 } from "./test-run";
 import { validateWorkflows } from "./validator";
@@ -181,8 +181,10 @@ export async function runTest(
   let expect: TestExpectations | undefined;
   let slow = false;
   if (tr.trigger === "webhook") {
-    const payload = (files.qa?.payloads ?? []).find((p) => p.fileName === test);
-    if (!payload) throw new TestRunError(`No sample payload named "${test}".`);
+    const stored = (files.qa?.payloads ?? []).find((p) => p.fileName === test);
+    if (!stored) throw new TestRunError(`No sample payload named "${test}".`);
+    // Where Rosa wrote {{RUN}} in an ID, this send gets a fresh value (a test by hand is one send at a time).
+    const payload = { ...stored, payload: withFreshIds(stored.payload, freshRunTag()) };
     // What a pass requires is worked out from the workflow Kai built (not the test copy).
     expect = buildExpectations(files.build!.workflow as N8nWorkflowInput, test, payload.payload, files.qa?.testCases ?? [], sheet);
     // Happy path starts from a clean test sheet, so the duplicate check can't interfere.

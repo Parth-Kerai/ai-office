@@ -440,15 +440,115 @@ describe("the self-fix loop", () => {
     expect(again).toMatchObject({ status: "paused", spentUsd: state.spentUsd });
   });
 
-  it("does not count a test whose sample data does not fit, and says so", async () => {
+  // ---- sample data that does not fit a real run (found in the first real go, 2026-11-15) ----
+  const usedId = diagnosis({ fixBy: "test_data", fixForKai: "", cause: 'The booking ID "test-uid-001" was already in the database, so the workflow rightly treated the booking as already recorded.', dataFix: "The booking ID must be one the database has never seen." });
+  /** Rosa's test plan with fresh IDs, and a second test that builds on the first. */
+  const QA_FRESH = {
+    ...QA,
+    testCases: [QA.testCases[0], { id: "T3", title: "Cancel it", kind: "edge_case", payloadFile: "cancelled.json", mustRunNodes: [], steps: ["Send the cancellation"], expected: "Status is Cancelled" }, QA.testCases[1]],
+    payloads: [
+      { fileName: "happy-path.json", description: "A new booking", payload: { type: "discovery-call", uid: "test-{{RUN}}-001", name: "[TEST] Jordan Lee" } },
+      { fileName: "cancelled.json", description: "That booking is cancelled", payload: { type: "discovery-call", event: "CANCELLED", uid: "test-{{RUN}}-001", name: "[TEST] Jordan Lee" } },
+    ],
+  };
+  const uidOf = (started: Record<string, unknown>) => String((started.inputs as any).webhookData.body.uid);
+  /** The real place remembers every ID it was sent: a booking with a known ID is "already recorded" and stops early. */
+  function officeThatRemembers(known: string[] = ["test-uid-001"]) {
+    const seen = new Set(known);
+    const office: ReturnType<typeof fakeOffice> = fakeOffice((count) => {
+      const body = (office.log.started[count - 1].inputs as any).webhookData.body as { uid?: string; event?: string };
+      if (body.event === "CANCELLED") return seen.has(String(body.uid)) ? ALL_RAN : STOPS_AT_FILTER;
+      if (seen.has(String(body.uid))) return STOPS_AT_FILTER;
+      seen.add(String(body.uid));
+      return ALL_RAN;
+    });
+    return office;
+  }
+  const withUid = () => {
+    const qa = structuredClone(QA);
+    (qa.payloads[0].payload as Record<string, unknown>).uid = "test-uid-001";
+    return qa;
+  };
+
+  it("never counts a main test that did not reach its end: Rosa writes the sample data again with fresh IDs, and it runs again", async () => {
     const db = openDb(":memory:");
-    const job = doneJob(db);
-    const office = fakeOffice(() => STOPS_AT_FILTER);
-    const m = fakeModel({ submit_diagnosis: [diagnosis({ fixBy: "test_data", fixForKai: "", cause: "The sample booking is for another event type, so the workflow was right to drop it." })] });
+    const job = doneJob(db, goodBuild());
+    insertRun(db, { job_id: job.id, agent_id: "rosa", status: "done", output_json: JSON.stringify(withUid()), finished_at: new Date().toISOString() });
+    const office = officeThatRemembers();
+    const m = fakeModel({ submit_diagnosis: [usedId], submit_qa: [QA_FRESH] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+
+    expect(state.status).toBe("passed");
+    expect(state.summary).toBe("All 2 tests pass in n8n without a single fix.");
+    expect(state.tries.map((t) => `${t.test}:${t.status}`)).toEqual(["happy-path.json:fail", "happy-path.json:pass", "cancelled.json:pass"]);
+    expect(state.tries[0]).toMatchObject({ fixBy: "test_data", fix: "Rosa wrote the tests' sample data again, with IDs that are fresh on every run." });
+    // Rosa was told why, and what the data must be instead. Kai was not asked: the build was right.
+    expect(m.requests.map((r) => r.tool)).toEqual(["submit_diagnosis", "submit_qa"]);
+    const rewrite = String(m.requests[1].messages[0].content);
+    expect(rewrite).toContain("Your sample data did not fit a real run");
+    expect(rewrite).toContain("The booking ID must be one the database has never seen.");
+    expect(rewrite).toContain("{{RUN}}");
+    // The IDs really sent: no marker left, fresh, and the same within one pass so the cancellation finds its booking.
+    const sent = office.log.started.map(uidOf);
+    expect(sent[0]).toBe("test-uid-001");
+    expect(sent[1]).toMatch(/^test-[a-z0-9]{8,}-001$/);
+    expect(sent[2]).toBe(sent[1]);
+    expect(office.log.updated).toEqual([]);
+    expect(loadJobFiles(db, job.id).qa!.payloads).toHaveLength(2);
+  });
+
+  it("uses new IDs on every pass and on every go", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    insertRun(db, { job_id: job.id, agent_id: "rosa", status: "done", output_json: JSON.stringify(QA_FRESH), finished_at: new Date().toISOString() });
+    const office = officeThatRemembers([]);
+    const first = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    await new Promise((r) => setTimeout(r, 3));
+    const second = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect([first.status, second.status]).toEqual(["passed", "passed"]);
+    const sent = office.log.started.map(uidOf);
+    expect(sent[0]).toBe(sent[1]); // one pass: the booking and its cancellation
+    expect(sent[2]).toBe(sent[3]);
+    expect(sent[2]).not.toBe(sent[0]); // the next go: IDs the real place has never seen
+    expect(sent.join(" ")).not.toContain("{{RUN}}");
+  });
+
+  it("stops as NOT passed when the main test still cannot reach its end with new sample data", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const office = fakeOffice(() => STOPS_AT_FILTER); // whatever is sent, the booking counts as already recorded
+    const m = fakeModel({ submit_diagnosis: [usedId, usedId], submit_qa: [QA_FRESH] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+    expect(state.status).toBe("stopped");
+    expect(state.summary).toContain('Not passed: the main test "happy-path.json" did not reach its end.');
+    expect(state.ownerSteps.join(" ")).toContain("the workflow's main purpose is not proven");
+    expect(m.requests.map((r) => r.tool)).toEqual(["submit_diagnosis", "submit_qa", "submit_diagnosis"]); // the data is written again once, not for ever
+    expect(state.tries.filter((t) => t.status === "pass")).toEqual([]);
+  });
+
+  it("sets aside another test whose data still does not fit, says so, and passes only because the main test reached its end", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    insertRun(db, { job_id: job.id, agent_id: "rosa", status: "done", output_json: JSON.stringify(QA_FRESH), finished_at: new Date().toISOString() });
+    // New bookings are recorded, but a cancellation never finds its booking.
+    const office: ReturnType<typeof fakeOffice> = fakeOffice((count) => ((office.log.started[count - 1].inputs as any).webhookData.body.event === "CANCELLED" ? { "Booking Webhook": { body: {} }, "Only Discovery Calls": { error: "The cancellation has no matching booking" } } : ALL_RAN));
+    const notMine = diagnosis({ fixBy: "test_data", fixForKai: "", step: "Only Discovery Calls", cause: "The cancellation names a booking that is not there." });
+    const m = fakeModel({ submit_diagnosis: [notMine, notMine], submit_qa: [QA_FRESH] });
     const state = await runSelfFix(db, job.id, m.streamer, deps(office));
     expect(state.status).toBe("passed");
-    expect(state.notTested.join(" ")).toContain("was not counted");
-    expect(office.log.updated).toEqual([]);
+    expect(state.summary).toBe("1 of 2 tests pass in n8n, the main test among them without a single fix. 1 test was set aside because the sample data does not fit (listed below).");
+    expect(state.notTested.join(" ")).toContain('The test "cancelled.json" was set aside (not passed)');
+  });
+
+  it("does not pass a job whose test plan has no main test", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const noMain = { ...QA, testCases: [{ ...QA.testCases[0], kind: "edge_case" }, QA.testCases[1]], payloads: [{ ...QA.payloads[0], fileName: "edge.json" }] };
+    noMain.testCases[0].payloadFile = "edge.json";
+    insertRun(db, { job_id: job.id, agent_id: "rosa", status: "done", output_json: JSON.stringify(noMain), finished_at: new Date().toISOString() });
+    const state = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(fakeOffice(() => ALL_RAN)));
+    expect(state.status).toBe("stopped");
+    expect(state.summary).toBe("Not passed: there is no main test to prove the workflow's main purpose.");
   });
 
   it("does not require a step that was left off for safety, and lists it as not tested", async () => {
@@ -462,7 +562,7 @@ describe("the self-fix loop", () => {
     const state = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
     expect(state.status).toBe("passed");
     expect(state.notTested).toHaveLength(2);
-    expect(state.summary).toContain("2 things were not tested");
+    expect(state.summary).toBe("All 1 test pass in n8n without a single fix. 2 steps were left off for safety and not tested (listed below).");
     expect(getFlow(db, job.id).testRun!.switchedOff!.sort()).toEqual(["Create Lead Page", "Post New Lead"]);
   });
 

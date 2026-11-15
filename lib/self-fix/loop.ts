@@ -10,9 +10,9 @@ import { loadCatalog } from "../knowledge";
 import { pushAndVerify, type N8nClient, type N8nExecution, type N8nWorkflowInput } from "../n8n-client";
 import { startTestRun, type N8nMcp } from "../n8n-mcp";
 import { holdJob, publish as publishToJob, writeJobLog } from "../orchestrator";
-import { DiagnosisSchema, type Build, type Diagnosis } from "../schemas/team";
+import { DiagnosisSchema, qaPassed, type Build, type Diagnosis } from "../schemas/team";
 import {
-  CLEAR_PARAM, buildExpectations, judgeExecution, makeTestCopy, markTestPayload, readsOnly, stepRole, testTrigger, unsafeNodes, webhookRequest,
+  CLEAR_PARAM, buildExpectations, freshRunTag, judgeExecution, makeTestCopy, markTestPayload, readsOnly, stepRole, testTrigger, unsafeNodes, webhookRequest, withFreshIds,
   type TestChannel, type TestResult, type TestSheet,
 } from "../test-run";
 import { validateWorkflows } from "../validator";
@@ -319,12 +319,21 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       return end("needs_owner", `The [TEST] copy cannot run by itself yet: ${copy.todo.length} thing${copy.todo.length === 1 ? "" : "s"} only you can do.`);
     }
 
+    /**
+     * The tests of one pass: the happy path first, then Rosa's order. Every pass gets IDs the real place has never
+     * seen (a fresh value where Rosa wrote {{RUN}}), the same for all tests of the pass so they can build on each other.
+     */
     const tests = (): Array<{ name: string; payload: unknown }> => {
       if (trigger.kind === "manual") return [{ name: "manual-run", payload: null }];
       const qa = loadJobFiles(db, jobId).qa!;
       const happy = new Set(qa.testCases.filter((t) => t.kind === "happy_path").map((t) => t.payloadFile));
-      return [...qa.payloads].sort((a, b) => Number(happy.has(b.fileName)) - Number(happy.has(a.fileName))).map((p) => ({ name: p.fileName, payload: markTestPayload(p.payload) }));
+      const tag = freshRunTag();
+      return [...qa.payloads].sort((a, b) => Number(happy.has(b.fileName)) - Number(happy.has(a.fileName))).map((p) => ({ name: p.fileName, payload: withFreshIds(markTestPayload(p.payload), tag) }));
     };
+    /** Tests that prove the workflow's main purpose. One that does not reach its end can never count as passed. */
+    const mainTests = new Set<string>();
+    const setAside = new Set<string>();
+    let rewrites = 0;
 
     /** Starts one test in n8n by itself, waits for the run, and judges it. */
     const runOnce = async (t: { name: string; payload: unknown }): Promise<{ result: TestResult; ex: N8nExecution | null; mustRun: string[] }> => {
@@ -337,6 +346,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       if (unsafe.length) throw new SelfFixError(`Test not started, because the [TEST] workflow in n8n could reach someone other than you:\n- ${unsafe.join("\n- ")}`);
 
       const expect = t.payload === null ? undefined : buildExpectations(f.build!.workflow as N8nWorkflowInput, t.name, t.payload, f.qa?.testCases ?? [], sheet);
+      if (expect?.happyPath) mainTests.add(t.name);
       if (expect) {
         // A step left off for safety cannot be required: it is reported as "not tested" instead.
         expect.mustRun = expect.mustRun.filter((n) => !off.includes(n));
@@ -468,8 +478,42 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         return end("needs_owner", `The test "${t.name}" needs you: ${d.cause}`);
       }
       if (d.fixBy === "test_data") {
+        // The workflow is right and the sample data does not fit. That is never a pass: Rosa writes the data again
+        // (once per go), and every test runs again with it.
+        if (rewrites < 1) {
+          const noMoneyForData = over();
+          if (noMoneyForData) return end("paused", `${noMoneyForData} The sample data of "${t.name}" does not fit, and Rosa has not written it again: ${d.cause}`);
+          rewrites++;
+          say("rosa", "thinking", `The sample data of "${t.name}" does not fit a real run. Writing the tests' sample data again…`);
+          const again = (await runAgent({
+            db, jobId, streamer, publish: pub, doing: "Writing the sample data again", spec: SPECS.rosa as never, allowQuestion: false, evenWhenDone: true,
+            input: buildInput(db, "rosa", loadJobFiles(db, jobId), { qaRound: 1, dataRewrite: { test: t.name, cause: d.cause, dataFix: d.dataFix } }),
+            finalize: ((q: never) => FINALIZE.rosa(loadJobFiles(db, jobId), q, 1)) as never,
+          })) as RunResult<unknown>;
+          if (again.kind !== "output") return end(again.kind === "paused" ? "paused" : "failed", again.kind === "question" ? again.question : again.message);
+          const qa = loadJobFiles(db, jobId).qa!;
+          if (!qaPassed(qa)) {
+            state.ownerSteps = qa.issues.filter((i) => i.severity !== "minor").map((i) => `${i.nodeName ? `"${i.nodeName}": ` : ""}${i.problem} Fix: ${i.fix}`);
+            return end("stopped", `While writing the sample data again, Rosa found ${state.ownerSteps.length} problem${state.ownerSteps.length === 1 ? "" : "s"} in the build. Rebuild the job so Kai fixes ${state.ownerSteps.length === 1 ? "it" : "them"}.`);
+          }
+          entry.fix = "Rosa wrote the tests' sample data again, with IDs that are fresh on every run.";
+          mainTests.clear();
+          setAside.clear();
+          list = tests();
+          index = 0;
+          continue;
+        }
+        if (mainTests.has(t.name)) {
+          state.ownerSteps = [
+            `The main test "${t.name}" could not be run to its end, even with sample data written again. Rosa's reading of run ${result.executionId}: ${d.cause}`,
+            d.dataFix ? `What the test needs: ${d.dataFix}` : "Look at that run in the [TEST] workflow in n8n, under Executions.",
+            `Until this test reaches its end, the workflow's main purpose is not proven. Fix what stands in its way (for example leftover test records in the real place), then press "Test and fix" again.`,
+          ];
+          return end("stopped", `Not passed: the main test "${t.name}" did not reach its end. ${d.cause}`);
+        }
         entry.fix = "Nothing was changed: the workflow is right, the sample data of this test does not fit it.";
-        state.notTested.push(`The test "${t.name}" was not counted: ${d.cause}`);
+        setAside.add(t.name);
+        state.notTested.push(`The test "${t.name}" was set aside (not passed): ${d.cause}`);
         save();
         index++;
         continue;
@@ -516,16 +560,33 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         return end("needs_owner", `After Kai's fix the [TEST] copy needs you: ${copy.todo[0]}`);
       }
       // The fixed build must pass every test again, starting with the first; runs are free.
+      mainTests.clear();
+      setAside.clear();
       list = tests();
       index = 0;
     }
 
-    const counted = new Set(state.tries.filter((x) => x.status === "pass").map((x) => x.test));
+    // Passed means: every test of the last pass ran, and every main test reached its end in it.
+    const lastPass = new Map<string, SelfFix["tries"][number]>();
+    for (const x of state.tries) if (list.some((t) => t.name === x.test)) lastPass.set(x.test, x);
+    const passedNow = list.filter((t) => lastPass.get(t.name)?.status === "pass").map((t) => t.name);
+    const mainOpen = [...mainTests].filter((name) => !passedNow.includes(name));
+    if (trigger.kind === "webhook" && mainTests.size === 0) {
+      state.ownerSteps = ["Rosa's test plan has no main test (a happy path with sample data), so nothing proves the workflow's main purpose. Rebuild the job so she writes one."];
+      return end("stopped", "Not passed: there is no main test to prove the workflow's main purpose.");
+    }
+    if (mainOpen.length) {
+      state.ownerSteps = [`The main test${mainOpen.length === 1 ? "" : "s"} ${mainOpen.map((m) => `"${m}"`).join(", ")} did not reach the end.`];
+      return end("stopped", `Not passed: the main test "${mainOpen[0]}" did not reach its end.`);
+    }
     const fixCount = [...fixes.values()].reduce((a, b) => a + b, 0);
+    const offCount = state.notTested.length - setAside.size;
     return end(
       "passed",
-      `All ${counted.size} test${counted.size === 1 ? "" : "s"} pass in n8n${fixCount ? ` after ${fixCount} fix${fixCount === 1 ? "" : "es"} by Kai` : " without a single fix"}.` +
-        (state.notTested.length ? ` ${state.notTested.length} thing${state.notTested.length === 1 ? " was" : "s were"} not tested (listed below).` : ""),
+      (setAside.size === 0 ? `All ${passedNow.length} test${passedNow.length === 1 ? "" : "s"} pass in n8n` : `${passedNow.length} of ${list.length} tests pass in n8n, the main test among them`) +
+        `${fixCount ? ` after ${fixCount} fix${fixCount === 1 ? "" : "es"} by Kai` : " without a single fix"}.` +
+        (setAside.size ? ` ${setAside.size} test${setAside.size === 1 ? " was" : "s were"} set aside because the sample data does not fit (listed below).` : "") +
+        (offCount > 0 ? ` ${offCount} step${offCount === 1 ? " was" : "s were"} left off for safety and not tested (listed below).` : ""),
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

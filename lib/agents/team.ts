@@ -126,6 +126,8 @@ export interface InputExtra {
   facts?: KaiFacts;
   /** Kai only (the self-fix loop): a real test run failed and Rosa read the run. */
   repair?: { test: string; tryNo: number; cause: string; instruction: string; evidence: string; lessons: string };
+  /** Rosa only (the self-fix loop): her sample data did not fit a real run, and she writes it again. */
+  dataRewrite?: { test: string; cause: string; dataFix: string };
 }
 
 export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra: InputExtra = {}): string {
@@ -221,6 +223,14 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
           ].filter(Boolean).join("\n"),
         ))(getFlow(db, f.jobId).handover),
         paramDocs(usedTypes(b), usedVariants(b)),
+        extra.dataRewrite && text(
+          "Your sample data did not fit a real run: write your test cases and sample data again",
+          `The test "${extra.dataRewrite.test}" was really run in n8n and could not reach its end, although the workflow did the right thing.\n` +
+            `Why: ${extra.dataRewrite.cause}\n` +
+            (extra.dataRewrite.dataFix ? `What the data must be instead: ${extra.dataRewrite.dataFix}\n` : "") +
+            "Review the build as usual, and write ALL test cases and payloads again so that every test can run to its end, any number of times, against a real place that keeps what earlier runs wrote: " +
+            "every ID of a new thing contains {{RUN}}, tests that belong together share an ID, and a payload that needs a record comes after the payload that creates it.",
+        ),
         notes,
       );
     }

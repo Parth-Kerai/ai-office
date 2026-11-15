@@ -228,6 +228,7 @@ export const DiagnosisSchema = z.object({
     .describe('"kai": the build is wrong and Kai can correct it. "owner": only a person can fix it (signing in, choosing an account or workspace, a password, a payment, app permissions, sharing an item with the login). "test_data": the workflow is right and the sample data of this test does not fit it.'),
   fixForKai: z.string().describe('For "kai": the exact change, naming the step and the setting ("In \'Only Discovery Calls\', compare ... with ..."). Otherwise "".'),
   ownerSteps: list().describe('For "owner": the exact clicks, one per entry, starting with where ("In n8n: Credentials, open ..."). Otherwise empty.'),
+  dataFix: z.string().default("").describe('For "test_data": what the sample data must be instead so this test can run to its end (for example "the booking ID must be one that is not in the database yet"). Otherwise "".'),
   lesson: z
     .object({
       problem: str(10).describe("What was seen, written for any app (no client, workflow or person names)."),
