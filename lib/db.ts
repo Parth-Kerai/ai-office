@@ -502,6 +502,8 @@ export interface JobFlowState {
     tries: Array<{
       test: string; run: number; status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; at: string;
       step?: string | null; evidence?: string; cause?: string; fixBy?: "kai" | "owner" | "test_data"; fix?: string;
+      /** The investigation of the step: what was read (the run, n8n's definition, the real data in the app) and what it showed. */
+      checked?: string[];
     }>;
     /** What only the owner can do, with the exact clicks. */
     ownerSteps: string[];

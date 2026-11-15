@@ -15,7 +15,7 @@ import { comparisonsOf, evidenceText, explainRun } from "@/lib/self-fix/explain"
 import { MAX_FIX_TRIES, SELF_FIX_LIMIT_USD, SelfFixError, answerAsk, fixedIds, needsAnswers, ownerOnly, prepareAsk, runSelfFix, selfFixReportMd } from "@/lib/self-fix/loop";
 import { makeTestCopy, markTestPayload, readsOnly, stepRole, unsafeNodes, type TestChannel } from "@/lib/test-run";
 import { SAMPLE_ARCHITECTURE, SAMPLE_BRIEF, SAMPLE_DOCS, SAMPLE_PROPOSAL, SAMPLE_QA_PASS, SAMPLE_REQUIREMENTS, SAMPLE_SECURITY } from "./fixtures";
-import { BROKEN_BUILD, LOGINS, fakeN8n, fixedBuild } from "./handover-fixtures";
+import { BROKEN_BUILD, LISTS as LISTS_FOR_CHECK, LOGINS, fakeN8n, fixedBuild } from "./handover-fixtures";
 
 /**
  * The self-fix loop: the [TEST] copy with real logins, what the owner is
@@ -1033,5 +1033,76 @@ describe("each go leaves a report with Rosa (the live view in both offices)", ()
     expect(report.output_md).toContain("## What you must do");
     expect(report.output_md).toContain('"Credentials", open "Slack account"');
     expect(loadJobFiles(db, job.id).qa!.testCases).toHaveLength(2);
+  });
+});
+
+describe("the investigation: nobody is asked for a cause before the facts are read", () => {
+  it("gives Rosa and Kai what the run shows about the fields the step reads, and puts what was checked in the report", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    // The Slack step reads "name" from the item it receives, but the step before it hands on only an id.
+    const failsAtSlack: Outcome = { "Booking Webhook": { body: { type: "discovery-call", name: "[TEST] Jordan Lee" } }, "Only Discovery Calls": { body: { type: "discovery-call" } }, "Create Lead Page": { id: "page-1" }, "Post New Lead": { error: "Bad request - please check your parameters" } };
+    const office = fakeOffice((n) => (n === 1 ? failsAtSlack : ALL_RAN));
+    const fact = 'The step reads the field "name" from the item it received, but in this run the item it received had no field "name". Its fields: "id".';
+    const kaiFix = goodBuild();
+    (kaiFix.workflow.nodes[3].parameters as { text: string }).text = "=New lead: {{ $('Booking Webhook').item.json.body.name }}";
+    kaiFix.summary = "The Slack text now reads the name from the webhook.";
+    const m = fakeModel({
+      submit_diagnosis: [diagnosis({ step: "Post New Lead", cause: 'The step "Post New Lead" builds its text from a field "name" that the item it received does not have, so Slack rejected the message.', fixForKai: 'In "Post New Lead", read the name from the step "Booking Webhook".', basedOn: [fact] })],
+      submit_workflow: [kaiFix],
+    });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+    expect(state.status).toBe("passed");
+
+    // Rosa: the facts, and that the app itself was not asked (no line to n8n in this test), so she must not assume it.
+    const rosa = String(m.requests[0].messages[0].content);
+    expect(rosa).toContain("## What the office checked at this step (build your cause on these facts; never guess past them)");
+    expect(rosa).toContain(fact);
+    expect(rosa).toContain("the definition and the real data in the app are NOT known: do not assume them");
+    // Kai gets the same facts with his fix instruction.
+    const kai = String(m.requests[1].messages[0].content);
+    expect(kai).toContain(fact);
+    expect(kai).toContain('In "Post New Lead", read the name from the step "Booking Webhook".');
+
+    // What was checked is kept with the try and shown in the report and in Rosa's finding.
+    expect(state.tries[0].checked).toContain(fact);
+    expect(selfFixReportMd(state)).toContain('  - What was checked at "Post New Lead":');
+    expect(selfFixReportMd(state)).toContain(`    - ${fact}`);
+    const finding = listRuns(db, job.id).find((r) => r.agent_id === "rosa" && (r.output_md ?? "").startsWith("# Why the test"))!;
+    expect(finding.output_md).toContain(`**The facts this rests on:**\n- ${fact}`);
+    expect(finding.output_md).toContain("## What the office checked at this step");
+    // The live office shows the investigation as a step of its own.
+    expect((db.prepare("SELECT message FROM job_events WHERE job_id = ? AND type = 'selffix'").all(job.id) as Array<{ message: string }>).map((e) => e.message)).toContain(
+      '"happy-path.json" did not pass at "Post New Lead". Checking that step against n8n\'s definition and the real data in the app…',
+    );
+  });
+
+  it("stops without a paid call when the app says \"not found\" and the thing is not among what the step's login can see", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    // Kai's check before the tests still sees the database "Leads". By the time the test runs, the login cannot see it any more
+    // (as when a login is reconnected to another workspace).
+    const lists = structuredClone(LISTS_FOR_CHECK);
+    const n8n = fakeN8n({ lists });
+    const office = fakeOffice(() => {
+      lists.getDataSources = [{ name: "Old leads", value: "ds-old-2" }];
+      return { "Booking Webhook": { body: { type: "discovery-call" } }, "Only Discovery Calls": { body: { type: "discovery-call" } }, "Create Lead Page": { error: "object_not_found: Could not find database with ID ds-leads-1" } };
+    });
+    const m = fakeModel({});
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office, { tools: n8n.tools }));
+
+    expect(state.status).toBe("needs_owner");
+    expect(m.requests).toHaveLength(0); // neither Rosa nor Kai was paid to guess
+    expect(state.tries[0]).toMatchObject({ fixBy: "owner", step: "Create Lead Page" });
+    expect(state.ownerSteps[0]).toBe('The step "Create Lead Page" points at "Leads", and the app answered: object_not_found: Could not find database with ID ds-leads-1');
+    expect(state.ownerSteps[1]).toBe('Through its login "Notion account" the office can see "Old leads". "Leads" is not among them.');
+    expect(state.ownerSteps[2]).toContain('open "Notion account" and check which account or workspace it is connected to');
+    expect(state.tries[0].checked!.join("\n")).toContain('Found: The step "Create Lead Page" points at "ds-leads-1" (dataSourceId), which the account behind the login "Notion account" does not have.');
+    expect(office.log.updated).toEqual([]); // the build was not touched
+    // It is kept as a lesson for any app.
+    const lesson = (db.prepare("SELECT * FROM hana_lessons WHERE how_fixed = 'taught'").all() as Array<Record<string, string>>).find((l) => l.error_type === "wrong_resource")!;
+    expect(lesson.node_type).toBe("n8n-nodes-base.notion");
+    expect(lesson.fix).toContain("Do not rename it in the workflow.");
+    expect(lesson.problem + lesson.cause + lesson.fix).not.toMatch(/Leads|Notion account|Loop Cafe/);
   });
 });

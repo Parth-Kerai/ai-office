@@ -222,7 +222,11 @@ export type Qa = z.infer<typeof QaSchema>;
 export const DiagnosisSchema = z.object({
   summary,
   step: z.string().nullable().describe("The exact name of the step where it went wrong (where the cause is, not only where the run ended). Null if no single step."),
-  cause: str(15).describe("The true cause in plain English, for a non-developer: what the step received, what it compared or sent, and why that stopped the run. No guesses: only what the run's data shows."),
+  cause: str(15).describe("The true cause in plain English, for a non-developer: what the step received, what it compared or sent, and why that stopped the run. No guesses: only what the run's data and the office's facts show."),
+  basedOn: z
+    .array(z.string())
+    .default([])
+    .describe('The facts your cause rests on, each copied word for word from the evidence or from "What the office checked at this step". If a fact you would need was not checked, write "Not checked: ..." instead of assuming it.'),
   fixBy: z
     .enum(["kai", "owner", "test_data"])
     .describe('"kai": the build is wrong and Kai can correct it. "owner": only a person can fix it (signing in, choosing an account or workspace, a password, a payment, app permissions, sharing an item with the login). "test_data": the workflow is right and the sample data of this test does not fit it.'),

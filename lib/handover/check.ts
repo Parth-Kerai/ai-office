@@ -63,6 +63,11 @@ export interface HandoverItem {
    * names). Present on findings Kai can settle: the cause and the fix are known the moment the check finds them.
    */
   lesson?: { errorType: string; nodeType: string; problem: string; cause: string; fix: string };
+  /**
+   * Set when the step points at one thing (a channel, a database, a sheet...) that the account behind its login
+   * does not show: what it points at, through which login, and what that login can see instead.
+   */
+  missing?: { path: string; value: string; /** What to call it: its name when the build gives one, otherwise the value. */ name: string; login: string; sees: string[] };
 }
 
 export interface HandoverReport {
@@ -580,6 +585,7 @@ export async function checkHandover(
             add({
               kind: wrongName ? "not_found" : "unfilled", workflow: where, steps: [node.name],
               problem: `In the step "${step}", ${hit.at} is not filled in.${wrongName}`,
+              ...(wrongName ? { missing: { path: hit.at, value: v.name, name: v.name, login: login.name, sees: list.slice(0, 40).map((x) => x.name || x.value) } } : {}),
               kai:
                 `In "${node.name}", ${hit.at} is not filled in.${wrongName} What really exists there (read through the login "${login.name}"):\n${listed(list)}\n` +
                 `Use the one the plan and the job details mean, and ${howToWrite}. If none of them is it, leave a REPLACE_WITH_ stand-in.`,
@@ -612,6 +618,7 @@ export async function checkHandover(
           add({
             kind: "not_found", workflow: where, steps: [node.name],
             problem: `The step "${step}" points at "${v.text}" (${hit.at}), which the account behind the login "${login.name}" does not have.`,
+            missing: { path: hit.at, value: v.text, name: v.name && !standInValue(v.name) ? v.name : v.text, login: login.name, sees: list.slice(0, 40).map((x) => x.name || x.value) },
             kai:
               `In "${node.name}", ${hit.at} is "${v.text}", but that does not exist in the account behind the login "${login.name}". What exists there:\n${listed(list)}\n` +
               `Use the right one from this list (${howToWrite}). If the plan really means "${v.text}" and it is not in the list, keep it and say so under "uncertain".`,

@@ -7,6 +7,7 @@ import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, 
 import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools } from "../handover/run";
 import { addLessonOnce, lessonsFor, relatedLessons, ready, type LessonRow } from "../hana/store";
 import { loadCatalog } from "../knowledge";
+import { investigateStep, investigationBlock, investigationLines, ownerStepsFromFacts, type Investigation } from "../investigate";
 import { pushAndVerify, type N8nClient, type N8nExecution, type N8nWorkflowInput } from "../n8n-client";
 import { pinShapes, startTestRun, testWithPins, type N8nMcp } from "../n8n-mcp";
 import { holdJob, publish as publishToJob, writeJobLog } from "../orchestrator";
@@ -253,7 +254,7 @@ function lessonsAbout(db: DB, e: RunEvidence): LessonRow[] {
   }
 }
 
-function diagnosisInput(db: DB, jobId: string, e: RunEvidence, payload: unknown, tryNo: number, earlier: SelfFix["tries"]): string {
+function diagnosisInput(db: DB, jobId: string, e: RunEvidence, payload: unknown, tryNo: number, earlier: SelfFix["tries"], inv: Investigation | null = null): string {
   const f = loadJobFiles(db, jobId);
   const flow = getFlow(db, jobId);
   const tr = flow.testRun;
@@ -267,6 +268,8 @@ function diagnosisInput(db: DB, jobId: string, e: RunEvidence, payload: unknown,
     block("What the pass/fail rules said", e.verdict),
     block(`The evidence from run ${e.executionId ?? "(no run)"}`, `${evidenceText(e)}\n\nSteps that ran, in order: ${e.nodesRun.join(" -> ") || "(none)"}\nSteps the test needed that never ran: ${e.notRun.join(", ") || "(none)"}`),
     e.settings ? block(`Settings of "${e.step}"`, "```json\n" + JSON.stringify(e.settings, null, 1) + "\n```") : "",
+    // The investigation: n8n's definition of the step and the real data in the connected app, read just now. Rosa builds her cause on these.
+    inv ? block("What the office checked at this step (build your cause on these facts; never guess past them)", investigationBlock(inv, "explainer")) : "",
     block("workflow.json (the build this test copy was made from)", "```json\n" + JSON.stringify(f.build?.workflow ?? null, null, 1) + "\n```"),
     tr ? block("What the [TEST] copy changes", [...tr.changes, ...(tr.switchedOff?.length ? [`Switched off for safety (a test cannot require them): ${tr.switchedOff.join(", ")}`] : [])].map((c) => `- ${c}`).join("\n") || "- Nothing.") : "",
     flow.handover?.owner?.length ? block('Already on the owner\'s "You must do this" list (values nobody was told)', flow.handover.owner.map((o) => `- ${o}`).join("\n")) : "",
@@ -289,6 +292,7 @@ export function selfFixReportMd(s: SelfFix): string {
     ...(s.tries.length
       ? s.tries.flatMap((t) => [
           `- **${t.status === "pass" ? "PASS" : t.status === "fail" ? "FAIL" : "NOT RUN"}** ${t.test}, run ${t.run}${t.executionId ? ` (n8n run ${t.executionId})` : ""}${t.status === "pass" ? "" : `: ${t.message}`}`,
+          ...(t.checked?.length ? [`  - What was checked${t.step ? ` at "${t.step}"` : ""}:`, ...t.checked.map((c) => `    - ${c}`)] : []),
           ...(t.cause ? [`  - Cause${t.step ? ` (at "${t.step}")` : ""}: ${t.cause}`] : []),
           ...(t.fix ? [`  - ${t.fixBy === "kai" ? "Kai's fix" : "Result"}: ${t.fix}`] : []),
         ])
@@ -688,8 +692,23 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         state.ownerSteps = [result.message, `Open the [TEST] workflow in n8n (${getFlow(db, jobId).testRun?.url ?? ""}) and check that it opens without a warning, then press "Test and fix" again.`];
         return end("stopped", `The test "${t.name}" could not be run: ${result.message}`);
       }
+      // ---- the investigation (free, read-only): the step as it ran, n8n's definition of it, and the real data in the
+      // connected app through the step's own login. Nobody is asked for a cause before these facts are on the table.
+      let inv: Investigation | null = null;
+      if (evidence.step) {
+        say("rosa", "thinking", `"${t.name}" did not pass at "${evidence.step}". Checking that step against n8n's definition and the real data in the app…`);
+        try {
+          inv = withoutSecret(await investigateStep({ workflow: copy.workflow, original: f.build!.workflow as N8nWorkflowInput, step: evidence.step, execution: ex }, tools));
+          entry.checked = investigationLines(inv).slice(0, 14);
+        } catch {
+          /* the run's own evidence is still there */
+        }
+      }
       const fixed = ownerOnly(evidence);
       if (fixed) {
+        // What the login can really see says more than a general hint.
+        const seen = inv?.findings.find((x) => x.missing)?.missing;
+        if (seen) fixed.splice(1, 0, `Through the login "${seen.login}" the office can see ${seen.sees.length ? seen.sees.slice(0, 14).map((n) => `"${n}"`).join(", ") : "nothing"}. "${seen.name}" is not among them.`);
         entry.fixBy = "owner";
         entry.cause = fixed[0];
         state.ownerSteps = fixed;
@@ -704,6 +723,25 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         }
         return end("needs_owner", `The test "${t.name}" needs you: ${fixed[0]}`);
       }
+      // The app said "not found" or "not allowed", and what the step points at is not among what its login can see. Kai's
+      // own check already had the real list, so no change to the build settles it: a wrong account or workspace, or not shared.
+      const byFacts = getFlow(db, jobId).handover?.live === true ? ownerStepsFromFacts(evidence, inv) : null;
+      if (byFacts) {
+        entry.fixBy = "owner";
+        entry.cause = `${byFacts[0]} ${byFacts[1]}`;
+        state.ownerSteps = byFacts;
+        try {
+          addLessonOnce(ready(db), {
+            signature: `wrong_resource|${evidence.stepType ?? "-"}`, how_fixed: "taught", workflow_name: first.build!.workflow.name, client_name: first.clientName,
+            problem: 'A step failed with "not found" or "not allowed" for the thing it points at, although the name in the build is the one the job asks for.',
+            cause: "The thing is not among what the step's saved login can see: the login is connected to a different account or workspace, or the thing was not shared with it. No change to the workflow fixes that.",
+            fix: "Read the real list through the step's login. If the thing is not in it, stop and tell the owner: check which account or workspace the login is connected to, or share the thing with it. Do not rename it in the workflow.",
+          });
+        } catch {
+          /* not worth stopping for */
+        }
+        return end("needs_owner", `The test "${t.name}" needs you: ${entry.cause}`);
+      }
       const done = fixes.get(t.name) ?? 0;
       if (done >= MAX_FIX_TRIES) {
         state.ownerSteps = [`The test "${t.name}" still does not pass after ${MAX_FIX_TRIES} fixes. The last run shows: ${evidenceText(evidence).split("\n")[0]}`, `Open the [TEST] workflow in n8n and look at run ${result.executionId} under "Executions", or give Kai your own instruction and rebuild.`];
@@ -716,11 +754,11 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       const rosa = (await runAgent({
         db, jobId, streamer, publish: pub, doing: `Reading the failed run of "${t.name}"`,
         spec: DIAGNOSIS_SPEC, allowQuestion: false, evenWhenDone: true,
-        input: diagnosisInput(db, jobId, evidence, t.payload, done + 1, state.tries),
+        input: diagnosisInput(db, jobId, evidence, t.payload, done + 1, state.tries, inv),
         // Rosa's newest output stays her test plan: the diagnosis is shown as text and kept in the loop's record.
         finalize: (d) => ({
           summary: `"${t.name}" failed at ${d.step ? `"${d.step}"` : "the workflow"}: ${d.cause}`.slice(0, 600),
-          md: `# Why the test "${t.name}" did not pass (run ${result.executionId})\n\n${d.cause}\n\n**Who can fix it:** ${d.fixBy === "kai" ? "Kai" : d.fixBy === "owner" ? "you" : "nobody needs to: the sample data does not fit"}\n\n${d.fixForKai ? `**Fix for Kai:** ${d.fixForKai}\n\n` : ""}${d.ownerSteps.length ? `**What you must do:**\n${d.ownerSteps.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n\n` : ""}## What the run showed\n${evidenceText(evidence)}\n`,
+          md: `# Why the test "${t.name}" did not pass (run ${result.executionId})\n\n${d.cause}\n\n**Who can fix it:** ${d.fixBy === "kai" ? "Kai" : d.fixBy === "owner" ? "you" : "nobody needs to: the sample data does not fit"}\n\n${d.fixForKai ? `**Fix for Kai:** ${d.fixForKai}\n\n` : ""}${d.ownerSteps.length ? `**What you must do:**\n${d.ownerSteps.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n\n` : ""}${d.basedOn.length ? `**The facts this rests on:**\n${d.basedOn.map((b) => `- ${b}`).join("\n")}\n\n` : ""}## What the run showed\n${evidenceText(evidence)}\n${inv ? `\n## What the office checked at this step\n${investigationLines(inv).map((l) => `- ${l}`).join("\n") || "- Nothing more than the run."}\n` : ""}`,
           json: loadJobFiles(db, jobId).qa,
         }),
       })) as RunResult<Diagnosis>;
@@ -774,7 +812,9 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       if (noMoneyForKai) return end("paused", `${noMoneyForKai} Rosa found the cause of "${t.name}", but Kai has not fixed it: ${d.cause}`);
       fixes.set(t.name, done + 1);
       const repair: InputExtra["repair"] = {
-        test: t.name, tryNo: done + 1, cause: d.cause, instruction: d.fixForKai || d.cause, evidence: evidenceText(evidence),
+        // Kai gets the same facts as Rosa, with the real lists and the step's definition: he never has to guess a name or a setting.
+        test: t.name, tryNo: done + 1, cause: d.cause, instruction: d.fixForKai || d.cause,
+        evidence: [evidenceText(evidence), inv ? investigationBlock(inv, "builder") : ""].filter(Boolean).join("\n\n"),
         lessons: lessonLines(lessonsAbout(db, evidence)),
       };
       let stopped = await kai(`Fixing the build for "${t.name}" (fix ${done + 1} of ${MAX_FIX_TRIES})`, { repair });

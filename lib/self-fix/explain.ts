@@ -92,7 +92,7 @@ function incoming(wf: N8nWorkflowInput): Map<string, Array<{ from: string; branc
 }
 
 /** `={{ $json.a.b }}` or `={{ $json["a"] }}` read from an item; undefined when the expression is anything more. */
-function plainField(expression: string, item: Record<string, unknown> | undefined): { found: boolean; value?: unknown } {
+export function plainField(expression: string, item: Record<string, unknown> | undefined): { found: boolean; value?: unknown } {
   const m = /^=\s*\{\{\s*\$json((?:\.[A-Za-z_$][\w$]*|\[\s*(['"])[^'"\]]+\2\s*\])+)\s*\}\}\s*$/.exec(expression);
   if (!m || !item) return { found: false };
   const keys = [...m[1].matchAll(/\.([A-Za-z_$][\w$]*)|\[\s*['"]([^'"\]]+)['"]\s*\]/g)].map((k) => k[1] ?? k[2]);
