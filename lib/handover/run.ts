@@ -1,13 +1,15 @@
+import { randomBytes } from "node:crypto";
 import type { OfficeEvent } from "../agents/runner";
 import { loadJobFiles } from "../agents/team";
 import { addEvent, getFlow, insertRun, setFlow, updateRun, type DB } from "../db";
+import { n8nBaseUrl } from "../key-checks";
 import { lacksDoc, saveFetchedDoc } from "../knowledge";
 import { mcpFromEnv, mcpTokenSet } from "../n8n-mcp";
 import { writeJobFile } from "../project-files";
 import { renderBuildMd } from "../render";
 import type { Architecture } from "../schemas/team";
 import {
-  checkHandover, handoverSummary, itemsForKai, ownerList, renderHandoverMd, renderOwnerListMd,
+  GENERATED_SECRET_STANDIN, checkHandover, handoverSummary, itemsForKai, ownerList, renderHandoverMd, renderOwnerListMd, webhookUrl, withSecret,
   type HandoverReport, type HandoverTools, type SavedLogin,
 } from "./check";
 import { cutDefinition, hasDefinition, variantKey, variantOfPlanStep } from "./definition";
@@ -79,15 +81,31 @@ export async function gatherKaiFacts(architecture: Architecture | null, tools: H
 
 // ---------- one check ----------
 
+/**
+ * The job's own webhook secret. Made (random, once) the first time a build
+ * asks for one; a later build or rebuild gets the same one, so an address the
+ * owner already pasted somewhere keeps working. Null when the job never needed one.
+ */
+export function jobSecret(db: DB, jobId: string, build: unknown): string | null {
+  const flow = getFlow(db, jobId);
+  if (flow.webhookSecret) return flow.webhookSecret;
+  if (!JSON.stringify(build ?? "").includes(GENERATED_SECRET_STANDIN)) return null;
+  flow.webhookSecret = randomBytes(24).toString("base64url");
+  setFlow(db, jobId, flow);
+  return flow.webhookSecret;
+}
+
 /** Runs the check on the job's newest build. Kai shows as working while it runs. Never fails: a broken line to n8n becomes a note. */
 export async function checkEveryStep(db: DB, jobId: string, publish: (e: OfficeEvent) => void, tools: HandoverTools | null = handoverTools()): Promise<{ report: HandoverReport; runId: string }> {
   const build = loadJobFiles(db, jobId).build!;
+  const secret = jobSecret(db, jobId, build) ?? undefined;
   const runId = insertRun(db, { job_id: jobId, agent_id: "kai", status: "thinking", summary: "Checking every step…" });
   publish({ type: "agent", agentId: "kai", status: "thinking", message: tools ? "Kai: checking every step against your n8n…" : "Kai: checking every step…" });
   const keep = override === undefined;
   let report: HandoverReport;
   try {
     report = await checkHandover(build, tools, {
+      secret,
       onDefinition: (v, text) => {
         try {
           if (keep && lacksDoc(v)) saveFetchedDoc(v, text);
@@ -97,7 +115,7 @@ export async function checkEveryStep(db: DB, jobId: string, publish: (e: OfficeE
       },
     });
   } catch (err) {
-    report = await checkHandover(build, null);
+    report = await checkHandover(build, null, { secret });
     report.notChecked.unshift(`The check against your n8n stopped early (${err instanceof Error ? err.message.slice(0, 200) : "error"}), so only the build itself was checked.`);
   }
   return { report, runId };
@@ -112,21 +130,25 @@ export function closeCheck(db: DB, jobId: string, runId: string, report: Handove
   const files = loadJobFiles(db, jobId);
   const build = report.build;
   const summary = handoverSummary(report, final);
+  // The owner asked to be shown the address to paste, with the job's secret. It is shown to the owner only, never sent to an AI.
+  const access = { baseUrl: n8nBaseUrl(), secret: getFlow(db, jobId).webhookSecret ?? null };
   const md = final
-    ? `${renderBuildMd(build)}\n${renderHandoverMd(report)}`
+    ? `${renderBuildMd(build)}\n${renderHandoverMd(report, access)}`
     : `${renderBuildMd(build)}\n## Kai's check of every step\n\nFound these to fill in from your n8n:\n${itemsForKai(report).map((i) => `- ${i.problem}`).join("\n")}\n`;
 
   if (final || report.changed.length > 0) {
-    writeJobFile(files.clientSlug, jobId, "workflow.json", `${JSON.stringify(build.workflow, null, 2)}\n`);
-    if (build.errorWorkflow) writeJobFile(files.clientSlug, jobId, "error-workflow.json", `${JSON.stringify(build.errorWorkflow, null, 2)}\n`);
+    // The files in the job's folder are the workflow as it goes to n8n: with the job's secret in place.
+    writeJobFile(files.clientSlug, jobId, "workflow.json", `${JSON.stringify(withSecret(build.workflow, access.secret), null, 2)}\n`);
+    if (build.errorWorkflow) writeJobFile(files.clientSlug, jobId, "error-workflow.json", `${JSON.stringify(withSecret(build.errorWorkflow, access.secret), null, 2)}\n`);
   }
   if (final) {
     writeJobFile(files.clientSlug, jobId, "build-notes.md", md);
-    writeJobFile(files.clientSlug, jobId, "you-must-do-this.md", renderOwnerListMd(report, build.workflow.name));
+    writeJobFile(files.clientSlug, jobId, "you-must-do-this.md", renderOwnerListMd(report, build.workflow.name, access));
     const flow = getFlow(db, jobId);
     flow.handover = {
       pending: false, passes: flow.handover?.passes ?? 0, checkedAt: report.checkedAt, live: report.live, steps: report.steps,
       owner: ownerList(report), changed: report.changed, confirmed: report.confirmed.length, notChecked: report.notChecked,
+      addresses: report.addresses.map((a) => ({ step: a.step, method: a.method, url: webhookUrl(a, access.baseUrl, access.secret), secret: a.secret })),
     };
     setFlow(db, jobId, flow);
   }

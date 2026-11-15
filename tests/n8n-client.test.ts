@@ -75,9 +75,33 @@ describe("n8n client", () => {
     expect(f.calls.some((c) => /activate|publish/.test(c.url))).toBe(false);
   });
 
-  it("has no way to activate or publish; one guarded delete and one update (for approved fixes) exist", () => {
+  it("has no way to activate or publish; one guarded delete, one update for approved fixes and one update for [TEST] copies exist", () => {
     const c = client(fakeFetch([]));
-    expect(Object.keys(c).filter((k) => /activ|publish|delete|update|credential/i.test(k)).sort()).toEqual(["deleteTestWorkflow", "listCredentials", "updateWorkflow"]);
+    // updateTestWorkflow was added on 2026-11-15 with the owner's yes: the self-fix loop updates its own [TEST] copy in place.
+    expect(Object.keys(c).filter((k) => /activ|publish|delete|update|credential/i.test(k)).sort()).toEqual(["deleteTestWorkflow", "listCredentials", "updateTestWorkflow", "updateWorkflow"]);
+  });
+
+  it("updateTestWorkflow changes only a switched-off workflow named [TEST], in place, and never publishes", async () => {
+    const copy = { name: "[TEST] Orders", nodes: [{ id: "n1", name: "Hook", type: "n8n-nodes-base.webhook", typeVersion: 2.2, position: [0, 0], parameters: {}, credentials: { a: { id: "c1", name: "A" } }, madeUp: 1 }], connections: {}, settings: { executionOrder: "v1", availableInMCP: true, notAField: 1 } };
+    const ok = fakeFetch([{ status: 200, json: { id: "t1", name: "[TEST] Orders", active: false, activeVersionId: null } }, { status: 200, json: { id: "t1", name: "[TEST] Orders" } }]);
+    await client(ok).updateTestWorkflow("t1", copy as any);
+    expect(ok.calls.map((c) => c.method)).toEqual(["GET", "PUT"]);
+    expect(ok.calls[1].url).toBe("https://n8n.example.test/api/v1/workflows/t1?publishIfActive=false");
+    const body = ok.calls[1].body as { nodes: Array<Record<string, unknown>>; settings: Record<string, unknown>; active?: unknown };
+    expect(body.nodes[0].credentials).toEqual({ a: { id: "c1", name: "A" } }); // the copy's logins are kept
+    expect(body.nodes[0].madeUp).toBeUndefined();
+    expect(body.settings).toEqual({ executionOrder: "v1", availableInMCP: true });
+    expect(body.active).toBeUndefined();
+
+    // A real workflow, a [TEST] copy that someone switched on, and a new version that would lose the [TEST] name are all refused before any change.
+    for (const current of [{ id: "w1", name: "Orders", active: false }, { id: "t1", name: "[TEST] Orders", active: true }, { id: "t1", name: "[TEST] Orders", activeVersionId: "v2" }]) {
+      const f = fakeFetch([{ status: 200, json: current }]);
+      await expect(client(f).updateTestWorkflow(current.id, copy as any)).rejects.toThrow(/Refused to change/);
+      expect(f.calls.map((c) => c.method)).toEqual(["GET"]);
+    }
+    const renamed = fakeFetch([{ status: 200, json: { id: "t1", name: "[TEST] Orders", active: false } }]);
+    await expect(client(renamed).updateTestWorkflow("t1", { ...copy, name: "Orders" } as any)).rejects.toThrow(/Refused to change/);
+    expect(renamed.calls).toHaveLength(1);
   });
 
   it("updateWorkflow saves with PUT, says explicitly whether a published workflow goes live, and loses nothing", async () => {

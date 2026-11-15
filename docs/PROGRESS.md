@@ -579,6 +579,53 @@ The owner's go-ahead: "Yes, step 1."
 - There is no "Check again" button yet. The check runs after every build by Kai (also `npm run rebuild:job`).
 - Lena can still only plan with the step types in the catalog; this step did not change that.
 
+### Step 2: Rosa reads the real run, the self-fix loop, the cost limit (2026-11-15, built; NOT yet run against the real n8n)
+The owner's go-ahead: "Yes, step 2. Also add to step 2: Kai must fill the event slug from the brief and generate the secret token himself (and show me the webhook address with ?token=), and only put them on my list if he truly can't. Stop after step 2 and wait for me."
+
+**The two additions for Kai**
+- **The brief.** Kai is now given `brief.json` on every build, with the rule to fill in every value the brief, the plan or the owner's instructions state; if they name a thing in another form than the data carries (an event's name, where the data has a slug), he builds the step to match on what he was told, where the data carries that too. The existing test that said Kai's input has no `brief.json` was changed to say it has (one line in `tests/orchestrator.test.ts`).
+  - **For BrightPath this does not give the slug:** its brief says the event type is called "Discovery call"; the slug is nowhere in the brief, the plan or the chat. So Kai still cannot know it. The owner can tell him on a rebuild (`npm run rebuild:job -- <id> --kai "The Cal.com event slug is ..."`), or it stays on the list.
+- **The secret token.** Kai no longer leaves it to the owner and never invents one: he writes `REPLACE_WITH_GENERATED_SECRET` where the workflow compares it and names the webhook and how the caller sends it (`generatedSecrets` in his output). The office makes one random secret per job (32 characters, the same for every later build of that job), and Kai's notes and `you-must-do-this.md` show the address to paste: `<n8n address>/webhook/<path>?token=<secret>`.
+  - The stored build keeps the stand-in, so the secret is never sent to an AI (checked in a test over every request of a whole job). The real value is put in where the workflow leaves the office: "Push to my n8n", the [TEST] copy, and `workflow.json` in the job's folder.
+  - The office's own tests send the secret the way the workflow expects it.
+
+**The self-fix loop** ("Test and fix" in Rosa's panel, 2D office; for a finished job)
+1. **Asked once per job** (the owner's rules): may tests write clearly fake records marked [TEST] into the real place (the steps that would write are named); and for each kind of message step, which channel to send test messages to, chosen from the real list read through the step's own login. No yes: those steps stay off. No channel: the message steps stay off. Both are then reported as "not tested".
+2. **The [TEST] copy**: made once, switched off, with the owner's real logins the build carries, Sheets on the test sheet, emails to the owner's address, message steps pointed at the test channel, and marked so the office can start it. An older copy made for testing by hand is replaced.
+3. **Each test is started by the office itself** (n8n's MCP access, manual run of the [TEST] copy; nobody clicks "Execute workflow"), with Rosa's sample data, the person's or company's name marked "[TEST] ", and the job's secret. The happy path runs first.
+4. **A test that does not pass**: code reads the real run and lays out the evidence: the exact step, the item it received, each comparison with the value it really compared, the exact error, the step's login (`lib/self-fix/explain.ts`, no AI).
+   - A sign-in, a permission or a usage limit: the loop stops at once with the exact clicks. No AI call.
+   - Otherwise Rosa reads the evidence (one paid call) and says the true cause in plain English and who can fix it: Kai, the owner, or nobody (the sample data does not fit).
+5. **Kai fixes the original build** (one paid call, then his own check of every step, then Rosa's automatic checks). **The same [TEST] copy is updated in place**, and every test runs again from the first.
+6. **It stops** when all tests pass; when only the owner can fix it (with the clicks); after 3 fixes for one test (with everything that was tried and the real cause); at its own cost limit of US$1.50 per job (counted over all its goes, inside the job's cap); or at the job's cap.
+7. **Lessons**: a fix that made a test pass, and anything only the owner could fix, is saved in Hana's lessons, written for any app. Rosa and Kai are given the matching lessons when they debug (so the owner's "not found: check the login's account" lesson reaches Rosa).
+8. **Live**: every step is a line in the job's log and on the job's event stream, and the card shows the tries, the cause, the fix and the cost as they happen.
+
+**n8n safety**: one new function in the n8n client, `updateTestWorkflow`, which refuses unless the workflow's name starts with [TEST] (before and after) and it is switched off; it never publishes. The guard test that lists every changing function of the client was updated for it (the owner's yes of 2026-11-15). Before every run the copy is read back from n8n and refused if it could reach anyone but the owner or a channel other than the test channel.
+
+**Where the code is**: `lib/self-fix/explain.ts`, `lib/self-fix/loop.ts`, `app/api/jobs/[id]/self-fix/route.ts`, `components/SelfFixPanel.tsx` (shown above the existing "Test run in n8n" card, which still works by hand). Changed: `lib/test-run.ts` (the copy's new mode, `markTestPayload`, `readsOnly`, `stepRole`, the test channel in the safety check), `lib/n8n-client.ts`, `lib/n8n-mcp.ts` (headers for a test call), `lib/n8n-jobs.ts`, `lib/handover/check.ts` and `run.ts` (the secret, the addresses), `lib/schemas/team.ts` (Kai's `generatedSecrets`, Rosa's diagnosis), `lib/agents/team.ts` (Kai's input), `lib/orchestrator.ts` (`holdJob`), the job's state in `lib/db.ts`, the state address, `agents/kai.md`, `agents/rosa.md`. No other agent changed.
+
+**Checked**
+- 615 tests pass (27 new: 26 in `tests/self-fix.test.ts`, 1 for `updateTestWorkflow`). Typecheck clean. A production build passes. Two existing tests were changed, both because the owner asked for the behaviour they guarded against: Kai now gets the brief; the n8n client has one more guarded function.
+- Free dry run against the real n8n, on a copy of BrightPath in memory (reads only; nothing saved, nothing sent): the office would ask about three Notion steps that write ("Create Lead Page", "Set Status Cancelled", "Update Call Time") and offer the three real Slack channels for the four Slack steps; with test records allowed and a test channel chosen, the [TEST] copy has nothing left to do by hand, nothing switched off, and passes the office's safety check. Rosa has 7 tests for it.
+- The running app serves the new state (Test and fix available, Kai's list) and refuses a start from another website (HTTP 403).
+
+**NOT checked: the loop has never run against the real n8n.** By the owner's rule nothing is created in n8n without a yes, so these are covered by tests with a stand-in for n8n only:
+- creating the copy with real logins, updating it in place, and starting its runs (step 0 proved a start on a throwaway copy; a start with query values has never been tried);
+- a real failing run read by `explainRun` (its shape comes from the runs seen on 2026-11-13 and 14);
+- Rosa's real diagnosis and Kai's real fix (paid);
+- real test records in Notion and real messages in the test channel;
+- the card in a browser.
+
+**Limits (told to the owner)**
+- The first real go is the real test. BrightPath has US$0.48 left under its cap of US$2.00, so a go there may pause at the cap; "Raise cap" in the 2D office adds US$2.
+- BrightPath's stored build still has the old stand-in for the token (it was built before the new rule). A rebuild gives it the generated secret; the live workflow in n8n is the owner's and is not changed by any of this.
+- Test records are written into the real place and stay there (the office does not delete in other apps): they are marked "[TEST] " in the name.
+- A step with an HTTP call that is not a read stays off in tests. Workflows that start from anything but a Webhook or Manual trigger still cannot be tested (the old rule; n8n's MCP access could start a schedule, but that was not built).
+- The error workflow is not tested.
+- The 3D office has no "Test and fix" card yet (step 5); it shows the loop's lines as ordinary progress.
+- When the owner chats with Kai in the office, Kai is sent his build with the stand-in, never the secret; the address with the secret is only in his notes on screen and in the job's folder.
+
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
@@ -590,4 +637,4 @@ Nothing is open in the 2D office.
 
 3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
 
-Self-fix (branch `self-fix`): steps 0 and 1 are built. Step 1 (Kai's check of every step, real logins, the "You must do this" list) waits for the owner's feedback. Next would be step 2 (Rosa reads the real run, the self-fix loop, the cost limit), a large step: only after the owner's yes.
+Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) is tested with a stand-in for n8n only: its first real go needs the owner's yes (it creates a [TEST] copy in n8n, writes test records, and costs money). Then step 3 (finish line), only after the owner's yes.

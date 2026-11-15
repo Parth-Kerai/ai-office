@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { SelfFixPanel } from "./SelfFixPanel";
 import type { JobLive } from "./TeamBar";
 
 async function post(url: string, body?: unknown) {
@@ -107,6 +108,9 @@ export function TestRunPanel({ jobId, live, onChanged }: { jobId: string; live: 
     : <span className="rounded-md bg-line px-1.5 py-0.5 text-xs text-muted">—</span>;
 
   return (
+    <>
+    {/* The office tests and fixes by itself (lib/self-fix); the card below is testing by hand, as before. */}
+    <SelfFixPanel jobId={jobId} live={live} onChanged={onChanged} />
     <section className={box} aria-label="Test run in n8n">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-semibold">Test run in n8n</span>
@@ -194,5 +198,6 @@ export function TestRunPanel({ jobId, live, onChanged }: { jobId: string; live: 
       )}
       {error && <p className="mt-2 whitespace-pre-line text-xs text-bad">{error}</p>}
     </section>
+    </>
   );
 }

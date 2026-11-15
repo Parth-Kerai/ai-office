@@ -72,6 +72,18 @@ const sendsEmail = (n: Node) =>
       : false;
 /** A Gmail reply goes to whoever wrote the original email: the recipient can't be redirected. */
 const repliesByEmail = (n: Node) => n.type === "n8n-nodes-base.gmail" && String(n.parameters?.operation ?? "") === "reply";
+/** How the test rules treat a step: where its output goes in a test, told from its type and its operation. */
+export function stepRole(step: { type: string; parameters?: Record<string, unknown> }): "trigger" | "sheet" | "email" | "message" | "http_write" | "ai" | "other" {
+  const n = step as Node;
+  if (isTriggerType(n.type) || n.type === MANUAL) return "trigger";
+  if (n.type === SHEETS) return "sheet";
+  if ((EMAIL_NODES[n.type] && sendsEmail(n)) || repliesByEmail(n)) return "email";
+  if (MESSAGING_NODES.has(n.type)) return "message";
+  if (isWriteHttp(n)) return "http_write";
+  if (n.type.startsWith(AI_PREFIX)) return "ai";
+  return "other";
+}
+
 /** Sheets operations that add a row. */
 const appendsRow = (n: Node) => n.type === SHEETS && ["append", "appendOrUpdate"].includes(String(n.parameters?.operation ?? ""));
 
@@ -120,6 +132,52 @@ export interface TestCopyOptions {
    * that could change a real system is switched off for the test.
    */
   liveWorkflow?: boolean;
+  /**
+   * The self-fix loop's copy (the owner's rules of 2026-11-15): steps keep the
+   * owner's real saved logins the build carries, and the office starts the
+   * runs itself. A step that changes another app's data runs only when the
+   * owner allowed clearly fake test records for this job; a message step runs
+   * only when it is pointed at the test channel the owner named for this job.
+   */
+  auto?: { allowWrites: boolean; testChannels: TestChannel[] };
+}
+
+/** A message step's destination for tests: for every step of that type, this setting gets this value. */
+export interface TestChannel {
+  nodeType: string;
+  /** The setting that says where the message goes ("channelId"). */
+  param: string;
+  value: unknown;
+  /** The channel's name, for the owner. */
+  label: string;
+}
+
+/** Operations that only read. Anything else on a step with a real login may change the other app's data. */
+const READ_OPERATION = /^(get|search|read|list|lookup|find|query|count|download|info|history|exists|fetch|select|retrieve)/i;
+/** Does this step only read from its app? Told from its operation's name, for any app. */
+export function readsOnly(n: { parameters?: Record<string, unknown> }): boolean {
+  return READ_OPERATION.test(String(n.parameters?.operation ?? ""));
+}
+
+const PERSON_OR_COMPANY = new Set(["name", "fullname", "firstname", "lastname", "customername", "clientname", "contactname", "patientname", "company", "companyname"]);
+/** A "name" under one of these is the name of a thing the workflow may compare (an event type, a status), not of a person. */
+const NOT_A_PERSON = /event|type|trigger|product|plan|tag|label|status|category|workflow|field|question/i;
+
+/**
+ * Marks sample data as a test: the name of the person or company starts with
+ * "[TEST] ", so a record a test writes into a real place is plain to see.
+ * Only fields that name a person or a company are touched; emails, phones,
+ * IDs and anything the workflow may compare stay exactly as Rosa wrote them.
+ */
+export function markTestPayload<T>(payload: T): T {
+  const mark = (v: unknown, key: string, parent: string): unknown => {
+    if (Array.isArray(v)) return v.map((x) => mark(x, key, parent));
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mark(x, k, key)]));
+    const plain = key.toLowerCase().replace(/[_\s-]/g, "");
+    if (typeof v === "string" && v.trim() && !v.startsWith("[TEST]") && PERSON_OR_COMPANY.has(plain) && !(plain === "name" && NOT_A_PERSON.test(parent))) return `[TEST] ${v}`;
+    return v;
+  };
+  return mark(payload, "", "") as T;
 }
 
 export interface TestCopy {
@@ -169,11 +227,18 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
     delete n.credentials;
     n.parameters ??= {};
     const keepsOwn = opts.liveWorkflow === true && placeholderTypes.length > 0 && n !== trigger;
+    // The self-fix loop's copy: a login the build carries is kept when it is one of the owner's real saved logins.
+    const realOwn = opts.auto
+      ? Object.fromEntries(Object.entries(own ?? {}).filter(([type, c]) => (opts.credentials ?? []).some((k) => k.id === c.id && k.type === type)))
+      : {};
+    const hasReal = Object.keys(realOwn).length > 0 && n !== trigger;
 
     // Existing credentials, matched by node type and credential name.
-    const { rule, cred, mismatch } = keepsOwn ? { rule: null, cred: null, mismatch: false } : findCredential(n.type, placeholderTypes);
+    const { rule, cred, mismatch } = keepsOwn || hasReal ? { rule: null, cred: null, mismatch: false } : findCredential(n.type, placeholderTypes);
     if (keepsOwn) {
       n.credentials = own; // a real workflow already has the owner's real credentials
+    } else if (hasReal) {
+      n.credentials = realOwn;
     } else if (cred && rule) {
       n.credentials = { [rule.credentialType]: { id: cred.id, name: cred.name } };
       attached.set(cred.name, [...(attached.get(cred.name) ?? []), n.name]);
@@ -220,9 +285,28 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
       continue;
     }
     if (MESSAGING_NODES.has(n.type) || isWriteHttp(n) || repliesByEmail(n)) {
+      // The owner named a test channel for this job: the step runs, pointed at that channel only.
+      const channel = hasReal && MESSAGING_NODES.has(n.type) ? opts.auto?.testChannels.find((c) => c.nodeType === n.type) : undefined;
+      if (channel) {
+        n.parameters[channel.param] = structuredClone(channel.value);
+        changes.push(`"${n.name}": sends to your test channel "${channel.label}" for the test, not to the real one.`);
+        continue;
+      }
       n.disabled = true;
       switchedOff.push(n.name);
       changes.push(`"${n.name}": switched off for the test (it could message real people or change another system).`);
+      continue;
+    }
+    // The self-fix loop's copy: a step with a real login that changes the other app's data runs only when the owner
+    // allowed clearly fake test records for this job. Steps that only read, and AI steps, run.
+    if (opts.auto && hasReal && !n.type.startsWith(AI_PREFIX) && !readsOnly(n)) {
+      if (opts.auto.allowWrites) {
+        changes.push(`"${n.name}": runs for real in the test and writes into the real place (test data only, marked [TEST]).`);
+      } else {
+        n.disabled = true;
+        switchedOff.push(n.name);
+        changes.push(`"${n.name}": switched off for the test (it would change real data, and test records were not allowed for this job).`);
+      }
       continue;
     }
     // A real workflow's other steps would act on real systems with real logins.
@@ -267,7 +351,11 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   copy.name = `[TEST] ${wf.name}`;
   // Keep test executions so the result can be read back. No error workflow in tests.
   const { errorWorkflow: _drop, ...rest } = (copy.settings ?? {}) as Record<string, unknown>;
-  copy.settings = { ...rest, executionOrder: "v1", saveManualExecutions: true, saveDataSuccessExecution: "all", saveDataErrorExecution: "all" };
+  copy.settings = {
+    ...rest, executionOrder: "v1", saveManualExecutions: true, saveDataSuccessExecution: "all", saveDataErrorExecution: "all",
+    // Lets the office start a run of this copy itself (n8n's MCP access), instead of the owner clicking "Execute workflow".
+    ...(opts.auto ? { availableInMCP: true } : {}),
+  };
   return { workflow: copy, trigger: kind, webhookPath, httpMethod, changes, todo, switchedOff };
 }
 
@@ -398,7 +486,7 @@ function addSheetSetup(copy: N8nWorkflowInput, trigger: Node, kind: "webhook" | 
  * it): refuses to test if anything could reach someone other than the owner,
  * or touch a spreadsheet other than the test sheet.
  */
-export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string, opts: { sheet?: TestSheet; mustStayOff?: string[] } = {}): string[] {
+export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string, opts: { sheet?: TestSheet; mustStayOff?: string[]; testChannels?: TestChannel[] } = {}): string[] {
   const problems: string[] = [];
   for (const name of opts.mustStayOff ?? []) {
     const n = (live.nodes as Node[]).find((x) => x.name === name);
@@ -413,7 +501,12 @@ export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string, opts: { 
       const extra = email.ccBcc.filter((k) => String(holder?.[k] ?? "").trim() !== "");
       if (to.toLowerCase() !== ownerEmail.toLowerCase()) problems.push(`"${n.name}" would email "${to || "(empty)"}", not your own address.`);
       if (extra.length) problems.push(`"${n.name}" has cc/bcc recipients.`);
-    } else if (MESSAGING_NODES.has(n.type) || repliesByEmail(n)) problems.push(`"${n.name}" (messaging node) is switched on.`);
+    } else if (MESSAGING_NODES.has(n.type) || repliesByEmail(n)) {
+      // A message step may only be on when it points at the test channel the owner named for this job.
+      const channel = repliesByEmail(n) ? undefined : (opts.testChannels ?? []).find((c) => c.nodeType === n.type);
+      if (!channel) problems.push(`"${n.name}" (messaging node) is switched on.`);
+      else if (JSON.stringify(n.parameters?.[channel.param]) !== JSON.stringify(channel.value)) problems.push(`"${n.name}" (messaging node) does not point at your test channel "${channel.label}".`);
+    }
     else if (isWriteHttp(n)) problems.push(`"${n.name}" (HTTP ${String(n.parameters?.method)}) is switched on.`);
     else if (n.type === SHEETS && opts.sheet) {
       const doc = n.parameters?.documentId as { value?: unknown } | string | undefined;

@@ -1,0 +1,570 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { FinalMessage, ModelStreamer, StreamRequest } from "@/lib/agents/llm";
+import { loadJobFiles } from "@/lib/agents/team";
+import { createClient, createJob, getFlow, getJob, insertRun, listRuns, openDb, setFlow, updateJob, type DB } from "@/lib/db";
+import { GENERATED_SECRET_STANDIN, checkHandover, renderHandoverMd, webhookUrl, withSecret } from "@/lib/handover/check";
+import { useHandoverTools } from "@/lib/handover/run";
+import type { N8nClient, N8nExecution, N8nWorkflow, N8nWorkflowInput } from "@/lib/n8n-client";
+import { gateDecision, isRunning, runPipeline } from "@/lib/orchestrator";
+import type { Build } from "@/lib/schemas/team";
+import { comparisonsOf, evidenceText, explainRun } from "@/lib/self-fix/explain";
+import { MAX_FIX_TRIES, SELF_FIX_LIMIT_USD, SelfFixError, answerAsk, needsAnswers, ownerOnly, prepareAsk, runSelfFix } from "@/lib/self-fix/loop";
+import { makeTestCopy, markTestPayload, readsOnly, stepRole, unsafeNodes, type TestChannel } from "@/lib/test-run";
+import { SAMPLE_ARCHITECTURE, SAMPLE_BRIEF, SAMPLE_DOCS, SAMPLE_PROPOSAL, SAMPLE_QA_PASS, SAMPLE_REQUIREMENTS, SAMPLE_SECURITY } from "./fixtures";
+import { LOGINS, fakeN8n, fixedBuild } from "./handover-fixtures";
+
+/**
+ * The self-fix loop: the [TEST] copy with real logins, what the owner is
+ * asked once, reading a real run, Rosa's diagnosis, Kai's fix, the same copy
+ * updated in place, the limits, and "only you can fix this".
+ */
+
+let tmp: string;
+beforeAll(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-selffix-"));
+  process.env.PROJECTS_DIR = tmp;
+});
+afterAll(() => {
+  fs.rmSync(tmp, { recursive: true, force: true });
+  delete process.env.PROJECTS_DIR;
+});
+afterEach(() => useHandoverTools(undefined));
+
+const OWNER = "owner@example.com";
+const STEPS = ["Booking Webhook", "Only Discovery Calls", "Create Lead Page", "Post New Lead"];
+const QA = {
+  ...SAMPLE_QA_PASS,
+  testCases: [
+    { id: "T1", title: "New booking", kind: "happy_path", payloadFile: "happy-path.json", mustRunNodes: STEPS, steps: ["Send the sample booking"], expected: "A lead page and a Slack post" },
+    { id: "T2", title: "Notion down", kind: "error_case", payloadFile: null, mustRunNodes: [], steps: ["Disconnect Notion"], expected: "The team is told" },
+  ],
+  payloads: [{ fileName: "happy-path.json", description: "A new booking", payload: { type: "discovery-call", name: "Jordan Lee", email: "jordan@example.com" } }],
+};
+const SLACK_TEST: TestChannel = { nodeType: "n8n-nodes-base.slack", param: "channelId", label: "social", value: { __rl: true, mode: "id", value: "C222", cachedResultName: "social" } };
+
+/** The build whose filter still compares with a stand-in: every booking stops there. */
+const brokenFilter = () => fixedBuild();
+/** The same build after Kai's fix: the filter compares with the real slug. */
+function goodBuild() {
+  const b = fixedBuild();
+  (b.workflow.nodes[1].parameters as { conditions: { conditions: Array<{ rightValue: string }> } }).conditions.conditions[0].rightValue = "discovery-call";
+  b.summary = "Changed the filter to compare the event type with discovery-call.";
+  b.uncertain = [];
+  return b;
+}
+
+// ---------- a stand-in for n8n: workflows in memory, runs made by a script ----------
+
+type Outcome = Record<string, Record<string, unknown> | "nothing" | { error: string }>;
+function run(id: string, outcome: Outcome, status = "success"): N8nExecution {
+  const runData: Record<string, unknown[]> = {};
+  let failed: { message: string; node: { name: string } } | undefined;
+  for (const [name, o] of Object.entries(outcome)) {
+    if (o === "nothing") runData[name] = [{ data: { main: [[]] } }];
+    else if ("error" in o && typeof o.error === "string" && Object.keys(o).length === 1) {
+      runData[name] = [{ error: { message: o.error } }];
+      failed = { message: o.error, node: { name } };
+    } else runData[name] = [{ data: { main: [[{ json: o }]] } }];
+  }
+  return { id, status: failed ? "error" : status, startedAt: new Date().toISOString(), data: { resultData: { ...(failed ? { error: failed } : {}), lastNodeExecuted: Object.keys(outcome).at(-1), runData } } } as N8nExecution;
+}
+const ALL_RAN: Outcome = { "Booking Webhook": { body: { type: "discovery-call" } }, "Only Discovery Calls": { body: { type: "discovery-call" } }, "Create Lead Page": { id: "page-1" }, "Post New Lead": { ok: true } };
+const STOPS_AT_FILTER: Outcome = { "Booking Webhook": { body: { type: "discovery-call", name: "[TEST] Jordan Lee" } }, "Only Discovery Calls": "nothing" };
+
+function fakeOffice(script: (n: number, wf: N8nWorkflow) => Outcome) {
+  const workflows = new Map<string, N8nWorkflow>();
+  const runs = new Map<string, N8nExecution>();
+  const log = { created: [] as string[], updated: [] as string[], deleted: [] as string[], started: [] as Array<Record<string, unknown>> };
+  let ids = 0;
+  const client = {
+    baseUrl: "https://n8n.example.test",
+    workflowUrl: (id: string) => `https://n8n.example.test/workflow/${id}`,
+    listCredentials: async () => LOGINS,
+    createWorkflow: async (wf: N8nWorkflowInput) => {
+      const id = `t${++ids}`;
+      workflows.set(id, { ...structuredClone(wf), id, active: false, activeVersionId: null });
+      log.created.push(id);
+      return workflows.get(id)!;
+    },
+    getWorkflow: async (id: string) => {
+      const wf = workflows.get(id);
+      if (!wf) throw new Error("n8n could not find that (HTTP 404).");
+      return structuredClone(wf);
+    },
+    updateTestWorkflow: async (id: string, wf: N8nWorkflowInput) => {
+      const current = workflows.get(id);
+      if (!current || !current.name.startsWith("[TEST]") || current.active) throw new Error("Refused to change");
+      workflows.set(id, { ...structuredClone(wf), id, active: false, activeVersionId: null });
+      log.updated.push(id);
+      return workflows.get(id)!;
+    },
+    deleteTestWorkflow: async (id: string) => (log.deleted.push(id), workflows.delete(id)),
+    getExecution: async (id: string) => runs.get(id)!,
+  } as unknown as N8nClient;
+  const mcp = {
+    callTool: async (name: string, args: Record<string, unknown>) => {
+      if (name !== "execute_workflow") throw new Error(`unexpected tool ${name}`);
+      log.started.push(args);
+      const id = String(100 + log.started.length);
+      runs.set(id, run(id, script(log.started.length, workflows.get(String(args.workflowId))!)));
+      return { executionId: id };
+    },
+  };
+  return { client, mcp, workflows, log };
+}
+
+let n = 0;
+function fakeModel(queues: Record<string, unknown[]>) {
+  const requests: Array<StreamRequest & { tool: string }> = [];
+  const streamer: ModelStreamer = {
+    async stream(req) {
+      const tool = req.tools[0]?.name ?? "chat";
+      requests.push({ ...structuredClone({ ...req, signal: undefined }), tool });
+      if (!queues[tool]?.length) throw new Error(`fake model: nothing queued for ${tool}`);
+      return {
+        id: `msg_${++n}`, type: "message", role: "assistant", model: req.model,
+        content: [{ type: "tool_use", id: `toolu_${++n}`, name: tool, input: queues[tool].shift() }],
+        stop_reason: "tool_use", stop_sequence: null,
+        usage: { input_tokens: 1000, output_tokens: 500, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+      } as unknown as FinalMessage;
+    },
+  };
+  return { streamer, requests };
+}
+const diagnosis = (over: Record<string, unknown> = {}) => ({
+  summary: "The filter compared the event type with a stand-in, so nothing passed.",
+  step: "Only Discovery Calls",
+  cause: 'The step "Only Discovery Calls" received the event type "discovery-call" and compared it with "REPLACE_WITH_EVENT_SLUG", so it let nothing through.',
+  fixBy: "kai", fixForKai: 'In "Only Discovery Calls", compare the event type with "discovery-call".', ownerSteps: [],
+  lesson: { problem: "A filter let nothing through although the data looked right.", cause: "It compared a field with a stand-in that was never filled in.", fix: "Check every comparison's right side for a stand-in before testing." },
+  ...over,
+});
+
+/** A finished job with a build, a test plan, and the owner's answers about tests. */
+function doneJob(db: DB, build: unknown = brokenFilter(), answered = true) {
+  const client = createClient(db, `Loop Cafe ${++n}`);
+  const job = createJob(db, client.id, SAMPLE_BRIEF.jobTitle);
+  const add = (agent: string, json: unknown) => insertRun(db, { job_id: job.id, agent_id: agent, status: "done", output_json: JSON.stringify(json), finished_at: new Date().toISOString() });
+  add("maya", SAMPLE_BRIEF);
+  add("arjun", SAMPLE_REQUIREMENTS);
+  add("lena", SAMPLE_ARCHITECTURE);
+  add("kai", build);
+  add("rosa", QA);
+  updateJob(db, job.id, { stage: "done", status: "done" });
+  if (answered) {
+    const flow = getFlow(db, job.id);
+    flow.testAsk = { askedAt: "x", writes: [], messages: [] };
+    flow.testSetup = { answeredAt: "x", allowWrites: true, testChannels: [SLACK_TEST] };
+    setFlow(db, job.id, flow);
+  }
+  return job;
+}
+const deps = (o: ReturnType<typeof fakeOffice>, extra: Record<string, unknown> = {}) => ({ client: o.client, mcp: o.mcp, ownerEmail: OWNER, sheet: null, tools: null, sleep: async () => {}, waitTries: 2, ...extra });
+
+describe("reading a real run", () => {
+  const wf = brokenFilter().workflow as unknown as N8nWorkflowInput;
+  const failed = { test: "happy-path.json", status: "fail" as const, executionId: "101", failedNode: "Create Lead Page", nodesRun: ["Booking Webhook", "Only Discovery Calls"], message: 'No errors, but the happy path did not complete: "Create Lead Page" did not run.' };
+
+  it("finds where the data stopped, what that step received, and each comparison with the value it really compared", () => {
+    const hook = structuredClone(wf);
+    (hook.nodes[1].parameters as { conditions: { conditions: Array<Record<string, unknown>> } }).conditions.conditions[0].leftValue = "={{ $json.body.type }}";
+    const e = explainRun(hook, run("101", STOPS_AT_FILTER), failed, STEPS);
+    expect(e.kind).toBe("stopped_early");
+    expect(e.step).toBe("Only Discovery Calls");
+    expect(e.stepType).toBe("n8n-nodes-base.filter");
+    expect(e.notRun).toEqual(["Create Lead Page", "Post New Lead"]);
+    expect(e.received).toEqual({ body: { type: "discovery-call", name: "[TEST] Jordan Lee" } });
+    expect(e.compared).toEqual([{ left: "={{ $json.body.type }}", leftValue: "discovery-call", operator: "string equals", right: "REPLACE_WITH_EVENT_SLUG" }]);
+    const text = evidenceText(e);
+    expect(text).toContain('the data stopped at "Only Discovery Calls"');
+    expect(text).toContain('(in this run: "discovery-call") [string equals] with "REPLACE_WITH_EVENT_SLUG"');
+    expect(e.error).toBeNull();
+  });
+
+  it("gives the exact error, the step's login and the kind of error when a step failed", () => {
+    const ex = run("102", { "Booking Webhook": { body: {} }, "Only Discovery Calls": { body: {} }, "Create Lead Page": { id: "p" }, "Post New Lead": { error: 'Slack error response: "channel_not_found"' } });
+    const e = explainRun(wf, ex, { ...failed, failedNode: "Post New Lead", message: "Failed" }, STEPS);
+    expect(e).toMatchObject({ kind: "error", step: "Post New Lead", category: "wrong_resource", login: "Slack account" });
+    expect(e.error).toContain("channel_not_found");
+    expect(e.received).toEqual({ id: "p" });
+    expect(evidenceText(e)).toContain('signs in with the saved login "Slack account"');
+  });
+
+  it("masks personal details in what it shows", () => {
+    const ex = run("103", { "Booking Webhook": { body: { email: "jordan.lee@gmail.com", phone: "+61 412 345 678" } }, "Only Discovery Calls": "nothing" });
+    expect(JSON.stringify(explainRun(wf, ex, failed, STEPS).received)).not.toContain("jordan.lee@gmail.com");
+  });
+
+  it("reads comparisons inside a Switch's rules, and says when a value is not in the item", () => {
+    const node = { name: "Route", type: "n8n-nodes-base.switch", parameters: { rules: { values: [{ conditions: { conditions: [{ leftValue: "={{ $json.event }}", rightValue: "CREATED", operator: { type: "string", operation: "equals" } }] } }] } } };
+    expect(comparisonsOf(node, { other: 1 })).toEqual([{ left: "={{ $json.event }}", leftValue: "(not in the item)", operator: "string equals", right: "CREATED" }]);
+    // An expression that is more than one field is shown as written, without a guessed value.
+    const mixed = { name: "F", type: "n8n-nodes-base.filter", parameters: { conditions: { conditions: [{ leftValue: "={{ $json.a + $json.b }}", rightValue: 2, operator: { type: "number", operation: "gt" } }] } } };
+    expect(comparisonsOf(mixed, { a: 1, b: 2 })[0]).not.toHaveProperty("leftValue");
+  });
+});
+
+describe("only you can fix this", () => {
+  const base = { test: "t", verdict: "", executionId: "1", step: "Post New Lead", stepType: "n8n-nodes-base.slack", kind: "error" as const, received: null, compared: [], settings: null, login: "Slack account", notRun: [], nodesRun: [] };
+  it("knows a sign-in, a permission and a usage limit without asking an AI, and gives the clicks", () => {
+    const signIn = ownerOnly({ ...base, error: "invalid_auth", category: "credentials" })!;
+    expect(signIn.join(" ")).toContain('"Credentials", open "Slack account"');
+    expect(signIn.join(" ")).toContain("right account or workspace");
+    expect(ownerOnly({ ...base, error: "not_in_channel", category: "access" })!.join(" ")).toContain("share that item");
+    expect(ownerOnly({ ...base, error: "429", category: "quota" })!.join(" ")).toContain("usage limit");
+  });
+  it("leaves everything else to Rosa", () => {
+    expect(ownerOnly({ ...base, error: "channel_not_found", category: "wrong_resource" })).toBeNull();
+    expect(ownerOnly({ ...base, error: null, category: "unknown", kind: "stopped_early" })).toBeNull();
+  });
+});
+
+describe("the [TEST] copy the office runs by itself", () => {
+  const wf = () => fixedBuild().workflow as unknown as N8nWorkflowInput;
+  const node = (c: { workflow: N8nWorkflowInput }, name: string) => c.workflow.nodes.find((x) => x.name === name) as Record<string, any>;
+
+  it("keeps the owner's real logins, lets the office start it, and points message steps at the test channel", () => {
+    const c = makeTestCopy(wf(), OWNER, "abc", { credentials: LOGINS, auto: { allowWrites: true, testChannels: [SLACK_TEST] } });
+    expect(c.workflow.name).toBe("[TEST] Sample: bookings to Notion and Slack");
+    expect(c.workflow.settings).toMatchObject({ availableInMCP: true });
+    expect(c.webhookPath).toBe("ai-office-test-abc");
+    expect(node(c, "Create Lead Page").credentials).toEqual({ notionApi: { id: "cred-notion", name: "Notion account" } });
+    expect(node(c, "Create Lead Page").disabled).toBeUndefined();
+    expect(node(c, "Post New Lead").parameters.channelId).toEqual(SLACK_TEST.value);
+    expect(node(c, "Post New Lead").disabled).toBeUndefined();
+    expect(c.todo).toEqual([]);
+    expect(c.switchedOff).toEqual([]);
+    expect(c.changes.join(" ")).toContain('sends to your test channel "social"');
+    expect(c.changes.join(" ")).toContain("writes into the real place (test data only, marked [TEST])");
+    // Still safe to run, and only while the message step points at the test channel.
+    expect(unsafeNodes(c.workflow, OWNER, { testChannels: [SLACK_TEST] })).toEqual([]);
+    expect(unsafeNodes(c.workflow, OWNER)).toEqual(['"Post New Lead" (messaging node) is switched on.']);
+    node(c, "Post New Lead").parameters.channelId = { __rl: true, mode: "name", value: "all-new-leads" };
+    expect(unsafeNodes(c.workflow, OWNER, { testChannels: [SLACK_TEST] })).toEqual(['"Post New Lead" (messaging node) does not point at your test channel "social".']);
+  });
+
+  it("leaves steps off when the owner gave no test channel or did not allow test records", () => {
+    const c = makeTestCopy(wf(), OWNER, "abc", { credentials: LOGINS, auto: { allowWrites: false, testChannels: [] } });
+    expect(c.switchedOff.sort()).toEqual(["Create Lead Page", "Post New Lead"]);
+    expect(node(c, "Create Lead Page").disabled).toBe(true);
+    expect(c.changes.join(" ")).toContain("test records were not allowed for this job");
+  });
+
+  it("does not trust a login the owner's n8n does not have", () => {
+    const b = wf();
+    (b.nodes[2] as Record<string, unknown>).credentials = { notionApi: { id: "made-up", name: "Notion (client)" } };
+    const c = makeTestCopy(b, OWNER, "abc", { credentials: LOGINS, auto: { allowWrites: true, testChannels: [SLACK_TEST] } });
+    expect(node(c, "Create Lead Page").credentials).toBeUndefined();
+    expect(c.todo.join(" ")).toContain("Create Lead Page");
+  });
+
+  it("is unchanged for testing by hand", () => {
+    const c = makeTestCopy(wf(), OWNER, "abc", { credentials: LOGINS });
+    expect((c.workflow.settings as Record<string, unknown>).availableInMCP).toBeUndefined();
+    expect(node(c, "Post New Lead").disabled).toBe(true);
+    expect(node(c, "Create Lead Page").credentials).toBeUndefined();
+  });
+
+  it("tells reading from writing by the operation's name, for any app", () => {
+    for (const op of ["get", "getAll", "search", "read", "lookup", "list"]) expect(readsOnly({ parameters: { operation: op } }), op).toBe(true);
+    for (const op of ["create", "update", "append", "delete", "post", "send", "upsert", ""]) expect(readsOnly({ parameters: { operation: op } }), op).toBe(false);
+    expect(stepRole({ type: "n8n-nodes-base.slack", parameters: {} })).toBe("message");
+    expect(stepRole({ type: "n8n-nodes-base.notion", parameters: { operation: "create" } })).toBe("other");
+    expect(stepRole({ type: "n8n-nodes-base.httpRequest", parameters: { method: "POST" } })).toBe("http_write");
+    expect(stepRole({ type: "n8n-nodes-base.googleSheets", parameters: {} })).toBe("sheet");
+  });
+
+  it("marks the person or company in sample data as a test, and nothing the workflow may compare", () => {
+    const marked = markTestPayload({ triggerEvent: "BOOKING_CREATED", payload: { type: "discovery-call", title: "Discovery call", eventType: { name: "Discovery call" }, attendees: [{ name: "Jordan Lee", email: "jordan@example.com" }], responses: { company: "Acme" } }, name: "[TEST] Already" });
+    expect(marked).toEqual({ triggerEvent: "BOOKING_CREATED", payload: { type: "discovery-call", title: "Discovery call", eventType: { name: "Discovery call" }, attendees: [{ name: "[TEST] Jordan Lee", email: "jordan@example.com" }], responses: { company: "[TEST] Acme" } }, name: "[TEST] Already" });
+  });
+});
+
+describe("asked once per job", () => {
+  it("finds the steps that would write and the real channels a message step could use instead", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, fixedBuild(), false);
+    const n8n = fakeN8n();
+    const ask = await prepareAsk(db, job.id, n8n.tools);
+    expect(ask.writes).toEqual([{ step: "Create Lead Page", app: "Notion" }]);
+    expect(ask.messages).toEqual([{ nodeType: "n8n-nodes-base.slack", app: "Slack", steps: ["Post New Lead"], param: "channelId", login: "Slack account", choices: [{ name: "all-new-leads", value: "C111" }, { name: "social", value: "C222" }], mode: "id" }]);
+    expect(n8n.asked.lookups[0]).toMatchObject({ methodName: "getChannels", credentialId: "cred-slack" });
+    expect(needsAnswers(getFlow(db, job.id))).toBe(true);
+
+    await expect(runSelfFix(db, job.id, fakeModel({}).streamer, deps(fakeOffice(() => ALL_RAN)))).rejects.toThrow(/Answer the two questions/);
+
+    expect(() => answerAsk(db, job.id, { allowWrites: true, channels: { "n8n-nodes-base.slack": "C999" } })).toThrow(/not in the list/);
+    const setup = answerAsk(db, job.id, { allowWrites: true, channels: { "n8n-nodes-base.slack": "C222" } });
+    expect(setup.testChannels).toEqual([SLACK_TEST]);
+    expect(needsAnswers(getFlow(db, job.id))).toBe(false);
+  });
+
+  it("leaves message steps off when the owner names no channel or n8n cannot be asked, and asks nothing when there is nothing to ask", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, fixedBuild(), false);
+    const ask = await prepareAsk(db, job.id, null);
+    expect(ask.messages[0]).toMatchObject({ param: null, choices: [] });
+    expect(answerAsk(db, job.id, { allowWrites: false, channels: { "n8n-nodes-base.slack": null } })).toMatchObject({ allowWrites: false, testChannels: [] });
+
+    const plain = fixedBuild();
+    plain.workflow.nodes = plain.workflow.nodes.filter((x) => !["Create Lead Page", "Post New Lead"].includes(x.name));
+    plain.workflow.connections = { "Booking Webhook": plain.workflow.connections["Booking Webhook"] } as typeof plain.workflow.connections;
+    const other = doneJob(db, plain, false);
+    await prepareAsk(db, other.id, null);
+    expect(needsAnswers(getFlow(db, other.id))).toBe(false);
+  });
+});
+
+describe("the self-fix loop", () => {
+  it("runs the tests by itself and is done without a single paid call when they pass", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const office = fakeOffice(() => ALL_RAN);
+    const m = fakeModel({});
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+
+    expect(state).toMatchObject({ status: "passed", spentUsd: 0, limitUsd: SELF_FIX_LIMIT_USD });
+    expect(state.summary).toBe("All 1 test pass in n8n without a single fix.");
+    expect(m.requests).toHaveLength(0);
+    expect(office.log.created).toEqual(["t1"]);
+    // The run was started by the office, as a manual run of the [TEST] copy, with the sample data marked as a test.
+    expect(office.log.started[0]).toMatchObject({ workflowId: "t1", executionMode: "manual", triggerNodeName: "Booking Webhook" });
+    expect((office.log.started[0].inputs as any).webhookData.body).toEqual({ type: "discovery-call", name: "[TEST] Jordan Lee", email: "jordan@example.com" });
+    expect((office.log.started[0].inputs as any).webhookData.query).toEqual({ aiOfficeClear: "1" });
+    expect(getFlow(db, job.id).testRun).toMatchObject({ workflowId: "t1", auto: true, results: { "happy-path.json": { status: "pass" } } });
+    expect(getJob(db, job.id)).toMatchObject({ stage: "done", status: "done" });
+    expect(isRunning(job.id)).toBe(false);
+  });
+
+  it("reads the failed run, has Kai fix the original build, updates the SAME copy in place and runs the test again", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db);
+    // The copy lets the booking through once its filter compares with the real slug.
+    const office = fakeOffice((_n, wf) => (JSON.stringify(wf.nodes).includes("REPLACE_WITH_EVENT_SLUG") ? STOPS_AT_FILTER : ALL_RAN));
+    const m = fakeModel({ submit_diagnosis: [diagnosis()], submit_workflow: [goodBuild()] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+
+    expect(state.status).toBe("passed");
+    expect(state.summary).toBe("All 1 test pass in n8n after 1 fix by Kai.");
+    expect(state.tries.map((t) => `${t.run}:${t.status}`)).toEqual(["1:fail", "2:pass"]);
+    expect(state.tries[0]).toMatchObject({ step: "Only Discovery Calls", fixBy: "kai", fix: "Changed the filter to compare the event type with discovery-call." });
+    expect(state.tries[0].cause).toContain("REPLACE_WITH_EVENT_SLUG");
+    expect(state.tries[0].evidence).toContain('the data stopped at "Only Discovery Calls"');
+
+    // One copy, changed in place: never a second one, never a delete.
+    expect(office.log).toMatchObject({ created: ["t1"], updated: ["t1"], deleted: [] });
+    expect(JSON.stringify(office.workflows.get("t1")!.nodes)).toContain("discovery-call");
+    expect(office.workflows.get("t1")!.name.startsWith("[TEST]")).toBe(true);
+
+    // Rosa was given the evidence of the real run; Kai was given her finding and his previous build.
+    expect(m.requests.map((r) => r.tool)).toEqual(["submit_diagnosis", "submit_workflow"]);
+    const rosa = String(m.requests[0].messages[0].content);
+    expect(rosa).toContain("The evidence from run 101");
+    expect(rosa).toContain('the data stopped at "Only Discovery Calls"');
+    expect(rosa).toContain("Steps the test needed that never ran: Create Lead Page, Post New Lead");
+    expect(rosa).toContain("[TEST] Jordan Lee");
+    const kai = String(m.requests[1].messages[0].content);
+    expect(kai).toContain('A real test run in n8n did not pass (test "happy-path.json", fix 1)');
+    expect(kai).toContain('In "Only Discovery Calls", compare the event type with "discovery-call".');
+    expect(kai).toContain("your previous workflow.json");
+
+    // The fix is in the job's build, Kai's own check ran on it, and Rosa's newest output is still her test plan.
+    const files = loadJobFiles(db, job.id);
+    expect(JSON.stringify(files.build!.workflow)).not.toContain("REPLACE_WITH_EVENT_SLUG");
+    expect(files.qa!.payloads[0].fileName).toBe("happy-path.json");
+    expect(listRuns(db, job.id).filter((r) => r.agent_id === "kai").map((r) => r.summary)).toContain("Checked all 4 steps (your n8n was not asked): Nothing is left for you.");
+    // The cost is counted, and what was learned is kept for any app.
+    expect(state.spentUsd).toBeCloseTo(0.014, 6);
+    const lessons = db.prepare("SELECT * FROM hana_lessons").all() as Array<Record<string, string>>;
+    expect(lessons).toHaveLength(1);
+    expect(lessons[0]).toMatchObject({ how_fixed: "fixed_by_office", node_type: "n8n-nodes-base.filter", cause: "It compared a field with a stand-in that was never filled in." });
+    expect(getJob(db, job.id)).toMatchObject({ stage: "done", status: "done" });
+  });
+
+  it("stops at once, without a paid call, when only the owner can fix it", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const office = fakeOffice(() => ({ ...ALL_RAN, "Post New Lead": { error: "invalid_auth" } }));
+    const m = fakeModel({});
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+    expect(state.status).toBe("needs_owner");
+    expect(m.requests).toHaveLength(0);
+    expect(state.ownerSteps.join(" ")).toContain('"Credentials", open "Slack account"');
+    expect(state.tries[0]).toMatchObject({ fixBy: "owner", step: "Post New Lead" });
+    expect(office.log.updated).toEqual([]);
+  });
+
+  it("stops with Rosa's exact clicks when she finds that a person must act, and Kai is not asked", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db);
+    const office = fakeOffice(() => STOPS_AT_FILTER);
+    const m = fakeModel({ submit_diagnosis: [diagnosis({ fixBy: "owner", fixForKai: "", ownerSteps: ['In n8n: open the workflow, double-click "Only Discovery Calls", and put your event slug in place of REPLACE_WITH_EVENT_SLUG.'] })] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+    expect(state.status).toBe("needs_owner");
+    expect(state.ownerSteps).toEqual(['In n8n: open the workflow, double-click "Only Discovery Calls", and put your event slug in place of REPLACE_WITH_EVENT_SLUG.']);
+    expect(m.requests.map((r) => r.tool)).toEqual(["submit_diagnosis"]);
+    expect((db.prepare("SELECT how_fixed FROM hana_lessons").all() as Array<{ how_fixed: string }>)[0].how_fixed).toBe("taught");
+  });
+
+  it(`gives up on a test after ${MAX_FIX_TRIES} fixes and shows everything that was tried`, async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db);
+    const office = fakeOffice(() => STOPS_AT_FILTER); // no fix helps
+    const m = fakeModel({ submit_diagnosis: [diagnosis(), diagnosis(), diagnosis()], submit_workflow: [brokenFilter(), brokenFilter(), brokenFilter()] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+    expect(state.status).toBe("stopped");
+    expect(state.summary).toContain(`still fails after ${MAX_FIX_TRIES} fixes`);
+    expect(state.tries).toHaveLength(MAX_FIX_TRIES + 1);
+    expect(state.tries.filter((t) => t.cause)).toHaveLength(MAX_FIX_TRIES);
+    expect(m.requests.filter((r) => r.tool === "submit_workflow")).toHaveLength(MAX_FIX_TRIES);
+    expect(office.log.created).toEqual(["t1"]);
+    // Earlier tries are told to Rosa, so she does not repeat herself.
+    expect(String(m.requests.filter((r) => r.tool === "submit_diagnosis")[1].messages[0].content)).toContain("Already tried for this test");
+  });
+
+  it("stops at its own cost limit, and remembers what it has spent on the job", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db);
+    const office = fakeOffice(() => STOPS_AT_FILTER);
+    const m = fakeModel({ submit_diagnosis: [diagnosis()] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office, { limitUsd: 0.005 }));
+    expect(state.status).toBe("paused");
+    expect(state.summary).toContain("reached its own cost limit");
+    expect(state.summary).toContain("Kai has not fixed it");
+    expect(m.requests.map((r) => r.tool)).toEqual(["submit_diagnosis"]);
+    // A second go starts from what was already spent, and does not even ask Rosa.
+    const again = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office, { limitUsd: 0.005 }));
+    expect(again).toMatchObject({ status: "paused", spentUsd: state.spentUsd });
+  });
+
+  it("does not count a test whose sample data does not fit, and says so", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db);
+    const office = fakeOffice(() => STOPS_AT_FILTER);
+    const m = fakeModel({ submit_diagnosis: [diagnosis({ fixBy: "test_data", fixForKai: "", cause: "The sample booking is for another event type, so the workflow was right to drop it." })] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(office));
+    expect(state.status).toBe("passed");
+    expect(state.notTested.join(" ")).toContain("was not counted");
+    expect(office.log.updated).toEqual([]);
+  });
+
+  it("does not require a step that was left off for safety, and lists it as not tested", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const flow = getFlow(db, job.id);
+    flow.testSetup = { answeredAt: "x", allowWrites: false, testChannels: [] };
+    setFlow(db, job.id, flow);
+    // With both steps off, only the webhook and the filter run.
+    const office = fakeOffice(() => ({ "Booking Webhook": { body: { type: "discovery-call" } }, "Only Discovery Calls": { body: { type: "discovery-call" } } }));
+    const state = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect(state.status).toBe("passed");
+    expect(state.notTested).toHaveLength(2);
+    expect(state.summary).toContain("2 things were not tested");
+    expect(getFlow(db, job.id).testRun!.switchedOff!.sort()).toEqual(["Create Lead Page", "Post New Lead"]);
+  });
+
+  it("replaces a copy made for testing by hand, and refuses a job that is not finished", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const flow = getFlow(db, job.id);
+    flow.testRun = { workflowId: "old-manual", url: "u", trigger: "webhook", webhookPath: "ai-office-test-old", httpMethod: "POST", changes: [], createdAt: "x", results: {} };
+    setFlow(db, job.id, flow);
+    const office = fakeOffice(() => ALL_RAN);
+    await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect(office.log.deleted).toEqual(["old-manual"]);
+    expect(getFlow(db, job.id).testRun!.workflowId).toBe("t1");
+
+    updateJob(db, job.id, { stage: "build_qa", status: "active" });
+    await expect(runSelfFix(db, job.id, fakeModel({}).streamer, deps(office))).rejects.toThrow(SelfFixError);
+  });
+
+  it("never starts a test when the copy in n8n could reach someone else", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const office = fakeOffice(() => ALL_RAN);
+    const update = office.client.getWorkflow;
+    // Someone pointed the message step back at the real channel in n8n.
+    office.client.getWorkflow = async (id: string) => {
+      const wf = await update(id);
+      (wf.nodes.find((x) => x.name === "Post New Lead") as any).parameters.channelId = { __rl: true, mode: "name", value: "all-new-leads" };
+      return wf;
+    };
+    const state = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect(state.status).toBe("failed");
+    expect(state.summary).toContain("could reach someone other than you");
+    expect(office.log.started).toEqual([]);
+  });
+});
+
+describe("a secret the workflow itself checks", () => {
+  const withToken = () => {
+    const b = goodBuild() as unknown as Build;
+    (b.workflow.nodes[1].parameters as any).conditions.conditions.push({ id: "c2", leftValue: "={{ $json.query.token }}", rightValue: GENERATED_SECRET_STANDIN, operator: { type: "string", operation: "equals" } });
+    b.generatedSecrets = [{ webhookNode: "Booking Webhook", sentAs: "query", name: "token" }];
+    return b;
+  };
+
+  it("is made by the office, never left for the owner, and never part of the stored build", async () => {
+    const without = await checkHandover(withToken(), null);
+    expect(without.items.some((i) => i.owner.includes(GENERATED_SECRET_STANDIN))).toBe(true); // no secret yet: it would be the owner's
+
+    const r = await checkHandover(withToken(), null, { secret: "s3cr3t-Value_1" });
+    expect(r.items.filter((i) => i.kind === "unfilled")).toEqual([]);
+    expect(JSON.stringify(r.build)).not.toContain("s3cr3t-Value_1");
+    expect(r.changed[0]).toContain("A random secret was made for this job");
+    expect(r.addresses).toEqual([{ step: "Booking Webhook", method: "POST", path: "bookings", secret: { sentAs: "query", name: "token" } }]);
+    expect(webhookUrl(r.addresses[0], "https://n8n.example.test/", "s3cr3t-Value_1")).toBe("https://n8n.example.test/webhook/bookings?token=s3cr3t-Value_1");
+    expect(renderHandoverMd(r, { baseUrl: "https://n8n.example.test", secret: "s3cr3t-Value_1" })).toContain("`https://n8n.example.test/webhook/bookings?token=s3cr3t-Value_1`");
+    expect(renderHandoverMd(r)).not.toContain("s3cr3t-Value_1");
+    // Only on its way out of the office does the workflow get the real value.
+    expect(JSON.stringify(withSecret(r.build.workflow, "s3cr3t-Value_1"))).toContain('"rightValue":"s3cr3t-Value_1"');
+    expect(withSecret(r.build, null)).toBe(r.build);
+  });
+
+  it("is made once per job, shown to the owner with the address, kept out of what any AI is sent, and sent with every test", async () => {
+    const db = openDb(":memory:");
+    const client = createClient(db, `Secret Cafe ${++n}`);
+    const job = createJob(db, client.id, SAMPLE_BRIEF.jobTitle);
+    insertRun(db, { job_id: job.id, agent_id: "maya", status: "done", output_json: JSON.stringify(SAMPLE_BRIEF), finished_at: new Date().toISOString() });
+    updateJob(db, job.id, { stage: "requirements", status: "active" });
+    useHandoverTools(null);
+    const m = fakeModel({
+      submit_requirements: [SAMPLE_REQUIREMENTS], submit_architecture: [SAMPLE_ARCHITECTURE], submit_workflow: [withToken()], submit_qa: [QA],
+      submit_security: [SAMPLE_SECURITY], submit_docs: [SAMPLE_DOCS], submit_proposal: [SAMPLE_PROPOSAL],
+    });
+    await runPipeline(db, job.id, m.streamer);
+    gateDecision(db, job.id, m.streamer, { action: "approve" });
+    for (let i = 0; i < 600 && isRunning(job.id); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(getJob(db, job.id)).toMatchObject({ stage: "done", status: "done" });
+
+    const flow = getFlow(db, job.id);
+    const secret = flow.webhookSecret!;
+    expect(secret).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(flow.handover!.addresses).toEqual([{ step: "Booking Webhook", method: "POST", url: `http://localhost:5678/webhook/bookings?token=${secret}`, secret: { sentAs: "query", name: "token" } }]);
+    expect(flow.handover!.owner!.join(" ")).not.toContain(GENERATED_SECRET_STANDIN);
+    // The owner sees the address with the secret; the file that goes to n8n has it; the stored build does not.
+    const dir = path.join(tmp, client.slug, job.id);
+    expect(fs.readFileSync(path.join(dir, "you-must-do-this.md"), "utf8")).toContain(`?token=${secret}`);
+    expect(fs.readFileSync(path.join(dir, "workflow.json"), "utf8")).toContain(secret);
+    expect(JSON.stringify(loadJobFiles(db, job.id).build)).not.toContain(secret);
+    // No agent was sent the secret: Rosa, Omar and Priya read the build with the stand-in.
+    expect(m.requests.some((r) => JSON.stringify(r.messages).includes(secret))).toBe(false);
+    expect(String(m.requests.find((r) => r.tool === "submit_qa")!.messages[0].content)).toContain(GENERATED_SECRET_STANDIN);
+
+    // The office's own test sends the secret the way the workflow expects it, and the copy in n8n holds the real value.
+    const f2 = getFlow(db, job.id);
+    f2.testAsk = { askedAt: "x", writes: [], messages: [] };
+    f2.testSetup = { answeredAt: "x", allowWrites: true, testChannels: [SLACK_TEST] };
+    setFlow(db, job.id, f2);
+    const office = fakeOffice(() => ALL_RAN);
+    const state = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect(state.status).toBe("passed");
+    expect((office.log.started[0].inputs as any).webhookData.query).toEqual({ aiOfficeClear: "1", token: secret });
+    expect(JSON.stringify(office.workflows.get("t1")!.nodes)).toContain(secret);
+    // A later build of the same job keeps the same secret: an address already pasted keeps working.
+    expect(getFlow(db, job.id).webhookSecret).toBe(secret);
+  });
+});

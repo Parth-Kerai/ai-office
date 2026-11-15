@@ -13,6 +13,10 @@ import { cleanValue, n8nBaseUrl } from "./key-checks";
  * `updateWorkflow` exists for exactly two callers in lib/hana/fix.ts: applying
  * a fix the owner approved, and rolling it back. Both keep a backup first.
  * Nothing else may call it.
+ *
+ * `updateTestWorkflow` (the owner's yes of 2026-11-15) changes a workflow
+ * ONLY when its name starts with "[TEST]" and it is switched off: the
+ * self-fix loop's own test copy, updated in place after Kai fixed the build.
  */
 
 export class N8nError extends Error {
@@ -254,6 +258,22 @@ export function createN8nClient(o: N8nClientOptions) {
       if (wf.active === true) throw new N8nError(`Refused to delete "${wf.name}": it is switched on in n8n.`);
       await request<unknown>("DELETE", `/workflows/${encodeURIComponent(id)}`);
       return true;
+    },
+
+    /**
+     * Saves a new version of one of the app's own test copies, in place (same
+     * id, same address). Reads the workflow first and refuses unless its name
+     * starts with "[TEST]", the new version's name does too, and it is
+     * switched off. Never publishes. Used by the self-fix loop after Kai
+     * fixed the original build.
+     */
+    async updateTestWorkflow(id: string, wf: N8nWorkflowInput): Promise<N8nWorkflow> {
+      const current = await request<N8nWorkflow>("GET", `/workflows/${encodeURIComponent(id)}`);
+      if (typeof current.name !== "string" || !current.name.startsWith("[TEST]") || !wf.name.startsWith("[TEST]")) {
+        throw new N8nError(`Refused to change "${current.name}": only workflows whose name starts with [TEST] may be changed this way.`);
+      }
+      if (isLive(current)) throw new N8nError(`Refused to change "${current.name}": it is switched on in n8n.`);
+      return request<N8nWorkflow>("PUT", `/workflows/${encodeURIComponent(id)}`, { query: { publishIfActive: "false" }, body: toCreateBody(wf) });
     },
 
     listExecutions(q: { workflowId?: string; limit?: number; includeData?: boolean; status?: "error" | "success" | "crashed" | "waiting" | "running" }) {

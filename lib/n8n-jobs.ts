@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { loadJobFiles } from "./agents/team";
 import { addEvent, getClient, getFlow, getJob, setFlow, type DB, type JobFlowState } from "./db";
+import { withSecret } from "./handover/check";
 import { cleanValue } from "./key-checks";
 import { loadCatalog } from "./knowledge";
 import { N8nError, pushAndVerify, type N8nClient, type N8nCredential, type N8nWorkflowInput } from "./n8n-client";
@@ -28,7 +29,8 @@ function validatedBuild(db: DB, jobId: string) {
     const failed = report.checks.filter((c) => !c.passed).map((c) => c.label).join("; ");
     throw new N8nError(`The workflow fails the automatic checks, so it was not sent to n8n: ${failed}`);
   }
-  return files;
+  // The stored build holds a stand-in where the job's own webhook secret goes: the real one is put in on the way to n8n.
+  return { ...files, build: withSecret(files.build, getFlow(db, jobId).webhookSecret) };
 }
 
 /**
@@ -168,7 +170,8 @@ export async function runTest(
 
   const live = await client.getWorkflow(tr.workflowId);
   const sheet = deps.sheet === undefined ? testSheet(db, jobId) : (deps.sheet ?? undefined);
-  const unsafe = unsafeNodes(live, ownerEmail, { sheet });
+  // A copy the office made for testing by itself may have message steps pointed at the owner's test channel, and steps that must stay off.
+  const unsafe = unsafeNodes(live, ownerEmail, { sheet, ...(tr.auto ? { mustStayOff: tr.switchedOff, testChannels: flow.testSetup?.testChannels } : {}) });
   if (unsafe.length) {
     throw new TestRunError(`Test not sent, because the [TEST] workflow in n8n could reach someone other than you:\n- ${unsafe.join("\n- ")}\nFix this in n8n, or upload a fresh [TEST] copy.`);
   }

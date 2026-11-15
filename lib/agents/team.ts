@@ -124,6 +124,8 @@ export interface InputExtra {
   handover?: HandoverReport;
   /** Kai only: the owner's real saved logins, read from n8n just before he builds. */
   facts?: KaiFacts;
+  /** Kai only (the self-fix loop): a real test run failed and Rosa read the run. */
+  repair?: { test: string; tryNo: number; cause: string; instruction: string; evidence: string; lessons: string };
 }
 
 export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra: InputExtra = {}): string {
@@ -160,6 +162,16 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
             file("your previous workflow.json", check.build.workflow),
             check.build.errorWorkflow ? file("your previous error-workflow.json", check.build.errorWorkflow) : "",
           )
+        : extra.repair && f.build
+        ? join(
+            text(
+              `A real test run in n8n did not pass (test "${extra.repair.test}", fix ${extra.repair.tryNo}). Rosa opened the run. Fix exactly this in your build and change nothing else`,
+              `The true cause: ${extra.repair.cause}\n\nWhat to change: ${extra.repair.instruction}\n\nWhat the run showed:\n${extra.repair.evidence}`,
+            ),
+            extra.repair.lessons && text("Lessons from similar problems solved before", extra.repair.lessons),
+            file("your previous workflow.json", f.build.workflow),
+            f.build.errorWorkflow ? file("your previous error-workflow.json", f.build.errorWorkflow) : "",
+          )
         : extra.qaRound && extra.qaRound > 1 && f.qa && f.build
         ? join(
             text(`QA round ${extra.qaRound - 1} FAILED. Rosa's issues to fix`, f.qa.issues.map((i) => `- [${i.severity}]${i.nodeName ? ` (${i.nodeName})` : ""} ${i.problem}\n  Fix: ${i.fix}`).join("\n")),
@@ -172,8 +184,8 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
         `Job: ${f.jobTitle} (client: ${f.clientName})`,
         file("architecture.json", a),
         text("Acceptance criteria (from requirements.json)", f.requirements!.userStories.map((s) => `${s.id}:\n${s.acceptanceCriteria.map((c) => `- ${c}`).join("\n")}`).join("\n")),
-        // Only for a pass that fills in what the check found: the job details in the client's own words.
-        check && f.brief && file("brief.json (the job details in the client's own words: names, addresses, apps, who is told)", f.brief),
+        // The owner's rule (2026-11-15): Kai fills in every value the brief states, so he is given the brief.
+        f.brief && file("brief.json (the job details in the client's own words: names, addresses, apps, who is told)", f.brief),
         text("Node catalog (type and typeVersion to use)", catalogSummary()),
         paramDocs(types, a.steps.map(variantOfPlanStep)),
         logins && text(

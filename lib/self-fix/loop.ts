@@ -1,0 +1,536 @@
+import type { ModelStreamer } from "../agents/llm";
+import { runAgent, type AgentSpec, type OfficeEvent, type RunResult } from "../agents/runner";
+import { FINALIZE, SPECS, buildInput, loadJobFiles, type InputExtra } from "../agents/team";
+import { addEvent, getFlow, getJob, setFlow, type DB, type JobFlowState } from "../db";
+import { MAX_HANDOVER_PASSES, itemsForKai, withSecret, type HandoverTools } from "../handover/check";
+import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, variantOfNode } from "../handover/definition";
+import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools } from "../handover/run";
+import { addLesson, lessonsFor, relatedLessons, ready, type LessonRow } from "../hana/store";
+import { loadCatalog } from "../knowledge";
+import { pushAndVerify, type N8nClient, type N8nExecution, type N8nWorkflowInput } from "../n8n-client";
+import { startTestRun, type N8nMcp } from "../n8n-mcp";
+import { holdJob, publish as publishToJob, writeJobLog } from "../orchestrator";
+import { DiagnosisSchema, type Build, type Diagnosis } from "../schemas/team";
+import {
+  CLEAR_PARAM, buildExpectations, judgeExecution, makeTestCopy, markTestPayload, readsOnly, stepRole, testTrigger, unsafeNodes, webhookRequest,
+  type TestChannel, type TestResult, type TestSheet,
+} from "../test-run";
+import { validateWorkflows } from "../validator";
+import { evidenceText, explainRun, type RunEvidence } from "./explain";
+
+/**
+ * The self-fix loop (the owner's request of 2026-11-15). For a finished job:
+ *
+ *   make (or update in place) the job's [TEST] copy  ->  run each test in n8n,
+ *   started by the office itself  ->  a test fails or stops early: Rosa opens
+ *   the real run and says why  ->  Kai fixes the ORIGINAL build  ->  the same
+ *   [TEST] copy is updated in place  ->  that test runs again.
+ *
+ * At most MAX_FIX_TRIES fixes per test. The loop stops at once, with the
+ * exact clicks, when only the owner can fix it (a sign-in, an account or
+ * workspace choice, a password, a payment, permissions). It has its own cost
+ * limit, inside the job's cap. Running a test costs nothing; reading a failed
+ * run (Rosa) and fixing the build (Kai) do.
+ *
+ * It is a tool beside the pipeline: the job stays "done". It never touches a
+ * workflow whose name does not start with [TEST], never switches anything
+ * on, and never pushes the real workflow.
+ */
+
+export const MAX_FIX_TRIES = 3;
+/** The loop's own cost limit per job, in US dollars (the owner's number). */
+export const SELF_FIX_LIMIT_USD = 1.5;
+/** Tests started in one go of the loop, at most (a run is free, but a loop must end). */
+const MAX_RUNS = 40;
+
+export class SelfFixError extends Error {}
+
+export interface SelfFixDeps {
+  client: N8nClient;
+  /** n8n's MCP access: starts the runs. */
+  mcp: Pick<N8nMcp, "callTool">;
+  ownerEmail: string;
+  /** null: no test sheet. */
+  sheet?: TestSheet | null;
+  limitUsd?: number;
+  sleep?: (ms: number) => Promise<void>;
+  /** How often a run's result is looked for before the test counts as not finished. */
+  waitTries?: number;
+  /** The line to n8n for Kai's check and for the questions (default: from .env). */
+  tools?: HandoverTools | null;
+}
+
+type Flow = JobFlowState;
+type SelfFix = NonNullable<Flow["selfFix"]>;
+type Node = Build["workflow"]["nodes"][number];
+const patch = (db: DB, jobId: string, fn: (f: Flow) => void): Flow => {
+  const f = getFlow(db, jobId);
+  fn(f);
+  setFlow(db, jobId, f);
+  return f;
+};
+const appOf = (type: string) => {
+  const last = type.split(".").pop() ?? type;
+  return last.charAt(0).toUpperCase() + last.slice(1);
+};
+
+// ---------- asked once per job ----------
+
+/**
+ * What the owner must decide before the office tests this job by itself:
+ * which steps would write into a real place, and where message steps could
+ * send instead. Reads the real list of channels through the step's own login.
+ * Saved on the job, so the questions are asked once.
+ */
+export async function prepareAsk(db: DB, jobId: string, tools: HandoverTools | null = handoverTools()): Promise<NonNullable<Flow["testAsk"]>> {
+  const build = loadJobFiles(db, jobId).build;
+  if (!build) throw new SelfFixError("Kai hasn't built a workflow for this job yet.");
+  const nodes = build.workflow.nodes.filter((n) => n.type !== "n8n-nodes-base.stickyNote" && n.disabled !== true);
+  const real = (n: Node) => Object.entries(n.credentials ?? {}).find(([, c]) => c.id && !/^REPLACE/i.test(c.id));
+  const writes = nodes
+    .filter((n) => stepRole(n) === "other" && real(n) && !readsOnly(n))
+    .map((n) => ({ step: n.name, app: appOf(n.type) }));
+
+  const messages: NonNullable<Flow["testAsk"]>["messages"] = [];
+  for (const type of [...new Set(nodes.filter((n) => stepRole(n) === "message").map((n) => n.type))]) {
+    const steps = nodes.filter((n) => n.type === type);
+    const first = steps[0];
+    const login = real(first);
+    const entry = { nodeType: type, app: appOf(type), steps: steps.map((n) => n.name), param: null as string | null, login: login?.[1].name ?? null, choices: [] as Array<{ name: string; value: string }>, mode: "id" };
+    messages.push(entry);
+    if (!tools || !login) continue;
+    try {
+      const v = variantOfNode(first);
+      const text = await tools.nodeDefinitions([{ nodeId: v.type, resource: v.resource, operation: v.operation, mode: v.mode, version: v.version }]);
+      if (!hasDefinition(text, type)) continue;
+      const def = parseDefinition(cutDefinition(text, type));
+      if (!describesStep(def, first.parameters)) continue;
+      // The step's one chooser that says where the message goes.
+      const choosers = def.lookups.filter((l) => !l.path.includes(".") && l.kind === "listSearch" && isShown(l.show, first.parameters) === true);
+      if (choosers.length !== 1) continue;
+      entry.choices = await tools.lookup({
+        nodeType: type, version: first.typeVersion, methodName: choosers[0].method, methodType: "listSearch",
+        credentialType: login[0], credentialId: String(login[1].id), currentNodeParameters: first.parameters,
+      });
+      entry.param = choosers[0].path;
+      entry.mode = choosers[0].modes.includes("id") ? "id" : "list";
+    } catch {
+      /* the step stays off in tests, and the report says so */
+    }
+  }
+  const ask = { askedAt: new Date().toISOString(), writes, messages };
+  patch(db, jobId, (f) => { f.testAsk = ask; });
+  return ask;
+}
+
+/** Does the job still wait for the owner's answers? (Nothing to ask counts as answered.) */
+export function needsAnswers(flow: Flow): boolean {
+  if (flow.testSetup) return false;
+  const ask = flow.testAsk;
+  return !ask || ask.writes.length > 0 || ask.messages.length > 0;
+}
+
+/** The owner's answers. `channels`: per kind of message step, the value chosen from the real list, or null to leave those steps off. */
+export function answerAsk(db: DB, jobId: string, answer: { allowWrites: boolean; channels: Record<string, string | null> }): NonNullable<Flow["testSetup"]> {
+  const ask = getFlow(db, jobId).testAsk;
+  if (!ask) throw new SelfFixError("Nothing was asked yet for this job.");
+  const testChannels: TestChannel[] = [];
+  for (const m of ask.messages) {
+    const chosen = answer.channels[m.nodeType];
+    if (!chosen || !m.param) continue;
+    const choice = m.choices.find((c) => c.value === chosen);
+    if (!choice) throw new SelfFixError(`"${chosen}" is not in the list read from ${m.app}. Choose one from the list.`);
+    testChannels.push({ nodeType: m.nodeType, param: m.param, label: choice.name, value: { __rl: true, mode: m.mode, value: choice.value, cachedResultName: choice.name } });
+  }
+  const setup = { answeredAt: new Date().toISOString(), allowWrites: answer.allowWrites === true, testChannels };
+  patch(db, jobId, (f) => { f.testSetup = setup; });
+  addEvent(db, jobId, "owner", "answer", `Tests for this job: test records in the real place ${setup.allowWrites ? "allowed" : "not allowed"}; test channel ${testChannels.length ? testChannels.map((c) => `"${c.label}"`).join(", ") : "none (message steps stay off)"}.`);
+  return setup;
+}
+
+// ---------- only the owner can fix it: known without asking an AI ----------
+
+/** Errors a builder cannot fix by changing the workflow. Returns the exact clicks, or null. */
+export function ownerOnly(e: RunEvidence): string[] | null {
+  const step = e.step ? `the step "${e.step}"` : "a step";
+  const login = e.login ? `"${e.login}"` : "the login that step uses";
+  if (e.category === "credentials") {
+    return [
+      `${step.charAt(0).toUpperCase()}${step.slice(1)} could not sign in. n8n said: ${e.error}`,
+      `In n8n: left menu "Credentials", open ${login}, and sign in again (or paste a fresh key), then Save.`,
+      `Check that it is connected to the right account or workspace: the one this workflow should work in.`,
+      `Then press "Test and fix" again.`,
+    ];
+  }
+  if (e.category === "access") {
+    return [
+      `${step.charAt(0).toUpperCase()}${step.slice(1)} signed in, but is not allowed to use that item. n8n said: ${e.error}`,
+      `In the app itself: share that item (the channel, page, database, sheet or folder) with the account behind the login ${login}, or add the app to it.`,
+      `If the item is right but the account is not: in n8n, "Credentials", open ${login}, and check which account or workspace it is connected to.`,
+      `Then press "Test and fix" again.`,
+    ];
+  }
+  if (e.category === "quota") {
+    return [
+      `${step.charAt(0).toUpperCase()}${step.slice(1)} was refused because a usage limit was reached. n8n said: ${e.error}`,
+      `In the app's own account page: check the plan, the billing and the usage limits, and add credit or wait until the limit resets.`,
+      `Then press "Test and fix" again.`,
+    ];
+  }
+  return null;
+}
+
+// ---------- Rosa reads the run ----------
+
+const DIAGNOSIS_SPEC: AgentSpec<Diagnosis> = {
+  id: "rosa", toolName: "submit_diagnosis", toolDescription: "Submit why the real test run did not pass, and who can fix it.",
+  schema: DiagnosisSchema, effort: "medium", maxTokens: 6_000,
+};
+
+const lessonLines = (lessons: LessonRow[]) =>
+  lessons.map((l) => `- When: ${l.problem}\n  Cause: ${l.cause}\n  What to do: ${l.fix}`).join("\n");
+
+function lessonsAbout(db: DB, e: RunEvidence): LessonRow[] {
+  try {
+    const about = { category: e.category, node_type: e.stepType };
+    const seen = new Set<string>();
+    return [...lessonsFor(ready(db), about, 3), ...relatedLessons(db, about, 3)].filter((l) => !seen.has(l.id) && !!seen.add(l.id) && l.cause && !/^Not diagnosed/i.test(l.cause));
+  } catch {
+    return [];
+  }
+}
+
+function diagnosisInput(db: DB, jobId: string, e: RunEvidence, payload: unknown, tryNo: number, earlier: SelfFix["tries"]): string {
+  const f = loadJobFiles(db, jobId);
+  const flow = getFlow(db, jobId);
+  const tr = flow.testRun;
+  const lessons = lessonsAbout(db, e);
+  const before = earlier.filter((t) => t.test === e.test && t.cause);
+  const block = (title: string, body: string) => `## ${title}\n${body}`;
+  return [
+    `Job: ${f.jobTitle} (client: ${f.clientName}). A real test run in n8n did not pass. Read the evidence and say why. Fix try ${tryNo} of ${MAX_FIX_TRIES} for this test.`,
+    block(`The test "${e.test}"`, `Sample data sent (personal details masked):\n\`\`\`json\n${JSON.stringify(payload ?? null, null, 1).slice(0, 3000)}\n\`\`\``),
+    block("What the pass/fail rules said", e.verdict),
+    block(`The evidence from run ${e.executionId ?? "(no run)"}`, `${evidenceText(e)}\n\nSteps that ran, in order: ${e.nodesRun.join(" -> ") || "(none)"}\nSteps the test needed that never ran: ${e.notRun.join(", ") || "(none)"}`),
+    e.settings ? block(`Settings of "${e.step}"`, "```json\n" + JSON.stringify(e.settings, null, 1) + "\n```") : "",
+    block("workflow.json (the build this test copy was made from)", "```json\n" + JSON.stringify(f.build?.workflow ?? null, null, 1) + "\n```"),
+    tr ? block("What the [TEST] copy changes", [...tr.changes, ...(tr.switchedOff?.length ? [`Switched off for safety (a test cannot require them): ${tr.switchedOff.join(", ")}`] : [])].map((c) => `- ${c}`).join("\n") || "- Nothing.") : "",
+    flow.handover?.owner?.length ? block('Already on the owner\'s "You must do this" list (values nobody was told)', flow.handover.owner.map((o) => `- ${o}`).join("\n")) : "",
+    before.length ? block("Already tried for this test", before.map((t) => `- Run ${t.run}: ${t.cause}${t.fix ? ` Fix made: ${t.fix}` : ""}`).join("\n")) : "",
+    lessons.length ? block("Lessons from similar problems solved before (check these first)", lessonLines(lessons)) : "",
+  ].filter(Boolean).join("\n\n");
+}
+
+// ---------- the loop ----------
+
+export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer, deps: SelfFixDeps): Promise<SelfFix> {
+  const job = getJob(db, jobId);
+  if (!job) throw new SelfFixError("Job not found.");
+  if (job.status !== "done") throw new SelfFixError("The office tests and fixes by itself once a job is finished. This job is still with the team.");
+  const first = loadJobFiles(db, jobId);
+  if (!first.build || !first.qa) throw new SelfFixError("This job has no build and test plan yet.");
+  const trigger = testTrigger(first.build.workflow as N8nWorkflowInput); // throws a plain-English error for other triggers
+  if (needsAnswers(getFlow(db, jobId))) throw new SelfFixError("Answer the two questions about tests for this job first.");
+  const release = holdJob(jobId);
+  if (!release) throw new SelfFixError("The team is still working on this job.");
+
+  const tools = deps.tools === undefined ? handoverTools() : deps.tools;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const limit = deps.limitUsd ?? SELF_FIX_LIMIT_USD;
+  const sheet = deps.sheet ?? undefined;
+  const pub = (e: OfficeEvent) => publishToJob(jobId, e);
+  const costStart = job.cost_usd;
+  const spentBefore = getFlow(db, jobId).selfFix?.spentUsd ?? 0;
+  const spent = () => Number((spentBefore + (getJob(db, jobId)!.cost_usd - costStart)).toFixed(6));
+
+  const state: SelfFix = {
+    status: "running", startedAt: new Date().toISOString(), finishedAt: null, spentUsd: spentBefore, limitUsd: limit,
+    now: "Getting the [TEST] copy ready…", tries: [], ownerSteps: [], notTested: [], summary: "",
+  };
+  const save = () => {
+    state.spentUsd = spent();
+    patch(db, jobId, (f) => { f.selfFix = structuredClone(state); });
+  };
+  const say = (agentId: "rosa" | "kai", status: "thinking" | "done" | "error" | "waiting", message: string) => {
+    state.now = message;
+    save();
+    addEvent(db, jobId, agentId, "selffix", message);
+    pub({ type: "agent", agentId, status, message: `${agentId === "rosa" ? "Rosa" : "Kai"}: ${message}` });
+  };
+  const end = (status: SelfFix["status"], summary: string, agent: "rosa" | "kai" = "rosa"): SelfFix => {
+    state.status = status;
+    state.summary = summary;
+    state.finishedAt = new Date().toISOString();
+    say(agent, status === "passed" ? "done" : status === "running" ? "thinking" : "waiting", summary);
+    return state;
+  };
+  const over = () => (spent() >= limit ? `The loop reached its own cost limit for this job ($${spent().toFixed(2)} of $${limit.toFixed(2)}).` : null);
+  addEvent(db, jobId, "owner", "selffix", "Asked the office to test and fix this job by itself.");
+
+  try {
+    const setup = getFlow(db, jobId).testSetup ?? { allowWrites: false, testChannels: [] as TestChannel[], answeredAt: "" };
+    const channels = setup.testChannels as TestChannel[];
+
+    /** Makes the [TEST] copy from the job's newest build: a new one the first time, the same one updated in place afterwards. */
+    const syncCopy = async () => {
+      const f = loadJobFiles(db, jobId);
+      const flow = getFlow(db, jobId);
+      const build = withSecret(f.build!, flow.webhookSecret);
+      const credentials = await deps.client.listCredentials();
+      const old = flow.testRun;
+      const unique = old?.auto && old.webhookPath ? old.webhookPath.replace(/^ai-office-test-/, "") : jobId.replace(/-/g, "").slice(0, 12);
+      const copy = makeTestCopy(build.workflow as N8nWorkflowInput, deps.ownerEmail, unique, { sheet, credentials, auto: { allowWrites: setup.allowWrites, testChannels: channels } });
+      let id = old?.auto ? old.workflowId : null;
+      if (old && !old.auto) {
+        // An older [TEST] copy made for testing by hand is replaced (only ever a switched-off workflow named [TEST]).
+        try {
+          await deps.client.deleteTestWorkflow(old.workflowId);
+        } catch {
+          /* it stays in n8n; the owner can remove it */
+        }
+      }
+      if (id) {
+        try {
+          await deps.client.updateTestWorkflow(id, copy.workflow);
+        } catch {
+          id = null; // it is gone from n8n, or no longer a [TEST] copy: a fresh one is made
+        }
+      }
+      let url = id ? deps.client.workflowUrl(id) : "";
+      if (!id) {
+        const pushed = await pushAndVerify(deps.client, copy.workflow);
+        id = pushed.id;
+        url = pushed.url;
+      }
+      state.notTested = copy.changes.filter((c) => c.includes("switched off for the test"));
+      patch(db, jobId, (fl) => {
+        fl.testRun = {
+          workflowId: id!, url, trigger: copy.trigger, webhookPath: copy.webhookPath, httpMethod: copy.httpMethod, changes: copy.changes, todo: copy.todo,
+          createdAt: new Date().toISOString(), results: old?.auto ? old.results : {}, auto: true, switchedOff: copy.switchedOff,
+        };
+      });
+      return { id: id!, copy };
+    };
+
+    say("rosa", "thinking", "Getting the [TEST] copy ready in n8n (switched off, never the real workflow)…");
+    let { id: copyId, copy } = await syncCopy();
+    if (copy.todo.length) {
+      state.ownerSteps = copy.todo;
+      return end("needs_owner", `The [TEST] copy cannot run by itself yet: ${copy.todo.length} thing${copy.todo.length === 1 ? "" : "s"} only you can do.`);
+    }
+
+    const tests = (): Array<{ name: string; payload: unknown }> => {
+      if (trigger.kind === "manual") return [{ name: "manual-run", payload: null }];
+      const qa = loadJobFiles(db, jobId).qa!;
+      const happy = new Set(qa.testCases.filter((t) => t.kind === "happy_path").map((t) => t.payloadFile));
+      return [...qa.payloads].sort((a, b) => Number(happy.has(b.fileName)) - Number(happy.has(a.fileName))).map((p) => ({ name: p.fileName, payload: markTestPayload(p.payload) }));
+    };
+
+    /** Starts one test in n8n by itself, waits for the run, and judges it. */
+    const runOnce = async (t: { name: string; payload: unknown }): Promise<{ result: TestResult; ex: N8nExecution | null; mustRun: string[] }> => {
+      const now = new Date().toISOString();
+      const f = loadJobFiles(db, jobId);
+      const flow = getFlow(db, jobId);
+      const off = flow.testRun?.switchedOff ?? [];
+      const live = await deps.client.getWorkflow(copyId);
+      const unsafe = unsafeNodes(live, deps.ownerEmail, { sheet, mustStayOff: off, testChannels: channels });
+      if (unsafe.length) throw new SelfFixError(`Test not started, because the [TEST] workflow in n8n could reach someone other than you:\n- ${unsafe.join("\n- ")}`);
+
+      const expect = t.payload === null ? undefined : buildExpectations(f.build!.workflow as N8nWorkflowInput, t.name, t.payload, f.qa?.testCases ?? [], sheet);
+      if (expect) {
+        // A step left off for safety cannot be required: it is reported as "not tested" instead.
+        expect.mustRun = expect.mustRun.filter((n) => !off.includes(n));
+        expect.rowNodes = expect.rowNodes.filter((n) => !off.includes(n));
+      }
+      const secret = (flow.handover?.addresses ?? []).find((a) => a.secret)?.secret ?? null;
+      let webhook: { method: string; body: Record<string, unknown>; query?: Record<string, string>; headers?: Record<string, string> } | undefined;
+      if (t.payload !== null) {
+        const sent = webhookRequest(t.payload);
+        const query = { ...sent.query, ...(expect?.happyPath ? { [CLEAR_PARAM]: "1" } : {}), ...(secret?.sentAs === "query" && flow.webhookSecret ? { [secret.name]: flow.webhookSecret } : {}) };
+        const headers = secret?.sentAs === "header" && flow.webhookSecret ? { [secret.name]: flow.webhookSecret } : {};
+        webhook = { method: flow.testRun?.httpMethod ?? "POST", body: (sent.body ?? {}) as Record<string, unknown>, query, headers };
+      }
+      const failed = (message: string): TestResult => ({ test: t.name, status: "not_run", message, executionId: null, failedNode: null, nodesRun: [], at: now });
+      let runId: string;
+      try {
+        runId = await startTestRun(deps.mcp, deps.client, copyId, { triggerNodeName: trigger.node.name, webhook });
+      } catch (err) {
+        return { result: failed(`n8n did not start the run: ${err instanceof Error ? err.message : String(err)}`), ex: null, mustRun: expect?.mustRun ?? [] };
+      }
+      let ex: N8nExecution | null = null;
+      for (let i = 0; i < (deps.waitTries ?? 60); i++) {
+        try {
+          const got = await deps.client.getExecution(runId);
+          if (got.status && !["running", "new", "waiting"].includes(got.status)) {
+            ex = got;
+            break;
+          }
+        } catch {
+          /* the run may not be saved yet */
+        }
+        await sleep(2_000);
+      }
+      if (!ex) return { result: { ...failed(`Run ${runId} had not finished after two minutes. Open the [TEST] workflow in n8n and look under "Executions".`), executionId: runId }, ex: null, mustRun: expect?.mustRun ?? [] };
+      return { result: judgeExecution(t.name, ex, now, expect), ex, mustRun: expect?.mustRun ?? [] };
+    };
+
+    const fixes = new Map<string, number>();
+    const pending: Array<{ evidence: RunEvidence; diagnosis: Diagnosis; test: string }> = [];
+    let runs = 0;
+    let index = 0;
+    let list = tests();
+    if (list.length === 0) return end("stopped", "Rosa wrote no sample data for this job, so there is nothing to run.");
+
+    while (index < list.length) {
+      const t = list[index];
+      if (runs >= MAX_RUNS) return end("stopped", `Stopped after ${MAX_RUNS} test runs without getting every test to pass.`);
+      runs++;
+      const runNo = state.tries.filter((x) => x.test === t.name).length + 1;
+      say("rosa", "thinking", `Running the test "${t.name}" in n8n${runNo > 1 ? ` (run ${runNo})` : ""}…`);
+      const { result, ex, mustRun } = await runOnce(t);
+      patch(db, jobId, (f) => { if (f.testRun) f.testRun.results[t.name] = result; });
+      const entry: SelfFix["tries"][number] = { test: t.name, run: runNo, status: result.status, message: result.message, executionId: result.executionId, at: result.at };
+      state.tries.push(entry);
+      addEvent(db, jobId, "rosa", result.status === "pass" ? "test_pass" : "test_fail", `Test "${t.name}": ${result.status.toUpperCase()}. ${result.message}`);
+
+      if (result.status === "pass") {
+        // A fix that made this test pass is worth remembering, for any app.
+        for (const p of pending.splice(0).filter((x) => x.test === t.name)) {
+          try {
+            addLesson(ready(db), {
+              signature: `${p.evidence.category}|${p.evidence.stepType ?? "-"}`, problem: p.diagnosis.lesson.problem, cause: p.diagnosis.lesson.cause, fix: p.diagnosis.lesson.fix,
+              how_fixed: "fixed_by_office", workflow_name: first.build!.workflow.name, client_name: first.clientName,
+            });
+          } catch {
+            /* a lesson that could not be saved must not stop the loop */
+          }
+        }
+        save();
+        index++;
+        continue;
+      }
+
+      // ---- it did not pass: what does the real run show? ----
+      const f = loadJobFiles(db, jobId);
+      const evidence = ex
+        ? explainRun(f.build!.workflow as N8nWorkflowInput, ex, result, mustRun)
+        : ({ test: t.name, verdict: result.message, executionId: result.executionId, step: null, stepType: null, kind: "not_run", error: null, category: "unknown", received: null, compared: [], settings: null, login: null, notRun: [], nodesRun: [] } satisfies RunEvidence);
+      entry.step = evidence.step;
+      entry.evidence = evidenceText(evidence);
+
+      if (!ex) {
+        state.ownerSteps = [result.message, `Open the [TEST] workflow in n8n (${getFlow(db, jobId).testRun?.url ?? ""}) and check that it opens without a warning, then press "Test and fix" again.`];
+        return end("stopped", `The test "${t.name}" could not be run: ${result.message}`);
+      }
+      const fixed = ownerOnly(evidence);
+      if (fixed) {
+        entry.fixBy = "owner";
+        entry.cause = fixed[0];
+        state.ownerSteps = fixed;
+        return end("needs_owner", `The test "${t.name}" needs you: ${fixed[0]}`);
+      }
+      const done = fixes.get(t.name) ?? 0;
+      if (done >= MAX_FIX_TRIES) {
+        state.ownerSteps = [`The test "${t.name}" still does not pass after ${MAX_FIX_TRIES} fixes. The last run shows: ${evidenceText(evidence).split("\n")[0]}`, `Open the [TEST] workflow in n8n and look at run ${result.executionId} under "Executions", or give Kai your own instruction and rebuild.`];
+        return end("stopped", `Stopped: "${t.name}" still fails after ${MAX_FIX_TRIES} fixes. Everything that was tried is listed below.`);
+      }
+      const noMoney = over();
+      if (noMoney) return end("paused", `${noMoney} The test "${t.name}" still fails: ${result.message}`);
+
+      say("rosa", "thinking", `"${t.name}" did not pass. Reading run ${result.executionId} to find the real cause…`);
+      const rosa = (await runAgent({
+        db, jobId, streamer, publish: pub, doing: `Reading the failed run of "${t.name}"`,
+        spec: DIAGNOSIS_SPEC, allowQuestion: false, evenWhenDone: true,
+        input: diagnosisInput(db, jobId, evidence, t.payload, done + 1, state.tries),
+        // Rosa's newest output stays her test plan: the diagnosis is shown as text and kept in the loop's record.
+        finalize: (d) => ({
+          summary: `"${t.name}" failed at ${d.step ? `"${d.step}"` : "the workflow"}: ${d.cause}`.slice(0, 600),
+          md: `# Why the test "${t.name}" did not pass (run ${result.executionId})\n\n${d.cause}\n\n**Who can fix it:** ${d.fixBy === "kai" ? "Kai" : d.fixBy === "owner" ? "you" : "nobody needs to: the sample data does not fit"}\n\n${d.fixForKai ? `**Fix for Kai:** ${d.fixForKai}\n\n` : ""}${d.ownerSteps.length ? `**What you must do:**\n${d.ownerSteps.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n\n` : ""}## What the run showed\n${evidenceText(evidence)}\n`,
+          json: loadJobFiles(db, jobId).qa,
+        }),
+      })) as RunResult<Diagnosis>;
+      if (rosa.kind !== "output") return end(rosa.kind === "paused" ? "paused" : "failed", rosa.kind === "question" ? rosa.question : rosa.message);
+      const d = rosa.data;
+      entry.cause = d.cause;
+      entry.fixBy = d.fixBy;
+      if (d.step) entry.step = d.step;
+
+      if (d.fixBy === "owner") {
+        state.ownerSteps = d.ownerSteps.length ? d.ownerSteps : [d.cause];
+        try {
+          addLesson(ready(db), { signature: `${evidence.category}|${evidence.stepType ?? "-"}`, problem: d.lesson.problem, cause: d.lesson.cause, fix: d.lesson.fix, how_fixed: "taught", workflow_name: first.build!.workflow.name, client_name: first.clientName });
+        } catch {
+          /* not worth stopping for */
+        }
+        return end("needs_owner", `The test "${t.name}" needs you: ${d.cause}`);
+      }
+      if (d.fixBy === "test_data") {
+        entry.fix = "Nothing was changed: the workflow is right, the sample data of this test does not fit it.";
+        state.notTested.push(`The test "${t.name}" was not counted: ${d.cause}`);
+        save();
+        index++;
+        continue;
+      }
+
+      // ---- Kai fixes the original build ----
+      const noMoneyForKai = over();
+      if (noMoneyForKai) return end("paused", `${noMoneyForKai} Rosa found the cause of "${t.name}", but Kai has not fixed it: ${d.cause}`);
+      fixes.set(t.name, done + 1);
+      const repair: InputExtra["repair"] = {
+        test: t.name, tryNo: done + 1, cause: d.cause, instruction: d.fixForKai || d.cause, evidence: evidenceText(evidence),
+        lessons: lessonLines(lessonsAbout(db, evidence)),
+      };
+      const kai = async (doing: string, extra: InputExtra) =>
+        (await runAgent({
+          db, jobId, streamer, publish: pub, doing, spec: SPECS.kai as never, allowQuestion: false, evenWhenDone: true,
+          input: buildInput(db, "kai", loadJobFiles(db, jobId), { ...extra, facts: await gatherKaiFacts(first.architecture, tools) }),
+          finalize: ((b: never) => FINALIZE.kai(loadJobFiles(db, jobId), b)) as never,
+        })) as RunResult<unknown>;
+      let stopped = await kai(`Fixing the build for "${t.name}" (fix ${done + 1} of ${MAX_FIX_TRIES})`, { repair });
+      // Kai's own check of every step, as after any build of his.
+      for (let pass = 0; stopped.kind === "output"; pass++) {
+        const { report, runId } = await checkEveryStep(db, jobId, pub, tools);
+        const fill = itemsForKai(report).length > 0 && pass < MAX_HANDOVER_PASSES;
+        closeCheck(db, jobId, runId, report, !fill, pub);
+        if (!fill) break;
+        stopped = await kai(`Filling in what the check found (pass ${pass + 1})`, { handover: report });
+      }
+      if (stopped.kind !== "output") return end(stopped.kind === "paused" ? "paused" : "failed", stopped.kind === "question" ? stopped.question : stopped.message, "kai");
+      const after = loadJobFiles(db, jobId).build!;
+      const validation = validateWorkflows({ workflow: after.workflow, errorWorkflow: after.errorWorkflow }, loadCatalog());
+      if (!validation.ok) {
+        const bad = validation.checks.filter((c) => !c.passed).map((c) => c.label).join("; ");
+        state.ownerSteps = [`Kai's fix did not pass the office's automatic checks (${bad}), so it was not sent to n8n. Rebuild the job, or give Kai an instruction.`];
+        return end("failed", `Kai's fix for "${t.name}" did not pass the automatic checks: ${bad}`, "kai");
+      }
+      entry.fix = after.summary;
+      pending.push({ evidence, diagnosis: d, test: t.name });
+
+      say("kai", "thinking", "The build is fixed. Updating the same [TEST] copy in n8n…");
+      ({ id: copyId, copy } = await syncCopy());
+      if (copy.todo.length) {
+        state.ownerSteps = copy.todo;
+        return end("needs_owner", `After Kai's fix the [TEST] copy needs you: ${copy.todo[0]}`);
+      }
+      // The fixed build must pass every test again, starting with the first; runs are free.
+      list = tests();
+      index = 0;
+    }
+
+    const counted = new Set(state.tries.filter((x) => x.status === "pass").map((x) => x.test));
+    const fixCount = [...fixes.values()].reduce((a, b) => a + b, 0);
+    return end(
+      "passed",
+      `All ${counted.size} test${counted.size === 1 ? "" : "s"} pass in n8n${fixCount ? ` after ${fixCount} fix${fixCount === 1 ? "" : "es"} by Kai` : " without a single fix"}.` +
+        (state.notTested.length ? ` ${state.notTested.length} thing${state.notTested.length === 1 ? " was" : "s were"} not tested (listed below).` : ""),
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    state.ownerSteps = state.ownerSteps.length ? state.ownerSteps : [message];
+    return end("failed", `The loop stopped: ${message}`);
+  } finally {
+    release();
+    writeJobLog(db, jobId);
+    pub({ type: "job", message: state.summary || "Test and fix stopped." });
+  }
+}

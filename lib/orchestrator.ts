@@ -47,6 +47,17 @@ export function publish(jobId: string, e: OfficeEvent): void {
 
 export const isRunning = (jobId: string) => hub.running.has(jobId);
 
+/**
+ * Marks a job as being worked on by something beside the pipeline (the
+ * self-fix loop), so no other action starts on it meanwhile. Returns the
+ * function that releases it, or null when the job is already being worked on.
+ */
+export function holdJob(jobId: string): (() => void) | null {
+  if (hub.running.has(jobId)) return null;
+  hub.running.add(jobId);
+  return () => hub.running.delete(jobId);
+}
+
 // ---------- helpers ----------
 
 function apply(db: DB, jobId: string, e: JobEvent): void {

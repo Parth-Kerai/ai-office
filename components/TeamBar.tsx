@@ -24,6 +24,22 @@ export interface JobLive {
     results: Record<string, { status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; failedNode: string | null; nodesRun: string[]; at: string }>;
   };
   testable: { ok: true; trigger: "webhook" | "manual" } | { ok: false; reason: string };
+  /** Kai's check of every step: the owner's list and the address to paste. */
+  handover?: null | { checkedAt?: string; live?: boolean; steps?: number; owner?: string[]; addresses?: Array<{ step: string; method: string; url: string }> };
+  /** "Test and fix": the office runs the tests in n8n by itself and fixes what fails. */
+  selfFix?: {
+    available: boolean;
+    ask: null | {
+      writes: Array<{ step: string; app: string }>;
+      messages: Array<{ nodeType: string; app: string; steps: string[]; param: string | null; login: string | null; choices: Array<{ name: string; value: string }> }>;
+    };
+    answered: null | { allowWrites: boolean; testChannels: Array<{ nodeType: string; label: string }> };
+    state: null | {
+      status: "running" | "passed" | "needs_owner" | "stopped" | "paused" | "failed";
+      spentUsd: number; limitUsd: number; now: string; summary: string; ownerSteps: string[]; notTested: string[];
+      tries: Array<{ test: string; run: number; status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; step?: string | null; cause?: string; fixBy?: string; fix?: string }>;
+    };
+  };
   payloads: Array<{ fileName: string; description: string }>;
   ownerEmailSet: boolean;
   testSheetSet: boolean;

@@ -45,7 +45,8 @@ export interface IssueRow {
 
 export interface LessonRow {
   id: string; signature: string; problem: string; cause: string; fix: string;
-  how_fixed: "fixed_by_hana" | "taught" | "recovered"; workflow_name: string; created_at: string;
+  /** "fixed_by_office": Kai fixed the build in the self-fix loop after Rosa read the failed test run. */
+  how_fixed: "fixed_by_hana" | "taught" | "recovered" | "fixed_by_office"; workflow_name: string; created_at: string;
   /** Tags: the kind of error and the kind of step. A lesson is reused for any client with the same tags. */
   error_type: string | null; node_type: string | null;
   /** The client whose workflow taught this lesson (null: not built by the office). */

@@ -150,6 +150,16 @@ export const BuildSchema = z
       }),
     ),
     uncertain: list().describe("Parameters or behaviours you are NOT sure about and Rosa/the owner should check in n8n. Be honest; empty only if you are sure."),
+    generatedSecrets: z
+      .array(
+        z.object({
+          webhookNode: str().describe("Name of the Webhook node whose caller must send the secret."),
+          sentAs: z.enum(["query", "header"]).describe('How the caller sends it: in the address ("query", e.g. ?token=...) or as a request header.'),
+          name: str().describe('The query parameter or header name, e.g. "token".'),
+        }),
+      )
+      .default([])
+      .describe('Only when the workflow itself checks a secret the caller sends (a token in a webhook address). Write the secret as the exact text REPLACE_WITH_GENERATED_SECRET wherever the workflow compares it; the office makes the real value. One entry per webhook that expects it.'),
   })
   .superRefine((b, ctx) => {
     refineWorkflow(b.workflow, "workflow", ctx, true);
@@ -206,6 +216,27 @@ export const QaSchema = z.object({
   ),
 });
 export type Qa = z.infer<typeof QaSchema>;
+
+// ---------- Rosa: why a real test run failed (the self-fix loop) ----------
+
+export const DiagnosisSchema = z.object({
+  summary,
+  step: z.string().nullable().describe("The exact name of the step where it went wrong (where the cause is, not only where the run ended). Null if no single step."),
+  cause: str(15).describe("The true cause in plain English, for a non-developer: what the step received, what it compared or sent, and why that stopped the run. No guesses: only what the run's data shows."),
+  fixBy: z
+    .enum(["kai", "owner", "test_data"])
+    .describe('"kai": the build is wrong and Kai can correct it. "owner": only a person can fix it (signing in, choosing an account or workspace, a password, a payment, app permissions, sharing an item with the login). "test_data": the workflow is right and the sample data of this test does not fit it.'),
+  fixForKai: z.string().describe('For "kai": the exact change, naming the step and the setting ("In \'Only Discovery Calls\', compare ... with ..."). Otherwise "".'),
+  ownerSteps: list().describe('For "owner": the exact clicks, one per entry, starting with where ("In n8n: Credentials, open ..."). Otherwise empty.'),
+  lesson: z
+    .object({
+      problem: str(10).describe("What was seen, written for any app (no client, workflow or person names)."),
+      cause: str(10).describe("Why it happens, in general."),
+      fix: str(10).describe("What to check or do next time, in general."),
+    })
+    .describe("What the office should remember from this, so it applies to any app."),
+});
+export type Diagnosis = z.infer<typeof DiagnosisSchema>;
 
 /** Code decides the verdict: any blocker or major issue fails the build. */
 export function qaPassed(qa: Qa): boolean {

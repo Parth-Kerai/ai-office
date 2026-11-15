@@ -142,7 +142,8 @@ describe("pipeline", () => {
     expect(input("submit_workflow")).toContain("architecture.json");
     expect(input("submit_workflow")).toContain("# n8n-nodes-base.googleSheets"); // parameter docs for planned nodes only
     expect(input("submit_workflow")).not.toContain("# n8n-nodes-base.webhook");
-    expect(input("submit_workflow")).not.toContain("brief.json");
+    // The owner's rule of 2026-11-15: Kai fills in every value the brief states, so he is given the brief.
+    expect(input("submit_workflow")).toContain("brief.json");
     expect(input("submit_qa")).toContain("workflow.json");
     expect(input("submit_proposal")).toContain("price list tiers");
     expect(input("submit_proposal")).not.toContain("workflow.json");

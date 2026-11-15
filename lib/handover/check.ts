@@ -75,6 +75,25 @@ export interface HandoverReport {
   notChecked: string[];
   /** Exact definitions of the steps that have something for Kai, for his next pass. */
   definitions: Array<{ step: string; text: string }>;
+  /** Every webhook of the main workflow: what the owner pastes into the calling app. The secret itself is not in the report. */
+  addresses: WebhookAddress[];
+}
+
+export interface WebhookAddress {
+  step: string;
+  method: string;
+  path: string;
+  /** Set when the workflow checks a secret the office made: how the caller sends it. */
+  secret: { sentAs: "query" | "header"; name: string } | null;
+}
+
+/** What Kai writes where the workflow compares a secret the caller sends. The office puts the job's own random secret there. */
+export const GENERATED_SECRET_STANDIN = "REPLACE_WITH_GENERATED_SECRET";
+
+/** The address to paste into the calling app, with the secret when it travels in the address. Works once the workflow is switched on. */
+export function webhookUrl(a: WebhookAddress, baseUrl: string, secret: string | null): string {
+  const url = `${baseUrl.replace(/\/+$/, "")}/webhook/${a.path.replace(/^\/+/, "")}`;
+  return a.secret?.sentAs === "query" && secret ? `${url}?${encodeURIComponent(a.secret.name)}=${encodeURIComponent(secret)}` : url;
 }
 
 type WfNode = Build["workflow"]["nodes"][number];
@@ -144,13 +163,33 @@ export async function checkHandover(
     maxLookups?: number;
     /** Called with each exact definition n8n gave, so it can be kept for Kai's next build. */
     onDefinition?: (variant: Variant, text: string) => void;
+    /** This job's own random secret: put wherever Kai wrote GENERATED_SECRET_STANDIN. Without it the stand-in stays, for the owner. */
+    secret?: string;
   } = {},
 ): Promise<HandoverReport> {
   const out = structuredClone(build);
   const report: HandoverReport = {
     checkedAt: (opts.now ?? new Date()).toISOString(), live: tools !== null, steps: 0, build: out,
-    changed: [], confirmed: [], items: [], notChecked: [], definitions: [],
+    changed: [], confirmed: [], items: [], notChecked: [], definitions: [], addresses: [],
   };
+
+  // ---- a secret the workflow itself checks: the office makes it, Kai never invents one ----
+  // The build keeps Kai's stand-in (so the secret is never part of what an AI is sent); withSecret() puts the real
+  // value in whenever the workflow leaves for n8n or is written to the job's folder.
+  if (opts.secret) {
+    const steps = [...out.workflow.nodes, ...(out.errorWorkflow?.nodes ?? [])].filter((n) => JSON.stringify(n.parameters).includes(GENERATED_SECRET_STANDIN)).map((n) => n.name);
+    if (steps.length) report.changed.push(`A random secret was made for this job. It goes into ${steps.length === 1 ? "the step" : "the steps"} ${steps.map((s) => `"${s}"`).join(", ")} whenever the workflow is sent to n8n; the address to paste (with the secret) is listed below.`);
+  }
+  for (const node of out.workflow.nodes) {
+    if (node.type !== "n8n-nodes-base.webhook" || node.disabled === true) continue;
+    const path = String(node.parameters.path ?? "").trim();
+    if (!path || path.startsWith("=")) continue;
+    const declared = (out.generatedSecrets ?? []).find((g) => g.webhookNode === node.name);
+    report.addresses.push({
+      step: node.name, method: String(node.parameters.httpMethod ?? "GET").toUpperCase(), path,
+      secret: declared && opts.secret ? { sentAs: declared.sentAs, name: declared.name } : null,
+    });
+  }
   const all: Array<{ where: Where; node: WfNode }> = [
     ...out.workflow.nodes.map((node) => ({ where: "main" as const, node })),
     ...(out.errorWorkflow?.nodes ?? []).map((node) => ({ where: "error" as const, node })),
@@ -495,6 +534,8 @@ export async function checkHandover(
     // Stand-ins anywhere else in the step: no list to fill them from.
     for (const f of placeholderFields(node)) {
       if (covered.has(f.path)) continue;
+      // The office's own secret is filled in when the workflow is sent to n8n: nothing for anyone to do.
+      if (opts.secret && f.found.startsWith(GENERATED_SECRET_STANDIN)) continue;
       // A stand-in inside a setting the step does not have is already reported as a wrong setting name.
       if ((unknownSettings.get(node) ?? []).some((s) => f.path === s || f.path.startsWith(`${s}.`) || f.path.startsWith(`${s}[`))) continue;
       const note = f.empty ? "" : (build.uncertain.find((u) => u.includes(f.found)) ?? "");
@@ -552,8 +593,33 @@ export function ownerList(report: HandoverReport): string[] {
   return report.items.map((i) => i.owner);
 }
 
+/**
+ * A copy of a workflow (or a whole build) with the job's secret where Kai
+ * wrote the stand-in. Used only where the workflow leaves the office: sent to
+ * n8n, or written into the job's folder. The stored build keeps the stand-in.
+ */
+export function withSecret<T>(value: T, secret: string | null | undefined): T {
+  if (!secret || value == null) return value;
+  // base64url text needs no escaping inside JSON.
+  return JSON.parse(JSON.stringify(value).split(GENERATED_SECRET_STANDIN).join(secret)) as T;
+}
+
+/** Where the job's webhooks are reached and how the secret is sent. `access` null: the secret is not shown. */
+export function renderAddressesMd(report: HandoverReport, access: { baseUrl: string; secret: string | null } | null): string[] {
+  if (!access || report.addresses.length === 0) return [];
+  return [
+    "### Address to paste into the calling app",
+    ...report.addresses.map((a) => {
+      const header = a.secret?.sentAs === "header" && access.secret ? ` Send the header \`${a.secret.name}: ${access.secret}\` with every call.` : "";
+      const secret = a.secret?.sentAs === "query" ? " The part after the question mark is this job's secret: keep it private." : "";
+      return `- "${a.step}" (${a.method}): \`${webhookUrl(a, access.baseUrl, access.secret)}\`${secret}${header} It answers once the workflow is switched on in n8n.`;
+    }),
+    "",
+  ];
+}
+
 /** The report as a section of Kai's build notes. */
-export function renderHandoverMd(report: HandoverReport): string {
+export function renderHandoverMd(report: HandoverReport, access: { baseUrl: string; secret: string | null } | null = null): string {
   const owner = ownerList(report);
   return [
     "## Kai's check of every step",
@@ -563,6 +629,7 @@ export function renderHandoverMd(report: HandoverReport): string {
     "### You must do this",
     owner.length ? owner.map((o, i) => `${i + 1}. ${o}`).join("\n") : "_Nothing. Every value, login and name is filled in._",
     "",
+    ...renderAddressesMd(report, access),
     ...(report.changed.length ? ["### Filled in by the check", ...report.changed.map((c) => `- ${c}`), ""] : []),
     ...(report.confirmed.length ? ["### Confirmed in your real accounts", ...report.confirmed.slice(0, 40).map((c) => `- ${c}`), ...(report.confirmed.length > 40 ? [`- ... and ${report.confirmed.length - 40} more`] : []), ""] : []),
     ...(report.notChecked.length ? ["### Could not be checked", ...report.notChecked.map((c) => `- ${c}`), ""] : []),
@@ -570,7 +637,7 @@ export function renderHandoverMd(report: HandoverReport): string {
 }
 
 /** you-must-do-this.md: the list alone, for the job's folder. */
-export function renderOwnerListMd(report: HandoverReport, workflowName: string): string {
+export function renderOwnerListMd(report: HandoverReport, workflowName: string, access: { baseUrl: string; secret: string | null } | null = null): string {
   const owner = ownerList(report);
   return [
     `# You must do this: ${workflowName}`,
@@ -581,6 +648,7 @@ export function renderOwnerListMd(report: HandoverReport, workflowName: string):
     "",
     ...owner.map((o, i) => `${i + 1}. ${o}`),
     "",
+    ...renderAddressesMd(report, access),
     ...(report.notChecked.length ? ["## Could not be checked", ...report.notChecked.map((c) => `- ${c}`), ""] : []),
   ].join("\n");
 }

@@ -431,7 +431,11 @@ export interface JobFlowState {
     /** The owner's "You must do this" list: one plain-English step each. */
     owner?: string[];
     changed?: string[]; confirmed?: number; notChecked?: string[];
+    /** The job's webhooks: the full address to paste into the calling app (with the job's secret when it travels in the address). */
+    addresses?: Array<{ step: string; method: string; url: string; secret: { sentAs: "query" | "header"; name: string } | null }>;
   };
+  /** A random secret the office made for this job's webhook (Kai never invents one). Made once; a rebuild keeps it. */
+  webhookSecret?: string;
   /** Set after "Push to my n8n". The workflows are always created inactive. */
   n8n?: { workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string };
   /** Set after the [TEST] copy is uploaded; holds per-test pass/fail. */
@@ -439,6 +443,38 @@ export interface JobFlowState {
     workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; httpMethod: string;
     changes: string[]; todo?: string[]; createdAt: string;
     results: Record<string, { status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; failedNode: string | null; nodesRun: string[]; at: string }>;
+    /** The self-fix loop's copy: steps keep the owner's real logins and the office starts the runs itself. */
+    auto?: boolean;
+    /** Steps switched off in the copy for safety: they must stay off, and a test cannot require them. */
+    switchedOff?: string[];
+  };
+  /** What the owner is asked once per job before the office tests by itself (lib/self-fix). */
+  testAsk?: {
+    askedAt: string;
+    /** Steps that would write into a real place during a test. */
+    writes: Array<{ step: string; app: string }>;
+    /** Message steps, per kind of step: where they could be pointed for a test. `param` null: they cannot be redirected and stay off. */
+    messages: Array<{ nodeType: string; app: string; steps: string[]; param: string | null; login: string | null; choices: Array<{ name: string; value: string }>; mode: string }>;
+  };
+  /** The owner's answers, kept for the job. */
+  testSetup?: { answeredAt: string; allowWrites: boolean; testChannels: Array<{ nodeType: string; param: string; value: unknown; label: string }> };
+  /** The self-fix loop: what it is doing now and everything it tried. */
+  selfFix?: {
+    status: "running" | "passed" | "needs_owner" | "stopped" | "paused" | "failed";
+    startedAt: string; finishedAt: string | null;
+    /** What the loop has cost on this job so far (all its runs), and its own limit. */
+    spentUsd: number; limitUsd: number;
+    /** One line: what is happening right now. */
+    now: string;
+    tries: Array<{
+      test: string; run: number; status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; at: string;
+      step?: string | null; evidence?: string; cause?: string; fixBy?: "kai" | "owner" | "test_data"; fix?: string;
+    }>;
+    /** What only the owner can do, with the exact clicks. */
+    ownerSteps: string[];
+    /** Steps that were left off for safety, so no test covered them. */
+    notTested: string[];
+    summary: string;
   };
 }
 

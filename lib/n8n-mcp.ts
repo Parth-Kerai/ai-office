@@ -263,7 +263,7 @@ export async function startTestRun(
   mcp: Pick<N8nMcp, "callTool">,
   client: Pick<N8nClient, "getWorkflow">,
   workflowId: string,
-  input: { triggerNodeName: string; webhook?: { method: string; body: Record<string, unknown>; query?: Record<string, string> } },
+  input: { triggerNodeName: string; webhook?: { method: string; body: Record<string, unknown>; query?: Record<string, string>; headers?: Record<string, string> } },
 ): Promise<string> {
   const wf = await client.getWorkflow(workflowId);
   if (typeof wf.name !== "string" || !wf.name.startsWith("[TEST]")) {
@@ -274,7 +274,17 @@ export async function startTestRun(
     workflowId,
     executionMode: "manual",
     triggerNodeName: input.triggerNodeName,
-    ...(input.webhook ? { inputs: { webhookData: { method: input.webhook.method, body: input.webhook.body, ...(input.webhook.query ? { query: input.webhook.query } : {}) } } } : {}),
+    ...(input.webhook
+      ? {
+          inputs: {
+            webhookData: {
+              method: input.webhook.method, body: input.webhook.body,
+              ...(input.webhook.query && Object.keys(input.webhook.query).length ? { query: input.webhook.query } : {}),
+              ...(input.webhook.headers && Object.keys(input.webhook.headers).length ? { headers: input.webhook.headers } : {}),
+            },
+          },
+        }
+      : {}),
   })) as { executionId?: unknown; id?: unknown; execution?: { id?: unknown } } | string | undefined;
   const id = typeof r === "object" && r ? (r.executionId ?? r.execution?.id ?? r.id) : undefined;
   if (id === undefined || id === null || String(id) === "") throw new N8nMcpError("n8n started the run but did not say which run it is.");
