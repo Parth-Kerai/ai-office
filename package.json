@@ -9,6 +9,7 @@
     "check:triggers": "tsx scripts/check-triggers.ts",
     "check:delete": "tsx scripts/check-delete.ts",
     "cant-do": "tsx scripts/cant-do.ts",
+    "backup": "tsx scripts/backup-db.ts",
     "drill": "tsx scripts/drill.ts",
     "smoke:maya": "tsx scripts/smoke-maya.ts",
     "smoke:pipeline": "tsx scripts/smoke-pipeline.ts",

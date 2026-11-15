@@ -188,10 +188,22 @@ const globalForDb = globalThis as unknown as { __aiOfficeDb?: DB };
 /** Reset each time this module is (re)loaded. */
 let migratedThisLoad = false;
 
+/**
+ * Where the office's database is. `DB_PATH` in .env names it; without it the
+ * database is `data\ai-office.db` inside the project. A project inside a
+ * synced folder (OneDrive) should name a place outside it: a database that
+ * is being written to can be locked or damaged by file syncing. The one
+ * place that decides this, for the app and for every command.
+ */
+export function dbFile(env: Record<string, string | undefined> = process.env): string {
+  const named = env.DB_PATH?.trim().replace(/^"(.*)"$/, "$1");
+  return named ? path.resolve(named) : path.join(process.cwd(), "data", "ai-office.db");
+}
+
 /** Shared connection for the app (survives Next.js hot reloads). */
 export function getDb(): DB {
   if (!globalForDb.__aiOfficeDb) {
-    const file = process.env.DB_PATH || path.join(process.cwd(), "data", "ai-office.db");
+    const file = dbFile();
     const db = openDb(file);
     globalForDb.__aiOfficeDb = db;
     migratedThisLoad = true;

@@ -268,7 +268,7 @@ function howToRestore(mode: DeleteAsk["mode"]): string {
     "",
     "To bring the job back in the office",
     "- Ask Claude Code: \"Bring back the deleted job from this backup folder\". It copies the job's rows from ai-office.db here into the office database and puts the folder back.",
-    "- Do not simply replace data\\ai-office.db with this copy: that would undo everything done in the office since the delete.",
+    "- Do not simply replace the office's database with this copy: that would undo everything done in the office since the delete.",
     "",
   ].join("\r\n");
 }

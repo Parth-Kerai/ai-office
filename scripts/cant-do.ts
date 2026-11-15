@@ -4,8 +4,11 @@
  * docs/PROGRESS.md up to date. Free; nothing but that one marked section is
  * written, and nothing is sent anywhere.
  */
+import { config } from "dotenv";
 import { listCantDo, renderCantDo, syncCantDoFile } from "../lib/cant-do";
 import { getDb } from "../lib/db";
+
+config({ path: ".env", quiet: true }); // where the database is (DB_PATH)
 
 const db = getDb();
 const rows = listCantDo(db);

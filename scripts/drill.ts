@@ -34,7 +34,7 @@ import path from "node:path";
 import { config } from "dotenv";
 import { anthropicStreamer } from "../lib/agents/llm";
 import { loadJobFiles } from "../lib/agents/team";
-import { getClient, getFlow, getJob, insertRun, listEvents, openDb, setFlow, updateJob } from "../lib/db";
+import { dbFile, getClient, getFlow, getJob, insertRun, listEvents, openDb, setFlow, updateJob } from "../lib/db";
 import { isLive, n8nFromEnv } from "../lib/n8n-client";
 import { ownerTestEmail, testSheet } from "../lib/n8n-jobs";
 import { mcpFromEnv } from "../lib/n8n-mcp";
@@ -107,7 +107,7 @@ async function main() {
     console.log("Usage: npm run drill -- --job <job id> --fault <tab|test-sheet|field> [--budget 0.50]   (budget in US dollars, at most 1.50)");
     process.exit(2);
   }
-  const realFile = process.env.DB_PATH || path.join(process.cwd(), "data", "ai-office.db");
+  const realFile = dbFile();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-drill-"));
   process.env.PROJECTS_DIR = path.join(tmp, "projects");
   process.env.CANT_DO_FILE = ""; // the real "Can't do yet" list is not rewritten from a scratch copy

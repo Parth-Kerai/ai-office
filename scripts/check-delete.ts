@@ -30,7 +30,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { config } from "dotenv";
-import { createClient, createJob, getFlow, getJob, openDb, setFlow, updateJob, type DB, type JobFlowState } from "../lib/db";
+import { createClient, createJob, dbFile, getFlow, getJob, openDb, setFlow, updateJob, type DB, type JobFlowState } from "../lib/db";
 import { deleteJob, deletePreview } from "../lib/job-delete";
 import { acting, itemLine } from "../lib/job-tools";
 import { N8nError, n8nFromEnv, pushAndVerify, type N8nClient, type N8nWorkflowInput } from "../lib/n8n-client";
@@ -86,7 +86,7 @@ async function main() {
   process.env.BACKUPS_DIR = path.join(tmp, "backups");
 
   // A scratch copy of the real database: the delete runs beside real-looking jobs, which must come out untouched.
-  const real = process.env.DB_PATH || path.join(process.cwd(), "data", "ai-office.db");
+  const real = dbFile();
   const scratchFile = path.join(tmp, "scratch.db");
   if (fs.existsSync(real)) {
     const source = new Database(real, { readonly: true }); // the real database is only read
