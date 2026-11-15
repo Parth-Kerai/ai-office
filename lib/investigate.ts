@@ -1,5 +1,6 @@
-import { maskPersonal } from "./hana/diagnose";
+import { maskPersonal } from "./mask";
 import { checkHandover, type HandoverKind, type HandoverTools } from "./handover/check";
+import { hasDefinition, kindsIn, parseDefinition, splitDefinitions } from "./handover/definition";
 import type { N8nExecution, N8nWorkflowInput } from "./n8n-client";
 import type { Build } from "./schemas/team";
 import { plainField } from "./self-fix/explain";
@@ -217,6 +218,69 @@ function asItRan(node: Node, received: Item | undefined): { node: Node; fromRun:
   return { node: { ...node, parameters: walk(node.parameters ?? {}, "") as Record<string, unknown> }, fromRun, formulas };
 }
 
+// ---------- which kind of step it is ----------
+
+const fixed = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" && !v.trim().startsWith("=");
+const plain = (s: string) => s.replace(/_/g, "").toLowerCase();
+
+/**
+ * n8n does not store a setting that is left at its default. A step made or saved in n8n's editor therefore often
+ * does not say which kind of step it is (its "resource" and "operation"), and without that n8n gives no definition.
+ * The kind is worked out from what the step does say: the kinds n8n lists for the step type, narrowed to the ones
+ * whose definition has every setting the step uses. Only when exactly one fits is it taken; otherwise it is said
+ * that the kind is not known. Nothing here knows any app. A build of Kai's always names both, so this only ever
+ * runs for a workflow as it is in n8n.
+ */
+export async function workOutKind(node: Node, tools: HandoverTools): Promise<{ node: Node; fact?: string; notChecked?: string }> {
+  const p = node.parameters ?? {};
+  if ((fixed(p.resource) && fixed(p.operation)) || typeof node.type !== "string") return { node };
+  const version = node.typeVersion === undefined ? undefined : String(node.typeVersion);
+  try {
+    const whole = await tools.nodeDefinitions([{ nodeId: node.type, version }]);
+    if (hasDefinition(whole, node.type)) return { node }; // a step type that has one kind only
+    const listed = kindsIn(whole).filter((k) => (!fixed(p.resource) || plain(k.resource) === plain(p.resource)) && (!fixed(p.operation) || plain(k.operation) === plain(p.operation)));
+    if (listed.length === 0) return { node };
+    const used = Object.keys(p).filter((k) => k !== "resource" && k !== "operation");
+    const fits: Array<{ resource: string; operation: string }> = [];
+    for (let i = 0; i < listed.length && i < 30; i += 10) {
+      const text = await tools.nodeDefinitions(listed.slice(i, i + 10).map((k) => ({ nodeId: node.type!, resource: k.resource, operation: k.operation, version })));
+      for (const part of splitDefinitions(text)) {
+        const def = parseDefinition(part);
+        // The values exactly as n8n writes them in a step ("appendOrUpdate", not "append_or_update") are in the definition itself.
+        if (def.parsed && def.pinned.resource && def.pinned.operation && used.every((k) => def.settings.includes(k)) && !fits.some((f) => f.resource === def.pinned.resource && f.operation === def.pinned.operation)) {
+          fits.push({ resource: def.pinned.resource, operation: def.pinned.operation });
+        }
+      }
+    }
+    if (fits.length !== 1) {
+      return {
+        node,
+        notChecked:
+          "The step does not say which kind of step it is (n8n does not store a setting that is left at its default)" +
+          (fits.length > 1 ? `, and its other settings fit ${fits.length} kinds (${fits.slice(0, 6).map((f) => `${f.resource} / ${f.operation}`).join(", ")}).` : ", and its other settings fit none of the kinds n8n lists.") +
+          " So its definition, its setting names and what it points at could not be checked.",
+      };
+    }
+    return {
+      node: { ...node, parameters: { resource: fits[0].resource, operation: fits[0].operation, ...p } },
+      fact: `The step does not store which kind of step it is (n8n leaves out a setting that is at its default). From its other settings it is "${fits[0].resource} / ${fits[0].operation}", and it was checked as that.`,
+    };
+  } catch {
+    return { node };
+  }
+}
+
+/** What differs between a step as a run saw it and the step as it is now. Settings n8n dropped since (left at their default) do not count. */
+function changedSince(then: Node | undefined, now: Node): string | null {
+  if (!then) return null;
+  const login = (n: Node) => JSON.stringify(Object.entries(n.credentials ?? {}).map(([type, c]) => [type, c?.id ?? c?.name ?? ""]).sort());
+  const a = then.parameters ?? {};
+  const b = now.parameters ?? {};
+  const settings = Object.keys(b).filter((k) => !(k in a) || JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+  const parts = [login(then) !== login(now) ? "its saved login" : "", settings.length ? `its settings (${settings.slice(0, 6).join(", ")})` : ""].filter(Boolean);
+  return parts.length ? parts.join(" and ") : null;
+}
+
 // ---------- the investigation ----------
 
 export async function investigateStep(
@@ -227,6 +291,8 @@ export async function investigateStep(
     execution: N8nExecution | null;
     /** The same workflow as it was built, when the run was of a copy: a step the copy changed for safety is said so. */
     original?: N8nWorkflowInput | null;
+    /** The workflow as n8n kept it with the run, when the run is an older one: a step changed since is said so. */
+    asItRan?: N8nWorkflowInput | null;
   },
   tools: HandoverTools | null,
   opts: { maxLookups?: number } = {},
@@ -259,6 +325,10 @@ export async function investigateStep(
     inv.facts.push("In the [TEST] copy this step is set up differently from the build (the copy points it at your test place, your test channel or your own address). What was checked is the step as it ran in the copy.");
   }
 
+  // An older run: the step may have been changed in n8n since. What is checked below is the step as it is now.
+  const since = changedSince((input.asItRan?.nodes as Node[] | undefined)?.find((n) => n.name === input.step), node);
+  if (since) inv.facts.push(`The step was changed in n8n after this run (${since}). The run shows the step as it was then; what was checked against n8n and the real account is the step as it is now.`);
+
   // 2. the step as it ran
   const ran = asItRan(node, received);
   for (const r of ran.fromRun.slice(0, 6)) inv.facts.push(`In this run "${r.at}" was "${r.value}" (taken from the item the step received).`);
@@ -270,10 +340,15 @@ export async function investigateStep(
     return clean(inv);
   }
 
+  // Which kind of step it is, when the step itself does not say (a workflow saved in n8n's editor).
+  const kind = await workOutKind(ran.node, tools);
+  if (kind.fact) inv.facts.push(kind.fact);
+  if (kind.notChecked) inv.notChecked.push(kind.notChecked);
+
   // 3 and 4. n8n's definition of the step, and the real account through the step's own login: Kai's check, on this one step.
   const one = {
     summary: "", credentialPlaceholders: [], uncertain: [], errorWorkflow: null,
-    workflow: { name: "one step", nodes: [{ ...ran.node, disabled: false }], connections: {}, settings: {} },
+    workflow: { name: "one step", nodes: [{ ...kind.node, disabled: false }], connections: {}, settings: {} },
   } as unknown as Build;
   try {
     const report = await checkHandover(one, tools, { maxLookups: opts.maxLookups ?? 12, onDefinition: (_v, text) => { inv.definition = text.slice(0, 7_000); } });

@@ -169,6 +169,25 @@ export function siblingOperations(text: string, resource: string | undefined, op
   return [];
 }
 
+/**
+ * Every kind of step a step type has, from n8n's answer to a question that named no kind: "Available resource
+ * (operations): sheet (append, read); spreadsheet (create)". Names as n8n lists them there (with underscores).
+ */
+export function kindsIn(text: string): Array<{ resource: string; operation: string }> {
+  const list = /Available resource \(operations\):\s*([^\n]+)/.exec(text)?.[1] ?? "";
+  const out: Array<{ resource: string; operation: string }> = [];
+  for (const m of list.matchAll(/([\w-]+)\s*\(([^)]*)\)/g)) {
+    for (const operation of m[2].split(",").map((o) => o.trim()).filter(Boolean)) out.push({ resource: m[1], operation });
+  }
+  return out;
+}
+
+/** One answer of n8n can hold several definitions: each one from its "## <type>" heading to the next (the "# Errors" part left out). */
+export function splitDefinitions(text: string): string[] {
+  const body = text.split(/\n# Errors/)[0];
+  return body.split(/\n(?=## )/).map((p) => p.trim()).filter((p) => p.startsWith("## ") && /export (type|interface) \w*Params\b/.test(p));
+}
+
 /** Is this definition written for exactly this step? False when it describes another kind of the same step type (another resource, operation or mode). */
 export function describesStep(def: StepDefinition, parameters: Record<string, unknown>): boolean {
   return Object.entries(def.pinned).every(([name, value]) => parameters[name] === value);

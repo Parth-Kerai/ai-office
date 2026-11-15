@@ -7,7 +7,7 @@ import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, 
 import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools } from "../handover/run";
 import { addLessonOnce, lessonsFor, relatedLessons, ready, type LessonRow } from "../hana/store";
 import { loadCatalog } from "../knowledge";
-import { noteCantDo, noteNew, syncCantDoFile, type CantDoKind } from "../cant-do";
+import { kindsOfNotChecked, noteCantDo, noteNew, syncCantDoFile, type CantDoKind } from "../cant-do";
 import { investigateStep, investigationBlock, investigationLines, ownerStepsFromFacts, type Investigation } from "../investigate";
 import { pushAndVerify, type N8nClient, type N8nExecution, type N8nWorkflowInput } from "../n8n-client";
 import { pinShapes, startTestRun, testWithPins, type N8nMcp } from "../n8n-mcp";
@@ -349,12 +349,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
   };
   /** A check's "could not be checked" lines, counted by what they are about. */
   const cantFromNotChecked = (lines: string[], withType?: string | null) => {
-    for (const l of lines) {
-      if (/gave no exact definition/.test(l)) cant("no_definition", withType);
-      if (/offers no list of this step's columns/.test(l)) cant("no_column_list", withType);
-      if (/\b429\b|too many requests|rate.?limit/i.test(l)) cant("rate_limited");
-      if (/takes its value from a formula/.test(l)) cant("value_from_formula", withType);
-    }
+    for (const kind of kindsOfNotChecked(lines)) cant(kind, kind === "rate_limited" ? null : withType);
   };
   const say = (agentId: "rosa" | "kai", status: "thinking" | "done" | "error" | "waiting", message: string) => {
     state.now = message;

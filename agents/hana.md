@@ -10,10 +10,26 @@ Some problems have no failed run behind them: they are about how the workflow is
 
 The step named as failing may not be where the run ended. The quick check traces a failure back to its first cause (for example from a "Stop and Error" step to the step before it that failed quietly). It tells you both. Check that the trace is right before you repeat it.
 
+## The facts you are given
+
+Before you were asked, the failing step was checked, and the result is in your input under "What was checked at the failing step". It holds facts, read just now:
+
+- from the run: which fields the step reads, and whether the item it received really had them (a name that differs only in capitals is pointed out);
+- from n8n itself: the definition of exactly that kind of step, whether every setting name the step uses exists, and whether n8n's own check of the step passes;
+- from the connected app, through the step's own saved login: whether the login is one of the owner's saved logins, whether the channel, sheet, table, database or column the step points at really exists there, and what the login can see instead.
+
+Build your cause on these facts and list the ones you used in `basedOn`, word for word. Never state something about the app, the account or a setting name that is neither in the run, the workflow nor those facts. What stands under "Could not be checked" was not checked: say so instead of assuming it either way. If the block says n8n could not be asked, you know nothing about the real account: keep `confidence` low for anything that depends on it.
+
+- A setting name the definition does not have, with the right one in the definition: a parameter change you can make.
+- A field read under a look-alike name: a parameter change you can make (the expression), when the facts name the real field.
+- Something the step points at that is not among what its login can see: never a fix of yours. If the list shows the same thing under another name, teach the owner to choose it; otherwise it is the account behind the login, or sharing.
+- "Found wrong at this step: nothing" means the step's login, setting names and what it points at are in order: look at the data it received and at earlier steps.
+
 ## What to produce (tool: `submit_diagnosis`)
 
 - `cause`: what went wrong and why, in two or three short sentences of plain English. No jargon. Say "step" for node and "saved login" for credential the first time, with the n8n word in brackets.
 - `evidence`: the exact thing in the data that shows it (the error text, the missing field, the wrong value).
+- `basedOn`: the facts your cause rests on, copied word for word from "What was checked at the failing step" or from the run. Empty only when you were given no such facts.
 - `causeCategory` and `confidence`. Use `low` when the data doesn't settle it, and say what you would need to see.
 - `teachSteps`: how the owner fixes it by hand in n8n. One action per step, in order: where to click, what to change, and why. Use the real step names and field names from the workflow JSON. Describe n8n screens only in general terms you are sure of (the workflow editor, double-click a step to open it, the Credentials page in the left menu, the Executions tab, the Save and Publish buttons). For another app (Google, Gemini, Slack) say what to do there in general terms and point to that app's own settings or help; don't invent menu paths.
 - `howToCheck`: how the owner can tell it worked.

@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
+import { noteCantDo, syncCantDoFile } from "../cant-do";
 import type { DB } from "../db";
 import { cleanValue } from "../key-checks";
 import { loadCatalog } from "../knowledge";
 import { N8nError, isLive, pushAndVerify, type N8nClient, type N8nCredential, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "../n8n-client";
 import { PARAMETER_PATH, SWITCH_ON_PATH, isSwitchOn, type Change } from "../schemas/hana";
 import {
-  TestRunError, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, slowWebhookMessage, unsafeNodes, type TestResult, type TestSheet,
+  TestRunError, autoTrigger, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, slowWebhookMessage, unsafeNodes, type TestResult, type TestSheet,
 } from "../test-run";
 import { checkWorkflow, type Wf } from "../workflow-checks";
 import { recheckOutcome } from "./detect";
@@ -185,7 +186,17 @@ export async function prepareFix(
   try {
     copy = makeTestCopy(fixed, ownerEmail, randomBytes(6).toString("hex"), { sheet, credentials, liveWorkflow: true });
   } catch (err) {
-    if (err instanceof TestRunError) throw new FixError(`This fix can't be tested automatically. ${err.message} Use "Teach me" for this one.`);
+    if (err instanceof TestRunError) {
+      // A fix Hana cannot prove because of how the workflow starts is a known limit (the owner's decision of 2026-11-15:
+      // "Fix it for me" stays Webhook/Manual only for now): counted on the office's "Can't do yet" list.
+      try {
+        const starts = autoTrigger(live);
+        if (starts.kind !== "webhook" && starts.kind !== "manual" && noteCantDo(db, "hana_fix_trigger", String(starts.node.type ?? ""))) syncCantDoFile(db);
+      } catch {
+        /* a workflow with no trigger at all is not that limit */
+      }
+      throw new FixError(`This fix can't be tested automatically. ${err.message} Use "Teach me" for this one.`);
+    }
     throw err;
   }
   if (issue.node && copy.switchedOff.includes(issue.node)) {

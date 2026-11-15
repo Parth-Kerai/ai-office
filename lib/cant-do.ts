@@ -112,6 +112,11 @@ export const KNOWN = {
     now: "For some kinds or versions of step n8n has no definition the office can read. Then that step's setting names and the real names it points at cannot be checked; the report says so.",
     upgrade: "Fall back to the definition of the nearest version n8n does have, marked as \"nearest, not exact\", instead of checking nothing.",
   },
+  kind_not_known: {
+    title: "The kind of a step made by hand in n8n could not be worked out",
+    now: "n8n does not store a setting that is left at its default, so a step made or saved in n8n's editor often does not say which kind of step it is. The office works it out from the step's other settings when exactly one kind fits. When several fit, its definition, its setting names and what it points at are not checked.",
+    upgrade: "Ask n8n for each step type's default kind (its node description holds it), or check the step against every kind that fits and report only what holds for all of them.",
+  },
   no_column_list: {
     title: "The columns of a table could not be read for a kind of step",
     now: "n8n offers no one way to ask for a mapper's columns. Where a step type has no column list in any of its operations, mapped columns are not compared with the real ones.",
@@ -235,6 +240,19 @@ export function noteCantDo(db: DB, kind: CantDoKind, withType?: string | null, n
   } catch {
     return null;
   }
+}
+
+/** Which known limits a check's "could not be checked" lines are about. */
+export function kindsOfNotChecked(lines: string[]): CantDoKind[] {
+  const kinds = new Set<CantDoKind>();
+  for (const l of lines) {
+    if (/gave no exact definition/.test(l)) kinds.add("no_definition");
+    if (/offers no list of this step's columns/.test(l)) kinds.add("no_column_list");
+    if (/\b429\b|too many requests|rate.?limit/i.test(l)) kinds.add("rate_limited");
+    if (/takes its value from a formula/.test(l)) kinds.add("value_from_formula");
+    if (/does not say which kind of step it is/.test(l)) kinds.add("kind_not_known");
+  }
+  return [...kinds];
 }
 
 const tidy = (s: string, max: number) => s.replace(/\s+/g, " ").trim().slice(0, max);

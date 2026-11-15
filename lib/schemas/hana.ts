@@ -39,6 +39,10 @@ export const DiagnosisSchema = z
   .object({
     cause: str(20).describe("What went wrong and why, in 2-3 short plain-English sentences for a beginner."),
     evidence: str(5).describe("The exact thing in the data that shows it."),
+    basedOn: z
+      .array(z.string())
+      .default([])
+      .describe('The facts your cause rests on, each copied word for word from "What was checked at the failing step" or from the run. If a fact you would need was not checked, write "Not checked: ..." instead of assuming it.'),
     causeCategory: z.enum(CAUSE_CATEGORIES),
     confidence: z.enum(["low", "medium", "high"]),
     canAutoFix: z.boolean().describe("true only if the fix is a change to step parameters that you are confident about."),

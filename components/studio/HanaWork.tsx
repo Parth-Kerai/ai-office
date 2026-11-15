@@ -287,6 +287,16 @@ function IssueCard({ issue, open, onToggle, onChanged, onConfirm, onOpenJob }: {
                 <p className="st-hana-k">Cause · confidence {d.confidence}</p>
                 <p>{d.cause}</p>
                 <p className="st-caption">What shows it: {d.evidence}</p>
+                {d.checked && d.checked.length > 0 && (
+                  <details className="st-work-more">
+                    <summary>What Hana checked first ({d.checked.length}): the run, n8n&apos;s definition of the step, and the real data in the app</summary>
+                    <ul>
+                      {d.checked.map((c, i) => (
+                        <li key={i}>{c}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </div>
 
               <div className="st-hana-modes" role="tablist">

@@ -1,4 +1,4 @@
-import { maskPersonal } from "../hana/diagnose";
+import { maskPersonal } from "../mask";
 import { plainError, traceCause, type Category } from "../hana/detect";
 import type { N8nExecution, N8nWorkflowInput } from "../n8n-client";
 import { SETUP_PREFIX, type TestResult } from "../test-run";

@@ -294,6 +294,16 @@ function IssueCard({ issue, open, onToggle, onChanged, onOpenJob }: { issue: Iss
                 <p className="text-xs font-semibold uppercase tracking-wide text-muted">Cause · confidence {d.confidence}</p>
                 <p className="mt-0.5">{d.cause}</p>
                 <p className="mt-1 text-xs text-muted">What shows it: {d.evidence}</p>
+                {d.checked && d.checked.length > 0 && (
+                  <details className="mt-1 text-xs">
+                    <summary className="cursor-pointer text-muted">What Hana checked first ({d.checked.length}): the run, n8n&apos;s definition of the step, and the real data in the app</summary>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                      {d.checked.map((c, i) => (
+                        <li key={i}>{c}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </div>
 
               <div role="tablist" className="flex gap-1 text-sm">
