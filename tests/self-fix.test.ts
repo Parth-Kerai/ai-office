@@ -10,6 +10,7 @@ import { GENERATED_SECRET_STANDIN, checkHandover, renderHandoverMd, webhookUrl, 
 import { useHandoverTools } from "@/lib/handover/run";
 import { N8nError, type N8nClient, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "@/lib/n8n-client";
 import { FinishError, buildHash, describeChange, finishJob, rollbackFinish } from "@/lib/self-fix/finish";
+import { buildTested } from "@/lib/self-fix/proven";
 import { gateDecision, holdJob, isRunning, runPipeline } from "@/lib/orchestrator";
 import type { Build } from "@/lib/schemas/team";
 import { comparisonsOf, evidenceText, explainRun } from "@/lib/self-fix/explain";
@@ -1272,5 +1273,64 @@ describe("found in the review of 2026-11-15: a go that was cut off, and a testin
     expect(state).toMatchObject({ status: "passed", limitUsd: 2.5 });
     expect(m.requests.map((r) => r.tool)).toEqual(["submit_diagnosis", "submit_workflow"]);
     expect(raiseLoopLimit(db, job.id)).toBe(3.5); // and again, a dollar at a time
+  });
+});
+
+describe("fixes that did not work are not left as the job's build (found in the review of 2026-11-15)", () => {
+  it("puts the workflow back as it was before three fixes that did not make the test pass, and keeps them in Kai's history", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db);
+    const before = loadJobFiles(db, job.id).build!;
+    // Each "fix" changes the build but never the thing that is wrong.
+    const attempt = (n: number) => {
+      const b = brokenFilter();
+      b.summary = `Attempt ${n}: renamed a sticky note.`;
+      (b.workflow.nodes[4].parameters as { content: string }).content = `## Bookings, attempt ${n}`;
+      return b;
+    };
+    const m = fakeModel({ submit_diagnosis: [diagnosis(), diagnosis(), diagnosis()], submit_workflow: [attempt(1), attempt(2), attempt(3)] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(fakeOffice(() => STOPS_AT_FILTER)));
+
+    expect(state.status).toBe("stopped");
+    expect(state.summary).toContain("The workflow is back as it was before them.");
+    expect(state.ownerSteps.join(" ")).toContain("nothing unproven is pushed or packaged");
+    const after = loadJobFiles(db, job.id).build!;
+    expect(buildHash(after)).toBe(buildHash(before));
+    expect(JSON.stringify(after)).not.toContain("attempt 3");
+    // Nothing is deleted: the three attempts are runs of Kai's, and the newest run carries the build that was put back.
+    const kai = listRuns(db, job.id).filter((r) => r.agent_id === "kai");
+    // (each attempt is there twice: Kai's fix, and his check of it, which carries the build too)
+    expect(kai.filter((r) => /attempt \d/.test(r.output_json ?? "")).length).toBeGreaterThanOrEqual(3);
+    expect(kai[0].output_json).not.toMatch(/attempt \d/);
+    expect(kai[0].summary).toContain("did not make it pass, so the workflow is back as it was before them");
+    // Rosa's test plan is untouched by it.
+    expect(loadJobFiles(db, job.id).qa!.payloads[0].fileName).toBe("happy-path.json");
+    expect(buildTested(db, job.id)).toBe("not_passed");
+  });
+
+  it("puts it back when Kai's fix does not pass the automatic checks, and leaves a fix that made the test pass in place", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db);
+    const before = loadJobFiles(db, job.id).build!;
+    const invalid = brokenFilter();
+    // A fix that calls an AI model with a plain HTTP Request: Rosa's automatic checks never let that through (the owner's rule).
+    Object.assign(invalid.workflow.nodes[3], {
+      type: "n8n-nodes-base.httpRequest", typeVersion: 4.2, credentials: undefined,
+      parameters: { method: "POST", url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", authentication: "genericCredentialType", genericAuthType: "httpHeaderAuth" },
+    });
+    const state = await runSelfFix(db, job.id, fakeModel({ submit_diagnosis: [diagnosis()], submit_workflow: [invalid] }).streamer, deps(fakeOffice(() => STOPS_AT_FILTER)));
+    expect(state.status).toBe("failed");
+    expect(state.summary).toContain("did not pass the automatic checks");
+    expect(state.ownerSteps[0]).toContain("The workflow in the office is back as it was before that fix.");
+    expect(buildHash(loadJobFiles(db, job.id).build!)).toBe(buildHash(before));
+
+    // A fix that worked stays: it is the build the tests passed on.
+    const db2 = openDb(":memory:");
+    const job2 = doneJob(db2);
+    const office = fakeOffice((_n, wf) => (JSON.stringify(wf.nodes).includes("REPLACE_WITH_EVENT_SLUG") ? STOPS_AT_FILTER : ALL_RAN));
+    const passed = await runSelfFix(db2, job2.id, fakeModel({ submit_diagnosis: [diagnosis()], submit_workflow: [goodBuild()] }).streamer, deps(office));
+    expect(passed.status).toBe("passed");
+    expect(JSON.stringify(loadJobFiles(db2, job2.id).build)).toContain("discovery-call");
+    expect(buildTested(db2, job2.id)).toBe("passed");
   });
 });

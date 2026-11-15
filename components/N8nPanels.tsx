@@ -28,10 +28,13 @@ export function PushPanel({ jobId, live, onChanged }: { jobId: string; live: Job
 
   const push = async () => {
     if (live.n8n && !window.confirm("This job was already pushed. Push again? It creates a second copy in n8n.")) return;
+    // A build that did not pass its tests is only pushed after a second question.
+    const untested = live.tested === "not_passed";
+    if (untested && !window.confirm("This build has not passed its tests: the last “Test and fix” did not end with every test passing, or the build changed afterwards.\n\nPush it to n8n anyway? It is created switched off.")) return;
     setBusy(true);
     setError(null);
     try {
-      await post(`/api/jobs/${jobId}/push`);
+      await post(`/api/jobs/${jobId}/push`, untested ? { untested: true } : undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -48,6 +51,7 @@ export function PushPanel({ jobId, live, onChanged }: { jobId: string; live: Job
           {busy ? "Pushing…" : live.n8n ? "Push again" : "Push to my n8n"}
         </button>
       </div>
+      {live.tested === "not_passed" && <p className="mt-1 text-xs text-warn">⚠️ This build has not passed its tests. Run “Test and fix” in Rosa&apos;s panel first.</p>}
       {live.n8n ? (
         <div className="mt-2 space-y-1">
           <p>

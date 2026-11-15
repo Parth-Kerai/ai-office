@@ -239,6 +239,7 @@ export function JobBar({ job, live, liveMessage, panelAgent, onChanged, onOpenAg
       <div className="st-jobbar-row">
         <p>
           <strong className="st-jobbar-ok">✓ Job done.</strong> <span className="st-jobbar-dim">Package saved in</span> <code title={need.folder}>{need.folder}</code>
+          {live?.tested === "not_passed" && <span className="st-jobbar-bad"> The build in this package has not passed its tests: run “Test and fix” first.</span>}
         </p>
         <span className="st-jobbar-btns">
           <a className="st-btn st-btn-primary" href={`${base}/package`} download>
@@ -315,11 +316,13 @@ function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: 
   const [error, setError] = useState<string | null>(null);
   if (!live.hasBuild) return null;
 
+  // A build that did not pass its tests is only pushed after a second question.
+  const untested = live.tested === "not_passed";
   const push = async () => {
     setBusy(true);
     setError(null);
     try {
-      await post(`/api/jobs/${jobId}/push`);
+      await post(`/api/jobs/${jobId}/push`, untested ? { untested: true } : undefined);
     } catch (err) {
       setError(say(err));
     } finally {
@@ -328,8 +331,12 @@ function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: 
     }
   };
   const ask = () => {
-    if (live.n8n) onConfirm({ title: "Push again?", body: "This job was already pushed. Pushing again creates a second copy in your n8n. It stays switched off.", yes: "Push again", onYes: push });
-    else push();
+    const anyway = () =>
+      untested
+        ? onConfirm({ title: "Push a build that has not passed its tests?", body: "The last “Test and fix” did not end with every test passing, or the build changed afterwards. Push it to n8n anyway? It is created switched off.", yes: "Push anyway", danger: true, onYes: push })
+        : push();
+    if (live.n8n) onConfirm({ title: "Push again?", body: "This job was already pushed. Pushing again creates a second copy in your n8n. It stays switched off.", yes: "Push again", onYes: anyway });
+    else anyway();
   };
 
   return (
@@ -341,6 +348,7 @@ function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: 
         </button>
       }
     >
+      {untested && <p className="st-work-error">⚠️ This build has not passed its tests. Run “Test and fix” in Rosa&apos;s panel first.</p>}
       {live.n8n ? (
         <>
           <p>

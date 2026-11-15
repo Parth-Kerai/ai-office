@@ -46,6 +46,8 @@ export interface LiveJob {
   };
   /** The finish line: the tested build in the real workflow (or why not yet), and the go-live list. */
   finish?: null | FinishState;
+  /** Is the job's build the one its tests passed on? "not_passed": Push asks first, and the bar says so. */
+  tested?: "passed" | "not_passed" | "never";
   /** "Fix or change this job": the owner's last change request and where it stands. */
   change?: null | { note: string; at: string; status: "rebuilding" | "testing" | "rebuild_failed" | "needs_answers" | "failed"; summary: string };
 }

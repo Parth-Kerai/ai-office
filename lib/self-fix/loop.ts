@@ -21,6 +21,7 @@ import {
 import { validateWorkflows } from "../validator";
 import { evidenceText, explainRun, traceToCause, type RunEvidence } from "./explain";
 import { buildHash } from "./finish";
+import { putBack, snapshot, type Snapshot } from "./proven";
 
 /**
  * The self-fix loop (the owner's request of 2026-11-15). For a finished job:
@@ -737,6 +738,17 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     }
 
     const fixes = new Map<string, number>();
+    /** The job's build as it was before the first fix of each test: what it goes back to when those fixes turn out not to work. */
+    const beforeFixes = new Map<string, Snapshot>();
+    /** Puts the build back as it was before the fixes of one test. The test plan stays: Rosa may have written the sample data again since. */
+    const backToBefore = (test: string, why: string): boolean => {
+      const before = beforeFixes.get(test);
+      try {
+        return before ? putBack(db, jobId, { ...before, qa: null }, why) : false;
+      } catch {
+        return false;
+      }
+    };
     const pending: Array<{ evidence: RunEvidence; diagnosis: Diagnosis; test: string }> = [];
     let runs = 0;
     let index = 0;
@@ -848,7 +860,10 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       if (done >= MAX_FIX_TRIES) {
         state.ownerSteps = [`The test "${t.name}" still does not pass after ${MAX_FIX_TRIES} fixes. The last run shows: ${evidenceText(evidence).split("\n")[0]}`, `Open the [TEST] workflow in n8n and look at run ${result.executionId} under "Executions", or give Kai your own instruction and rebuild.`];
         cant("fixes_exhausted", evidence.stepType);
-        return end("stopped", `Stopped: "${t.name}" still fails after ${MAX_FIX_TRIES} fixes. Everything that was tried is listed below.`);
+        // Three attempts that did not work are not left as the job's build: Push and the package would carry them.
+        const restored = backToBefore(t.name, `${MAX_FIX_TRIES} fixes for the test "${t.name}" did not make it pass, so the workflow is back as it was before them.`);
+        if (restored) state.ownerSteps.push("The workflow in the office is back as it was before those fixes, so nothing unproven is pushed or packaged. The three attempts are in Kai's history.");
+        return end("stopped", `Stopped: "${t.name}" still fails after ${MAX_FIX_TRIES} fixes.${restored ? " The workflow is back as it was before them." : ""} Everything that was tried is listed below.`);
       }
       const noMoney = over();
       if (noMoney) return end("paused", `${noMoney} The test "${t.name}" still fails: ${result.message}`);
@@ -920,6 +935,10 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       // ---- Kai fixes the original build ----
       const noMoneyForKai = over();
       if (noMoneyForKai) return end("paused", `${noMoneyForKai} Rosa found the cause of "${t.name}", but Kai has not fixed it: ${d.cause}`);
+      if (done === 0 && !beforeFixes.has(t.name)) {
+        const now = snapshot(db, jobId);
+        if (now) beforeFixes.set(t.name, now);
+      }
       fixes.set(t.name, done + 1);
       const repair: InputExtra["repair"] = {
         // Kai gets the same facts as Rosa, with the real lists and the step's definition: he never has to guess a name or a setting.
@@ -941,7 +960,8 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       const validation = validateWorkflows({ workflow: after.workflow, errorWorkflow: after.errorWorkflow }, loadCatalog());
       if (!validation.ok) {
         const bad = validation.checks.filter((c) => !c.passed).map((c) => c.label).join("; ");
-        state.ownerSteps = [`Kai's fix did not pass the office's automatic checks (${bad}), so it was not sent to n8n. Rebuild the job, or give Kai an instruction.`];
+        const restored = backToBefore(t.name, `Kai's fix for the test "${t.name}" did not pass the automatic checks, so the workflow is back as it was before it.`);
+        state.ownerSteps = [`Kai's fix did not pass the office's automatic checks (${bad}), so it was not sent to n8n.${restored ? " The workflow in the office is back as it was before that fix." : ""} Give Kai an instruction with “Fix or change this job”, or press “Test and fix” again.`];
         return end("failed", `Kai's fix for "${t.name}" did not pass the automatic checks: ${bad}`, "kai");
       }
       entry.fix = after.summary;

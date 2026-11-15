@@ -9,7 +9,10 @@ import { CHANGE_HELP, changeLine } from "@/lib/job-tools";
 import { pushJobToN8n } from "@/lib/n8n-jobs";
 import { createN8nClient } from "@/lib/n8n-client";
 import { gateDecision, holdJob, isRunning, runPipeline } from "@/lib/orchestrator";
+import { loadJobFiles } from "@/lib/agents/team";
 import { ChangeError, startChange, type ChangeDeps } from "@/lib/self-fix/change";
+import { buildHash } from "@/lib/self-fix/finish";
+import { buildTested } from "@/lib/self-fix/proven";
 import { SAMPLE_ARCHITECTURE, SAMPLE_BRIEF, SAMPLE_BUILD, SAMPLE_DOCS, SAMPLE_PROPOSAL, SAMPLE_QA_FAIL, SAMPLE_QA_PASS, SAMPLE_REQUIREMENTS, SAMPLE_SECURITY, SAMPLE_WORKFLOW } from "./fixtures";
 
 /**
@@ -228,5 +231,94 @@ describe("Push again: the first copy stays on the job's record", () => {
     expect(flow.n8n!.workflowId).toBe("wf2");
     expect(flow.earlierPushes).toMatchObject([{ workflowId: "wf1", errorWorkflowId: null }]);
     expect(officeRecord(flow)).toEqual([{ id: "wf2", kind: "workflow" }, { id: "wf1", kind: "earlier" }]);
+  });
+});
+
+describe("a change that fails is not left as the job's build (found in the review of 2026-11-15)", () => {
+  const src = (file: string) => fs.readFileSync(path.join(process.cwd(), file), "utf8");
+
+  it("puts the workflow, the test plan and the notes back as they were when the change does not pass Rosa's review", async () => {
+    const db = openDb(":memory:");
+    const { job, client } = await finishedJob(db);
+    setFlow(db, job.id, { ...getFlow(db, job.id), ...ANSWERED });
+    const before = loadJobFiles(db, job.id);
+    const dir = path.join(tmp, client.slug, job.id);
+    const m = fakeModel({ submit_workflow: [1, 2, 3].map(() => out("submit_workflow", build(CHANGED))), submit_qa: [1, 2, 3].map(() => out("submit_qa", SAMPLE_QA_FAIL)) });
+    const end = await startChange(db, job.id, m.streamer, NOTE, deps().d);
+
+    expect(end.status).toBe("rebuild_failed");
+    expect(end.summary).toContain("The workflow is back as it was before your change.");
+    // The job's build is the one from before, in the office and in the folder that becomes the package.
+    const after = loadJobFiles(db, job.id);
+    expect(after.build!.workflow).toEqual(before.build!.workflow);
+    expect(JSON.stringify(after.build)).not.toContain("$json.phone");
+    expect(fs.readFileSync(path.join(dir, "workflow.json"), "utf8")).not.toContain("$json.phone");
+    // Rosa's test plan is the one that passed, not the failed review.
+    expect(after.qa).toEqual(before.qa);
+    expect(after.qa!.issues.some((i) => i.severity === "major")).toBe(false);
+    // The note of the change that did not happen is not carried into later builds.
+    expect(getFlow(db, job.id).notes.kai ?? []).toEqual([]);
+    expect(getFlow(db, job.id).notes.rosa ?? []).toEqual([]);
+    // Nothing is deleted: the three attempts are still in Kai's history, and the log says what was done.
+    const kaiRuns = listRuns(db, job.id).filter((r) => r.agent_id === "kai");
+    // (each attempt is there twice: Kai's build, and his check of it, which carries the build too)
+    expect(kaiRuns.filter((r) => (r.output_json ?? "").includes("$json.phone")).length).toBeGreaterThanOrEqual(3);
+    expect(kaiRuns[0].output_json).not.toContain("$json.phone");
+    expect(kaiRuns[0].summary).toBe("The change you asked for did not pass Rosa's review, so the workflow is back as it was before it.");
+    expect(listEvents(db, job.id).some((e) => e.type === "restore")).toBe(true);
+    expect(getJob(db, job.id)).toMatchObject({ stage: "done", status: "done" });
+  });
+
+  it("also puts it back when the change stops in the middle, and leaves a change that passed review alone", async () => {
+    const db = openDb(":memory:");
+    const { job } = await finishedJob(db);
+    setFlow(db, job.id, { ...getFlow(db, job.id), ...ANSWERED });
+    const before = loadJobFiles(db, job.id).build!;
+    // Kai builds, then the AI service fails before Rosa has reviewed anything.
+    const m = fakeModel({ submit_workflow: [out("submit_workflow", build(CHANGED))] });
+    const end = await startChange(db, job.id, m.streamer, NOTE, deps().d);
+    expect(end.status).toBe("rebuild_failed");
+    expect(loadJobFiles(db, job.id).build!.workflow).toEqual(before.workflow);
+
+    // A change that passed review stays, whatever the tests do afterwards (the tests have their own rules).
+    const ok = fakeModel({ submit_workflow: [out("submit_workflow", build(CHANGED))], submit_qa: [out("submit_qa", SAMPLE_QA_PASS)] });
+    const good = await startChange(db, job.id, ok.streamer, NOTE, deps({ test: async () => { throw new Error("n8n did not answer"); } }).d);
+    expect(good.status).toBe("failed");
+    expect(good.summary).toBe("n8n did not answer");
+    expect(JSON.stringify(loadJobFiles(db, job.id).build)).toContain("$json.phone");
+  });
+
+  it("knows whether the job's build is the one its tests passed on, and Push asks first when it is not", async () => {
+    const db = openDb(":memory:");
+    const { job } = await finishedJob(db);
+    // Never tested by the office: Push works as it always did.
+    expect(buildTested(db, job.id)).toBe("never");
+    const flow = getFlow(db, job.id);
+    const going = { startedAt: "x", finishedAt: "x", spentUsd: 0, limitUsd: 1.5, now: "", tries: [], ownerSteps: [], notTested: [], summary: "" };
+    setFlow(db, job.id, { ...flow, selfFix: { ...going, status: "passed", passedBuild: buildHash(loadJobFiles(db, job.id).build!) } });
+    expect(buildTested(db, job.id)).toBe("passed");
+    setFlow(db, job.id, { ...flow, selfFix: { ...going, status: "stopped" } });
+    expect(buildTested(db, job.id)).toBe("not_passed");
+    // Passed, but the build changed afterwards.
+    setFlow(db, job.id, { ...flow, selfFix: { ...going, status: "passed", passedBuild: "another build" } });
+    expect(buildTested(db, job.id)).toBe("not_passed");
+    // A change that never reached the tests.
+    setFlow(db, job.id, { ...flow, change: { note: NOTE, at: "x", status: "needs_answers", summary: "" } });
+    expect(buildTested(db, job.id)).toBe("not_passed");
+
+    // The server refuses such a push unless the owner said "anyway"; both offices ask, and send that word only then.
+    const route = src("app/api/jobs/[id]/push/route.ts");
+    expect(route).toContain('if (buildTested(db, id) === "not_passed" && body?.untested !== true)');
+    expect(route.indexOf("buildTested(db, id)")).toBeLessThan(route.indexOf("pushJobToN8n(db, id"));
+    for (const file of ["components/N8nPanels.tsx", "components/studio/Work.tsx"]) {
+      const card = src(file);
+      expect(card, file).toContain('const untested = live.tested === "not_passed";');
+      expect(card, file).toContain("post(`/api/jobs/${jobId}/push`, untested ? { untested: true } : undefined)");
+      expect(card, file).toContain("This build has not passed its tests.");
+    }
+    expect(src("components/N8nPanels.tsx")).toContain("if (untested && !window.confirm(");
+    expect(src("components/studio/Work.tsx")).toContain('yes: "Push anyway", danger: true, onYes: push');
+    // The bar under a finished job says it too, where the package is downloaded.
+    for (const file of ["components/TeamBar.tsx", "components/studio/Work.tsx"]) expect(src(file), file).toContain("The build in this package has not passed its tests");
   });
 });

@@ -49,6 +49,8 @@ export interface JobLive {
   };
   /** "Fix or change this job": the owner's last change request and where it stands. */
   change?: null | ChangeState;
+  /** Is the job's build the one its tests passed on? "not_passed": Push asks first, and the bar says so. */
+  tested?: "passed" | "not_passed" | "never";
   payloads: Array<{ fileName: string; description: string }>;
   ownerEmailSet: boolean;
   testSheetSet: boolean;
@@ -238,6 +240,7 @@ export function TeamBar({
       <>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <span className="font-medium text-ok">✓ Job done.</span>
+        {live.tested === "not_passed" && <span className="text-xs text-warn">The build in this package has not passed its tests: run “Test and fix” first.</span>}
         <span className="text-muted">Package saved in</span>
         <code className="max-w-full truncate rounded bg-paper px-1.5 py-0.5 text-xs" title={live.folder}>
           {live.folder}

@@ -7,6 +7,7 @@ import { holdJob, publish } from "../orchestrator";
 import { rebuildWorkflow } from "../rebuild";
 import { finishJob } from "./finish";
 import { needsAnswers, prepareAsk, runSelfFix, type SelfFixDeps } from "./loop";
+import { putBack, snapshot } from "./proven";
 
 /**
  * "Fix or change this job" (the owner's request of 2026-11-15): the owner
@@ -67,6 +68,16 @@ export function startChange(db: DB, jobId: string, streamer: ModelStreamer, rawN
   const release = holdJob(jobId);
   if (!release) throw new ChangeError("The team is still working on this job.");
 
+  // What the job goes back to if the change does not pass Rosa's review: its build, its test plan and its notes.
+  const before = snapshot(db, jobId);
+  let reviewed = false;
+  const backAsItWas = (): boolean => {
+    try {
+      return before ? putBack(db, jobId, before, "The change you asked for did not pass Rosa's review, so the workflow is back as it was before it.") : false;
+    } catch {
+      return false;
+    }
+  };
   const at = new Date().toISOString();
   const set = (status: ChangeState["status"], summary: string): ChangeState => patch(db, jobId, (f) => { f.change = { note, at, status, summary }; }).change!;
   const pub = (e: OfficeEvent) => publish(jobId, e);
@@ -90,9 +101,12 @@ export function startChange(db: DB, jobId: string, streamer: ModelStreamer, rawN
         },
       });
       if (!r.ok) {
-        pub({ type: "job", message: "The change did not pass Rosa's review. No test was run." });
-        return set("rebuild_failed", r.summary);
+        // A build Rosa rejected is not left as the job's build: Push and the package would carry it.
+        const restored = backAsItWas();
+        pub({ type: "job", message: `The change did not pass Rosa's review. No test was run.${restored ? " The workflow is back as it was before." : ""}` });
+        return set("rebuild_failed", `${r.summary}${restored ? " The workflow is back as it was before your change." : ""}`);
       }
+      reviewed = true;
 
       // The once-per-job test questions were asked about the old build. A new step that writes into a real place, or a
       // new kind of message step, was never covered by the owner's answers: it is asked, never assumed.
@@ -113,8 +127,10 @@ export function startChange(db: DB, jobId: string, streamer: ModelStreamer, rawN
       return getFlow(db, jobId).change!;
     } catch (err) {
       const why = err instanceof Error ? err.message : "error";
+      // Stopped in the middle of the rebuild: whatever Kai had made so far was never reviewed.
+      const restored = !reviewed && backAsItWas();
       pub({ type: "job", message: `The change stopped: ${why}` });
-      return set("failed", why);
+      return set("failed", `${why}${restored ? " The workflow is back as it was before your change." : ""}`);
     } finally {
       free();
     }

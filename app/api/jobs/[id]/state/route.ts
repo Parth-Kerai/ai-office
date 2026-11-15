@@ -8,6 +8,7 @@ import type { N8nWorkflowInput } from "@/lib/n8n-client";
 import { TestRunError, testTrigger } from "@/lib/test-run";
 import { isRunning } from "@/lib/orchestrator";
 import { recoverInterruptedGo } from "@/lib/self-fix/loop";
+import { buildTested } from "@/lib/self-fix/proven";
 import { projectsRoot } from "@/lib/project-files";
 import path from "node:path";
 
@@ -47,6 +48,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     finish: flow.finish ?? null,
     // "Fix or change this job": the owner's last change request and where it stands.
     change: flow.change ?? null,
+    // Is the job's build the one its tests passed on? Push asks first when it is not.
+    tested: buildTested(db, id),
     testable,
     payloads: (files.qa?.payloads ?? []).map((p) => ({ fileName: p.fileName, description: p.description })),
     ownerEmailSet: keyStatus(process.env).OWNER_TEST_EMAIL,
