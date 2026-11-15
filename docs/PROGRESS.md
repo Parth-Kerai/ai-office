@@ -480,6 +480,41 @@ The owner's words: "Stop the dev server, run a production build, then restart th
 - The built app was stopped and the dev server started again. 532 tests pass; typecheck clean.
 - Not merged. Still the owner's to decide: making the 3D office the default, and the merge into `main`.
 
+## Self-fix (branch `self-fix`, on top of `3d-office`; tag `before-self-fix` at 0c54040)
+Asked for by the owner on 2026-11-15: the office should build, test, debug and finish any n8n automation the way an expert would. BrightPath was the example of what went wrong.
+
+**The owner's six points**: (1) before handover Kai checks every step: no unfilled values, the correct real login and login type per step, no step switched off without a readable reason, every ID, name, field and setting really exists (looked up through the app, never guessed); (2) a self-fix loop: Rosa opens the real n8n run and names the exact step, what it received, what it compared or sent and the exact error; Kai fixes the original build and updates the current [TEST] copy in place; Rosa reruns; up to 3 tries, then stop and show what was tried, the real cause and what the owner must do; (3) when a fix needs a human (sign-in, account or workspace choice, password, payment, permissions) the office stops and gives the exact clicks; (4) finish line: the same fixes go into the real workflow, plus a short go-live list; (5) every cause and fix becomes a general lesson for Hana, read by Kai and Rosa before every build and debug; (6) each step is shown live in the 2D and the 3D office, with a cost limit on the loop.
+
+**The owner's rules**: plan first; only Kai, Rosa and Hana change, every other agent stays exactly as it is; all tests keep passing; never switch on or publish a live workflow without asking; no merge without asking.
+
+**The owner's answers to the plan (2026-11-15)**:
+- Yes to the n8n MCP access token in `.env` (`N8N_MCP_TOKEN`).
+- Tests may write clearly fake records marked [TEST] into the real place. Ask once per job.
+- Message steps: ask once per job for a test channel. Without one they stay off and are reported as "not tested".
+- The loop's own cost limit: US$1.50 per job (inside the job's cap).
+- Yes to: changing the shared files Kai's and Rosa's work lives in; new addresses in the app for the loop; two narrow n8n updates (a switched-off [TEST] copy; the job's own pushed workflow at the finish line); asking first when the real workflow is already switched on; pushing the real workflow with the owner's logins attached. Always a backup before any change to a real workflow.
+- Steps: 0 connection check, 1 Kai's check of every step, 2 Rosa reads the run and the self-fix loop, 3 finish line, 4 lessons, 5 live view (2D and 3D), 6 BrightPath again as the proof. Stop after each.
+
+**What BrightPath showed** (job 9a543378, read from the office's database and Hana's cards; nothing was changed):
+- Three unfilled values: the Notion database ID, the Cal.com event slug, the secret token.
+- The office had no definition for the Notion step, so Kai guessed `databaseId`; n8n refused the run with `Parameter "Data Source" is required`.
+- Made-up login names ("Notion (client)", "Slack (client)") although the plan named the owner's "Notion account" and "Slack account". Kai also chose the login type `slackApi`; the owner's Slack login is `slackOAuth2Api`.
+- The [TEST] copy switched off all four Slack steps, yet Rosa's happy path required "Post New Lead" to run: the test could never pass.
+- The run stopped at the filter "Only Discovery Calls"; Rosa listed the steps that did not run, not what the filter compared.
+- Later Slack answered `channel_not_found`.
+- The owner uploaded the copy four times and clicked Execute for every try (12 failed or unheard tests in 45 minutes).
+
+### Step 0: connection check (2026-11-15, built; the office's own check waits for the owner's token)
+- **New**: `lib/n8n-mcp.ts` (the office's line to n8n's "Instance-level MCP" address, `<N8N_BASE_URL>/mcp-server/http`, bearer token `N8N_MCP_TOKEN`), `scripts/check-mcp.ts` (`npm run check:mcp`), `tests/n8n-mcp.test.ts` (15 tests). `.env.example` and README gained the token line and the command. No agent, no pipeline file, no screen was changed.
+- **Safety in the file**: only six of n8n's tools can be called (`search_nodes`, `get_node_types`, `validate_node_config`, `list_credentials`, `explore_node_resources`, `execute_workflow`); any other name is refused before a request is sent (tested with publish, update, archive, create and restore). `execute_workflow` is only sent as a manual run, and `startTestRun` first reads the workflow and refuses unless its name starts with [TEST] and it is switched off. The token is never in a message or an error (tested). 30-second timeout.
+- **Checked on 2026-11-15, read-only, through Claude Code's own n8n connector** (the same n8n service the office will call; this proves what n8n can do, not yet that the office reaches it):
+  - Saved logins: 13, among them "Notion account" (`notionApi`), "Slack account" (`slackOAuth2Api`), "Cal account" (`calApi`).
+  - Step definitions: the Notion "create a page" definition names the chooser `dataSourceId` with the lookup `getDataSources`, and the login types the step accepts (`notionApi`, `notionOAuth2Api`). The Slack definition names `channelId` with `getChannels` and the login types `slackApi`, `slackOAuth2Api`.
+  - Real lookups work: Slack channels (3, `all-new-leads` exists), Notion data sources ("Leads" with its ID), and the fields of "Leads" with their types (Booking ID, Call time, Company, Email, Name, Status as a select).
+  - **n8n's step check is weaker than the plan assumed.** It refuses a missing required text, a wrong choice and an unknown operation. It accepted Kai's Notion step as built: it does not notice an empty chooser (`dataSourceId` is optional in n8n's own description) or a setting name the step does not have (`databaseId`). So step 1 cannot rely on it alone: the office compares each step with its definition itself (every chooser that has a lookup must be filled and found; setting names the definition does not list are reported).
+- **Tests**: 547 pass (15 new). Typecheck clean.
+- **Not checked yet**: the office's own connection with the owner's token (`npm run check:mcp`), in particular whether n8n accepts this client's way of speaking MCP; and part 6, starting a [TEST] run by itself (`npm run check:mcp -- --run-test`, which creates and deletes one throwaway [TEST] workflow: needs the owner's yes). Why `all-new-leads` exists but the run said `channel_not_found` is not known yet.
+
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
@@ -490,3 +525,5 @@ The office is empty again (clean-up of 2026-11-14) and ready for a new job.
 Nothing is open in the 2D office.
 
 3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
+
+Self-fix (branch `self-fix`): step 0 is built. Waiting for the owner to add `N8N_MCP_TOKEN` to `.env`, then `npm run check:mcp`, and a yes or no for the throwaway [TEST] run. After that the owner decides about step 1.

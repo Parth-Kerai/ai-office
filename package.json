@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "check:keys": "tsx scripts/check-keys.ts",
+    "check:mcp": "tsx scripts/check-mcp.ts",
     "smoke:maya": "tsx scripts/smoke-maya.ts",
     "smoke:pipeline": "tsx scripts/smoke-pipeline.ts",
     "n8n:openapi": "tsx scripts/n8n-openapi.ts",

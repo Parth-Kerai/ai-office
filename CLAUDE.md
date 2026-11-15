@@ -84,6 +84,15 @@ The owner's plan is `docs/SPEC-3D.md`; progress is in `docs/PROGRESS.md` ("3D of
 - To look at the 3D office with real-looking data without touching the real office: stop the app, start a test-only copy with `DB_PATH` set to a scratch copy of a backup database (`next dev` refuses a second copy in the same folder), answer every non-GET request inside the browser, and start the normal app again afterwards. Never send a real message or press a real approval for a test without the owner's yes: they cost money or start paid work. The n8n buttons (Push, [TEST] copy, Send) create things in the owner's n8n: a yes for a paid test job is not a yes for those.
 - Check any visual change with screenshots of `/preview/office` (settings can be given in the address: `?time=22.5&season=winter&mood=done&view=maya&still`; sample data with `&moment=building` or `&replay=14` for the sample job from second 14), not only with the typecheck.
 
+## Self-fix (branch `self-fix` only, on top of `3d-office`; tag `before-self-fix`)
+The owner's request of 2026-11-15, the six points, the owner's answers and the steps (0 to 6, stop after each) are in `docs/PROGRESS.md` ("Self-fix"). The owner's rules:
+- Only Kai, Rosa and Hana change. Maya, Arjun, Lena, Omar, Priya, Leo and Sam keep their prompts, schemas, outputs and order. The shared files Kai's and Rosa's work lives in may change for them only.
+- Never switch on or publish a live workflow without asking. A backup before any change to a real workflow. No merge without asking.
+- Tests may write clearly fake records marked [TEST] into the real place, asked once per job. Message steps run only to a test channel the owner names for that job; without one they stay off and are reported as "not tested".
+- The self-fix loop has its own cost limit, US$1.50 per job, inside the job's cap.
+- `lib/n8n-mcp.ts` is the office's line to n8n's Instance-level MCP address (`N8N_MCP_TOKEN` in `.env`; check with `npm run check:mcp`). It may only call the tools in `MCP_TOOLS`: reads, n8n's step check, and `execute_workflow` as a manual run. Never add a tool that publishes, updates, creates, archives or deletes. A run is only started through `startTestRun`, which refuses a workflow that is not a switched-off `[TEST]` copy.
+- n8n's step check (`validate_node_config`) does not notice an empty chooser or a setting name the step does not have (seen 2026-11-15 with the Notion step). Compare each step with its definition from `get_node_types` as well.
+
 ## Workflow with the user
 - Build in phases (S, 1–6). After each phase: run tests, start the app, tell the user exactly how to try it, commit to git (`Phase N: <summary>`, never `.env`), then wait for "next".
 - Job output goes to `/projects/<client-slug>/<job-id>/` (gitignored).

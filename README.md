@@ -69,6 +69,7 @@ node --version
    | `ANTHROPIC_API_KEY=` | console.anthropic.com → API Keys. Add credit under Billing and set a monthly limit. |
    | `N8N_BASE_URL=` | Your n8n address, for example `https://yourname.app.n8n.cloud` |
    | `N8N_API_KEY=` | In n8n: Settings → n8n API → Create an API key |
+   | `N8N_MCP_TOKEN=` | In n8n: Settings → Instance-level MCP → Enable MCP access (once) → Connect → the "API key" tab → copy the token (n8n shows it in full only once). Used by the self-fix work (branch `self-fix`): real lookups, step checks and [TEST] runs without clicking. Check it with `npm run check:mcp`. |
    | `OWNER_TEST_EMAIL=` | Your own email. Test runs only ever send email to this address. |
    | `TEST_SHEET_ID=` | The long code in the address of a Google Sheet you keep for tests. Each job gets its own tab in it, created for you. |
    | `OPENAI_API_KEY=` | Optional. Not used yet. |
@@ -215,6 +216,7 @@ n8n hosting and any apps the workflow uses are separate.
 | --- | --- |
 | `npm run dev` | Start the app at http://127.0.0.1:3000 |
 | `npm run check:keys` | Test the keys in `.env` without showing them |
+| `npm run check:mcp` | Test the office's connection to n8n's MCP access (free, reads only). Add `-- --run-test` to also start one throwaway [TEST] run; that creates and deletes one [TEST] workflow in your n8n |
 | `npm test` | Run the automated tests |
 | `npm run typecheck` | Check the code for type errors |
 | `npm run build` | Build the app for `npm start` |
