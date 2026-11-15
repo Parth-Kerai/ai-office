@@ -421,6 +421,17 @@ export interface JobFlowState {
   questionsAsked: Record<string, number>;
   /** Last failure, shown with a Resume button. */
   error: null | { agentId: string; message: string };
+  /**
+   * Kai's check of every step (lib/handover). `pending`: Kai has built and the check has not finished yet.
+   * `passes`: how often Kai was sent back to fill in what the check found. The rest is the last finished check.
+   */
+  handover?: {
+    pending: boolean; passes: number;
+    checkedAt?: string; live?: boolean; steps?: number;
+    /** The owner's "You must do this" list: one plain-English step each. */
+    owner?: string[];
+    changed?: string[]; confirmed?: number; notChecked?: string[];
+  };
   /** Set after "Push to my n8n". The workflows are always created inactive. */
   n8n?: { workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string };
   /** Set after the [TEST] copy is uploaded; holds per-test pass/fail. */

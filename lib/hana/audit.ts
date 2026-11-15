@@ -124,14 +124,23 @@ function placeholderOf(v: string): string | null {
   return SHOUTED.exec(text)?.[0] ?? HINTED.exec(text)?.[0] ?? null;
 }
 
-/** Fields of a step that still hold a stand-in value, or a chooser that was left empty. */
-export function placeholdersIn(node: Node): string[] {
-  const hits = new Map<string, string>();
+/** Is this text a stand-in for a real value ("REPLACE_WITH_SHEET_ID", "YOUR_API_KEY", an ID copied from documentation)? Returns the stand-in, or null. */
+export function standInValue(text: string): string | null {
+  return placeholderOf(text);
+}
+
+/**
+ * Fields of a step that still hold a stand-in value, or a chooser that was
+ * left empty: where the field is, and what was found there ("nothing chosen"
+ * or "empty" when there is no value at all).
+ */
+export function placeholderFields(node: Node): Array<{ path: string; found: string; empty: boolean }> {
+  const hits = new Map<string, { path: string; found: string; empty: boolean }>();
   const walk = (v: unknown, path: string, depth: number) => {
     if (depth > 8) return;
     if (typeof v === "string") {
       const found = placeholderOf(v);
-      if (found) hits.set(path, `${path} ("${found.slice(0, 60)}")`);
+      if (found) hits.set(path, { path, found: found.slice(0, 60), empty: false });
     } else if (Array.isArray(v)) {
       v.slice(0, 50).forEach((x, i) => walk(x, `${path}[${i}]`, depth + 1));
     } else if (v && typeof v === "object") {
@@ -139,8 +148,8 @@ export function placeholdersIn(node: Node): string[] {
       if (o.__rl === true) {
         // n8n's chooser for a sheet, a channel, a database, a record...
         const named = typeof o.cachedResultName === "string" ? placeholderOf(o.cachedResultName) : null;
-        if (named) hits.set(path, `${path} ("${named.slice(0, 60)}")`);
-        else if (o.value === "" || o.value == null) hits.set(path, `${path} (nothing chosen)`);
+        if (named) hits.set(path, { path, found: named.slice(0, 60), empty: false });
+        else if (o.value === "" || o.value == null) hits.set(path, { path, found: "nothing chosen", empty: true });
         else if (typeof o.value === "string") walk(o.value, path, depth + 1);
         return;
       }
@@ -148,8 +157,13 @@ export function placeholdersIn(node: Node): string[] {
     }
   };
   walk(node.parameters ?? {}, "", 0);
-  if (typeOf(node) === HTTP && String(node.parameters?.url ?? "").trim() === "") hits.set("url", "url (empty)");
+  if (typeOf(node) === HTTP && String(node.parameters?.url ?? "").trim() === "") hits.set("url", { path: "url", found: "empty", empty: true });
   return [...hits.values()];
+}
+
+/** The same fields as text for a card: `databaseId ("REPLACE_WITH_ID")`, `sheetName (nothing chosen)`. */
+export function placeholdersIn(node: Node): string[] {
+  return placeholderFields(node).map((f) => (f.empty ? `${f.path} (${f.found})` : `${f.path} ("${f.found}")`));
 }
 
 // ---------- schedules ----------

@@ -21,6 +21,7 @@ export default function SettingsPage() {
         keys={{
           ANTHROPIC_API_KEY: status.ANTHROPIC_API_KEY,
           N8N_API_KEY: status.N8N_API_KEY,
+          N8N_MCP_TOKEN: status.N8N_MCP_TOKEN,
           OPENAI_API_KEY: status.OPENAI_API_KEY,
         }}
         n8nBaseUrl={status.N8N_BASE_URL}

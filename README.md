@@ -30,7 +30,8 @@ Each job is saved in `projects\<client>\<job-id>\`:
 | `requirements.md` | Arjun | User stories, acceptance criteria, ROI estimate |
 | `architecture.md` | Lena | The design, a flowchart and a node-by-node plan |
 | `workflow.json`, `error-workflow.json` | Kai | The n8n workflow(s) to import |
-| `build-notes.md` | Kai | Credentials to connect and things Kai was unsure about |
+| `build-notes.md` | Kai | What Kai built, his check of every step, and things he was unsure about |
+| `you-must-do-this.md` | Kai | (branch `self-fix`) The short list of things only you can do, each with where to click |
 | `test-plan.md`, `test-payloads\` | Rosa | Automatic checks, test cases and sample data |
 | `test-results.md` | Rosa | Pass/fail from real test runs in your n8n |
 | `security-review.md` | Omar | Security and privacy findings |
@@ -104,7 +105,7 @@ Changes to `.env` are picked up while the app runs. After changing a file in `co
 3. **Approve the brief.** Click **View brief**, then **Approve brief**, or tell Maya what to change.
 4. **Let the team work.** Arjun writes the requirements and Lena designs the workflow. The bottom bar shows who is working. You can close the tab; work continues.
 5. **Approve the architecture.** Click **View architecture**, then **Approve**, or **Request changes** and say what to change. Sam sends your request to the right person.
-6. **Build and checks.** Kai builds the workflow and Rosa reviews it, up to three rounds. Then Omar reviews security, and Priya and Leo write the documents and the proposal. If Kai and Rosa can't agree, you choose: deliver as is, or give Kai guidance.
+6. **Build and checks.** Kai builds the workflow and Rosa reviews it, up to three rounds. On the branch `self-fix`, Kai first checks every step himself, in code and for free: no value left unfilled, one of your real saved logins on every step that needs one, no step switched off without a reason, and every channel, database, sheet and field really there in the connected account (this needs `N8N_MCP_TOKEN` in `.env`; without it only the build itself is checked). What he can fill in from your real lists, he fills in (at most two extra passes). What only you can do is listed under "You must do this" in his panel, with where to click. Then Omar reviews security, and Priya and Leo write the documents and the proposal. If Kai and Rosa can't agree, you choose: deliver as is, or give Kai guidance.
 7. **Answer questions.** If a character shows "waiting for you", the bottom bar shows their question. Type your answer there.
 8. **Push to n8n.** When the job is done, click **Push to my n8n**. The workflow is uploaded switched off, and you get a link. The app never switches a workflow on.
 9. **Test it.** Click **Test run**, then **Upload [TEST] copy**. Open the link, click **Execute workflow** in n8n, then press **Send** next to a test in the app. You get PASS or FAIL for each test. Repeat "Execute workflow" then "Send" for each one. Run **happy-path first**: it prepares the job's tab in your test sheet (named like `TEST bright-smile-dental 2cb9`) with the right header and clears old test rows.

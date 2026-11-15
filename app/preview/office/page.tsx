@@ -70,7 +70,7 @@ export default async function OfficePreviewPage({ searchParams }: { searchParams
   // The 2D office's Settings page reads exactly this.
   const status = keyStatus(process.env);
   const settings = {
-    keys: { ANTHROPIC_API_KEY: status.ANTHROPIC_API_KEY, N8N_API_KEY: status.N8N_API_KEY, OPENAI_API_KEY: status.OPENAI_API_KEY },
+    keys: { ANTHROPIC_API_KEY: status.ANTHROPIC_API_KEY, N8N_API_KEY: status.N8N_API_KEY, N8N_MCP_TOKEN: status.N8N_MCP_TOKEN, OPENAI_API_KEY: status.OPENAI_API_KEY },
     n8nBaseUrl: status.N8N_BASE_URL, ownerEmailSet: status.OWNER_TEST_EMAIL, testSheetSet: status.TEST_SHEET_ID, models: MODELS,
   };
   return (

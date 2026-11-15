@@ -526,6 +526,49 @@ Asked for by the owner on 2026-11-15: the office should build, test, debug and f
   - **For step 2**: "not found" answers go through this check before Kai is asked to change anything. A real lookup with the step's own login tells the two cases apart: if the lookup does not list the name either, the login is in the wrong place (needs the owner) or the name is wrong (Kai can fix it from the list).
   - Step 6 ("BrightPath again as the proof") needs a new choice with the owner, because BrightPath is live: a fresh job from the same brief, or another example.
 
+### Step 1: Kai checks every step before handover (2026-11-15, built; waiting for the owner's feedback)
+The owner's go-ahead: "Yes, step 1."
+
+- **What happens now.** In the build step, after Kai builds and before Rosa reviews, code checks every step of both workflows (free, no AI):
+  1. no value left unfilled: stand-ins, example IDs, empty choosers (Hana's own rule, `placeholderFields` in `lib/hana/audit.ts`, now shared);
+  2. every step that signs in to an app carries one of the owner's real saved logins, of a type the step accepts;
+  3. no step is switched off without a reason written in its notes;
+  4. every setting name exists in the step's definition, and n8n's own check of the step passes;
+  5. every channel, database, sheet, field and option a step points at exists in the connected account, looked up through the app with the step's own login.
+- **What the check settles by itself**: a login when only one saved login fits and it is the type Kai built the step for (or carries the name Kai used); a chooser Kai wrote by name only, which is turned into the real ID.
+- **What goes back to Kai**: everything he can settle from a real list (which login, which database, a wrong name, a made-up setting name, what n8n's check says). He gets the findings, the real lists, the exact definitions of the steps concerned, his previous build and the brief. At most 2 passes (`MAX_HANDOVER_PASSES`); these are not QA rounds. Then the check runs again.
+- **What lands on the owner's "You must do this" list**: whatever is still open after that, and from the start every value nobody was told and no list can give (a secret phrase, a value inside an app n8n has no lookup for), and a login that does not exist yet. Each item says where to click. The list is in Kai's panel (his latest output, in the 2D and the 3D office), in `build-notes.md`, and alone in `you-must-do-this.md` in the job's folder (so it is in the package too). The job remembers it (`handover` in the job's state).
+- **Before Kai builds** he is now told the owner's real saved logins (type, id, name), and the office fetches the exact definition of every planned kind of step it has no definition for (from Lena's "resource / operation"), so he no longer guesses setting names. Fetched definitions are kept in `knowledge/node-types/fetched/` (not in git).
+- **Rosa** is told what the check confirmed and what is on the owner's list, so she does not raise it again.
+- **Rebuilding a finished job** (`npm run rebuild:job`) runs the same check.
+- **Settings** (2D page and Sam's cabinet in 3D): a line for the n8n MCP access token, "Set" or "Not set"; "Test keys" also tests it (a free read).
+- **Without the token** (or when n8n cannot be reached) the check reads the build alone: stand-ins and stand-in logins go on the owner's list, nothing goes back to Kai, and the report says n8n was not asked. The check can never stop a job.
+
+**Where the code is**: `lib/handover/definition.ts` (reads n8n's definition of a step: login types, setting names, which fields have a lookup; pure), `lib/handover/check.ts` (the check, the lists for Kai and for the owner; talks to n8n only through four read tools), `lib/handover/run.ts` (the line to n8n, what Kai is told before he builds, saving a check). Changed for Kai and Rosa only: the build step in `lib/orchestrator.ts`, Kai's and Rosa's input in `lib/agents/team.ts`, `lib/rebuild.ts`, `lib/knowledge.ts` (fetched definitions), one optional field on the job's state in `lib/db.ts`, `agents/kai.md`, one sentence in `agents/rosa.md`, the token line in `lib/key-checks.ts` and the two settings screens. No other agent's prompt, schema, input or order changed.
+
+**Kai's rules changed** (`agents/kai.md`): use the owner's saved logins exactly as listed and set the step's sign-in setting to match the login type; write a chooser with the real value from a list, or by name with an empty value so the office looks it up; fill in every value the plan states; a stand-in only for what nobody told him, each explained under "uncertain"; never switch a step off without a reason in its notes. The old rule "never hardcode IDs of real documents" is gone: real IDs from the owner's own accounts are what makes a build work. Secrets are still never hardcoded.
+
+**Checked**
+- 588 tests pass (41 new: 31 in `tests/handover-check.test.ts`, 9 in `tests/handover-pipeline.test.ts`, 1 for the token line). No existing test was changed. Typecheck clean. A production build passes.
+- **Free dry runs against the owner's real n8n, on the build Kai really made for BrightPath** (reads only; nothing was saved to the job, and the live workflow was not touched):
+  - First check, 16 seconds, 18 steps. Settled by itself: "Notion account" put on the four Notion steps. For Kai: the five Slack steps need "Slack account", which is a different login type (`slackOAuth2Api`) from the one he built for; "databaseId" is not a setting of the two Notion steps that used it; their real chooser "dataSourceId" is empty, and the account has "Leads" (with its ID). For the owner: the secret token and the Cal.com event slug, each with Kai's own note. Confirmed: the channel "all-new-leads" exists (5 steps), the time zone.
+  - After applying by hand exactly what those findings say (the stand-in for Kai's pass, no AI call), the second check confirmed 15 values, among them every Notion field the steps use (Email, Company, Call time, Status, Booking ID), sent nothing more to Kai, and left exactly two things for the owner: the secret token and the event slug.
+  - Before a build: 13 saved logins read and three Notion definitions fetched in 3 seconds; Kai's input no longer says "no definition" for Notion and names `dataSourceId` and the real login types.
+- A false alarm found by the dry run and fixed: a Switch step was judged by the definition of its other mode. A definition is now only trusted for setting names and lookups when it is for exactly that version and kind of step (`describesStep`).
+
+**Not checked**
+- A real pass by Kai (it costs about US$0.30): that he applies the findings as told. The first new job, or a rebuild, is that check.
+- The check's lines on screen in Kai's panel (2D and 3D): they are ordinary runs of Kai with ordinary text, so they need no new screen code, but they were not looked at.
+- Whether the sign-in setting Kai chooses really belongs to the login type: code cannot know that per app; a wrong one shows in the first test run (step 2).
+
+**Limits (told to the owner)**
+- Kai gets the brief only in a pass that fills in findings, not for the first build: an existing test says each agent gets only its own files, and no existing test was changed.
+- A drop-down whose choices depend on a neighbouring field (the options of a Notion select, for example) cannot be looked up; neither can fields of a step that points at a page worked out at run time. The report lists these under "Could not be checked".
+- An optional chooser that Kai left empty on purpose is reported once; if Kai says it is not needed, it stays on the owner's list as a question.
+- "Push to my n8n" still removes the logins, and a [TEST] copy still attaches logins by the names in `config/test-run.ts`: both change in steps 2 and 3.
+- There is no "Check again" button yet. The check runs after every build by Kai (also `npm run rebuild:job`).
+- Lena can still only plan with the step types in the catalog; this step did not change that.
+
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
@@ -537,4 +580,4 @@ Nothing is open in the 2D office.
 
 3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
 
-Self-fix (branch `self-fix`): step 0 is done (the office reaches n8n's MCP access; all six parts of `npm run check:mcp -- --run-test` pass). Next is step 1 (Kai's check of every step, real logins, the "You must do this" list), a large step: waiting for the owner's yes.
+Self-fix (branch `self-fix`): steps 0 and 1 are built. Step 1 (Kai's check of every step, real logins, the "You must do this" list) waits for the owner's feedback. Next would be step 2 (Rosa reads the real run, the self-fix loop, the cost limit), a large step: only after the owner's yes.

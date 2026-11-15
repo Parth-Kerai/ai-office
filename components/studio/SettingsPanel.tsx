@@ -14,7 +14,7 @@ import { Modal } from "./Overlays";
 
 /** What the page reads for the settings: which keys are set (never their values), the n8n address, the model names. */
 export interface SettingsInfo {
-  keys: { ANTHROPIC_API_KEY: boolean; N8N_API_KEY: boolean; OPENAI_API_KEY: boolean };
+  keys: { ANTHROPIC_API_KEY: boolean; N8N_API_KEY: boolean; N8N_MCP_TOKEN: boolean; OPENAI_API_KEY: boolean };
   n8nBaseUrl: string;
   ownerEmailSet: boolean;
   testSheetSet: boolean;
@@ -29,6 +29,7 @@ type Example = { file: string; name: string; nodeCount: number; importedAt: stri
 const KEY_INFO: Record<KeyName, { label: string; required: boolean; where: string }> = {
   ANTHROPIC_API_KEY: { label: "Anthropic API key", required: true, where: "console.anthropic.com > API Keys" },
   N8N_API_KEY: { label: "n8n API key", required: true, where: "n8n > Settings > n8n API" },
+  N8N_MCP_TOKEN: { label: "n8n MCP access token", required: false, where: "n8n > Settings > Instance-level MCP > Connect > API key (optional: lets Kai's check read your real logins, IDs and names)" },
   OPENAI_API_KEY: { label: "OpenAI API key", required: false, where: "platform.openai.com > API keys (optional, for high-quality voice)" },
 };
 const VIEW_ORDER: OfficeViewPref[] = ["2d", "3d", "auto"];

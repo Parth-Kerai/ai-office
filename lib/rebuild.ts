@@ -1,7 +1,9 @@
 import type { ModelStreamer } from "./agents/llm";
 import { runAgent, type OfficeEvent, type RunResult } from "./agents/runner";
-import { FINALIZE, SPECS, buildInput, loadJobFiles } from "./agents/team";
+import { FINALIZE, SPECS, buildInput, loadJobFiles, type InputExtra } from "./agents/team";
 import { addEvent, getFlow, getJob, insertRun, setFlow, type DB } from "./db";
+import { MAX_HANDOVER_PASSES, itemsForKai } from "./handover/check";
+import { checkEveryStep, closeCheck, gatherKaiFacts } from "./handover/run";
 import { MAX_QA_LOOPS } from "./job-state";
 import { loadCatalog } from "./knowledge";
 import { isRunning, writeJobLog } from "./orchestrator";
@@ -61,13 +63,22 @@ export async function rebuildWorkflow(
   try {
     for (let round = 1; round <= MAX_QA_LOOPS; round++) {
       rounds = round;
-      const k = (await runAgent({
-        db, jobId, streamer, publish, doing: round === 1 ? "Rebuilding the workflow" : `Fixing the workflow (round ${round})`,
-        spec: SPECS.kai as never, allowQuestion: false, evenWhenDone: true,
-        input: buildInput(db, "kai", loadJobFiles(db, jobId), { qaRound: round }),
-        finalize: ((d: never) => FINALIZE.kai(loadJobFiles(db, jobId), d)) as never,
-      })) as RunResult<unknown>;
-      const kaiStopped = stop(k);
+      const kai = async (doing: string, extra: InputExtra) =>
+        (await runAgent({
+          db, jobId, streamer, publish, doing,
+          spec: SPECS.kai as never, allowQuestion: false, evenWhenDone: true,
+          input: buildInput(db, "kai", loadJobFiles(db, jobId), { ...extra, facts: await gatherKaiFacts(first.architecture) }),
+          finalize: ((d: never) => FINALIZE.kai(loadJobFiles(db, jobId), d)) as never,
+        })) as RunResult<unknown>;
+      let kaiStopped = stop(await kai(round === 1 ? "Rebuilding the workflow" : `Fixing the workflow (round ${round})`, { qaRound: round }));
+      // Kai's check of every step, as in the pipeline's build step: what it finds goes back to him at most twice.
+      for (let pass = 0; !kaiStopped; pass++) {
+        const { report, runId } = await checkEveryStep(db, jobId, publish);
+        const fill = itemsForKai(report).length > 0 && pass < MAX_HANDOVER_PASSES;
+        closeCheck(db, jobId, runId, report, !fill, publish);
+        if (!fill) break;
+        kaiStopped = stop(await kai(`Filling in what the check found (pass ${pass + 1})`, { handover: report }));
+      }
       if (kaiStopped) { summary = `Kai stopped: ${kaiStopped}`; break; }
 
       // Rosa's automatic checks run in code first; her review only runs if they pass.

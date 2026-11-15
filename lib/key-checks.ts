@@ -5,7 +5,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { MODELS } from "../config/models";
 
-export type KeyName = "ANTHROPIC_API_KEY" | "N8N_API_KEY" | "OPENAI_API_KEY";
+export type KeyName = "ANTHROPIC_API_KEY" | "N8N_API_KEY" | "N8N_MCP_TOKEN" | "OPENAI_API_KEY";
 
 export interface KeyCheckResult {
   name: KeyName;
@@ -30,6 +30,7 @@ export function keyStatus(env: Env = process.env) {
   return {
     ANTHROPIC_API_KEY: cleanValue(env.ANTHROPIC_API_KEY).length > 0,
     N8N_API_KEY: cleanValue(env.N8N_API_KEY).length > 0,
+    N8N_MCP_TOKEN: cleanValue(env.N8N_MCP_TOKEN).length > 0,
     OPENAI_API_KEY: cleanValue(env.OPENAI_API_KEY).length > 0,
     N8N_BASE_URL: n8nBaseUrl(env),
     OWNER_TEST_EMAIL: cleanValue(env.OWNER_TEST_EMAIL).length > 0,
@@ -115,6 +116,26 @@ export async function checkOpenAI(env: Env = process.env, fetchImpl: typeof fetc
   }
 }
 
+/**
+ * n8n's MCP access token: lets Kai's check ask the owner's n8n for real
+ * logins, definitions and lists. Optional: without it the check reads the
+ * build alone. The test only connects and counts the tools (free, a read).
+ */
+export async function checkMcp(env: Env = process.env, fetchImpl?: typeof fetch): Promise<KeyCheckResult> {
+  const name = "N8N_MCP_TOKEN";
+  const token = cleanValue(env.N8N_MCP_TOKEN);
+  if (!token) {
+    return { name, required: false, ok: true, detail: "Not set (optional). Kai's check of every step then cannot ask your n8n for real logins, IDs and names." };
+  }
+  try {
+    const { createN8nMcp } = await import("./n8n-mcp");
+    const tools = await createN8nMcp({ baseUrl: n8nBaseUrl(env), token, fetchImpl, timeoutMs: 15_000 }).listTools();
+    return { name, required: false, ok: true, detail: `Connected to n8n's MCP access at ${n8nBaseUrl(env)} (${tools.length} tools offered).` };
+  } catch (err) {
+    return { name, required: false, ok: false, detail: err instanceof Error ? err.message : "Could not connect to n8n's MCP access." };
+  }
+}
+
 export async function checkAllKeys(env: Env = process.env): Promise<KeyCheckResult[]> {
-  return Promise.all([checkAnthropic(env), checkN8n(env), checkOpenAI(env)]);
+  return Promise.all([checkAnthropic(env), checkN8n(env), checkMcp(env), checkOpenAI(env)]);
 }

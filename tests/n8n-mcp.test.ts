@@ -136,6 +136,26 @@ describe("n8n MCP client", () => {
   });
 });
 
+describe("the token's line in Settings", () => {
+  it("is optional, is tested with a free read, and never shows the token", async () => {
+    const { checkMcp, keyStatus } = await import("@/lib/key-checks");
+    expect(keyStatus({ N8N_MCP_TOKEN: TOKEN }).N8N_MCP_TOKEN).toBe(true);
+    expect(keyStatus({}).N8N_MCP_TOKEN).toBe(false);
+
+    expect(await checkMcp({})).toMatchObject({ name: "N8N_MCP_TOKEN", required: false, ok: true });
+    const good = fakeMcp((c) => (c.body.method === "initialize" ? { result: hello } : { result: { tools: [{ name: "search_nodes" }, { name: "list_credentials" }] } }));
+    const ok = await checkMcp({ N8N_BASE_URL: "https://n8n.example.test", N8N_MCP_TOKEN: TOKEN }, good.impl);
+    expect(ok).toMatchObject({ ok: true, required: false });
+    expect(ok.detail).toContain("2 tools offered");
+    expect(good.calls.map((c) => c.body.method)).toEqual(["initialize", "notifications/initialized", "tools/list"]);
+
+    const bad = await checkMcp({ N8N_BASE_URL: "https://n8n.example.test", N8N_MCP_TOKEN: TOKEN }, fakeMcp(() => ({ status: 401 })).impl);
+    expect(bad.ok).toBe(false);
+    expect(bad.detail).toContain("rejected the MCP access token");
+    expect(JSON.stringify([ok, bad])).not.toContain(TOKEN);
+  });
+});
+
 describe("starting a test run", () => {
   const wf = (over: Partial<N8nWorkflow>): N8nWorkflow => ({ id: "w1", name: "[TEST] Sample", nodes: [], connections: {}, active: false, activeVersionId: null, ...over });
   const reader = (w: N8nWorkflow) => ({ getWorkflow: async () => w });

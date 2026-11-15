@@ -1,7 +1,9 @@
 import { AGENT_BY_ID, STAGE_LABEL, type AgentId, type JobStage } from "../config/agents";
 import type { ModelStreamer } from "./agents/llm";
 import { jobStateOf, runAgent, type OfficeEvent, type RunResult } from "./agents/runner";
-import { FINALIZE, SPECS, buildInput, loadJobFiles } from "./agents/team";
+import { FINALIZE, SPECS, buildInput, loadJobFiles, type InputExtra } from "./agents/team";
+import { MAX_HANDOVER_PASSES, itemsForKai } from "./handover/check";
+import { checkEveryStep, closeCheck, gatherKaiFacts } from "./handover/run";
 import {
   addEvent, closeStaleRuns, costByAgent, getClient, getFlow, getJob, insertRun, listEvents, setFlow, updateJob, updateRun,
   type DB, type JobFlowState,
@@ -114,7 +116,7 @@ export async function runPipeline(db: DB, jobId: string, streamer: ModelStreamer
     agent: K,
     doing: string,
     finalize: (data: never) => ReturnType<(typeof FINALIZE)[K]>,
-    extra: { qaRound?: number; previousOutput?: unknown } = {},
+    extra: InputExtra = {},
   ) => {
     const flow = getFlow(db, jobId);
     return runAgent({
@@ -181,9 +183,27 @@ export async function runPipeline(db: DB, jobId: string, streamer: ModelStreamer
 
       if (job.stage === "build_qa") {
         const round = flow.qaLoops + 1;
-        if (!flow.rosaPending) {
-          const k = await run("kai", round === 1 ? "Building the workflow" : `Fixing the workflow (round ${round})`, (d) => FINALIZE.kai(loadJobFiles(db, jobId), d), { qaRound: round });
+        if (!flow.rosaPending && !flow.handover?.pending) {
+          // Kai is told the owner's real saved logins, and gets the exact definition of every planned kind of step.
+          const facts = await gatherKaiFacts(files.architecture);
+          const k = await run("kai", round === 1 ? "Building the workflow" : `Fixing the workflow (round ${round})`, (d) => FINALIZE.kai(loadJobFiles(db, jobId), d), { qaRound: round, facts });
           if (!settle(db, jobId, "kai", k)) { stopNote = "Stopped at build."; break; }
+          patchFlow(db, jobId, (f) => { f.handover = { ...(f.handover ?? {}), pending: true, passes: 0 }; });
+          continue; // re-check cap/status before the check
+        }
+        if (!flow.rosaPending) {
+          // Kai's check of every step (in code, free). What it finds and Kai can settle with the real lists goes back to him, at most twice.
+          const passes = flow.handover?.passes ?? 0;
+          const { report, runId } = await checkEveryStep(db, jobId, pub);
+          if (itemsForKai(report).length > 0 && passes < MAX_HANDOVER_PASSES) {
+            closeCheck(db, jobId, runId, report, false, pub);
+            const facts = await gatherKaiFacts(files.architecture);
+            const k = await run("kai", `Filling in what the check found (pass ${passes + 1})`, (d) => FINALIZE.kai(loadJobFiles(db, jobId), d), { handover: report, facts });
+            if (!settle(db, jobId, "kai", k)) { stopNote = "Stopped at build."; break; }
+            patchFlow(db, jobId, (f) => { f.handover = { ...(f.handover ?? {}), pending: true, passes: passes + 1 }; });
+            continue; // the check runs again on what Kai changed
+          }
+          closeCheck(db, jobId, runId, report, true, pub);
           patchFlow(db, jobId, (f) => { f.rosaPending = true; });
           continue; // re-check cap/status before Rosa
         }

@@ -2,7 +2,10 @@ import { PRICING_CONFIG } from "../../config/pricing";
 import { getClient, getFlow, getJob, latestOutput, type DB } from "../db";
 import { exampleNodesFor } from "../examples";
 import { TEST_CREDENTIALS } from "../../config/test-run";
-import { catalogSummary, loadCatalog, nodeTypeDocs } from "../knowledge";
+import { handoverForKai, type HandoverReport } from "../handover/check";
+import { variantOfNode, variantOfPlanStep } from "../handover/definition";
+import type { KaiFacts } from "../handover/run";
+import { catalogSummary, loadCatalog, nodeTypeDocs, type DocVariant } from "../knowledge";
 import { removeJobFile, writeJobFile } from "../project-files";
 import {
   renderArchitectureMd, renderBuildMd, renderProposalMd, renderRequirementsMd, renderSecurityMd, renderTestPlanMd, roiMonthlySaving,
@@ -101,15 +104,29 @@ function usedTypes(b: Build): string[] {
   return [...b.workflow.nodes, ...(b.errorWorkflow?.nodes ?? [])].map((n) => n.type);
 }
 
-function paramDocs(types: string[]): string {
-  const { docs, missing } = nodeTypeDocs(types);
+/** The kinds of step a build uses (type, resource, operation), for the definitions the office fetched itself. */
+function usedVariants(b: Build): DocVariant[] {
+  return [...b.workflow.nodes, ...(b.errorWorkflow?.nodes ?? [])].map((n) => variantOfNode(n));
+}
+
+function paramDocs(types: string[], variants: DocVariant[] = []): string {
+  const { docs, missing } = nodeTypeDocs(types, variants);
   return join(
     docs && text("Node parameter definitions (from the owner's n8n; use only these parameter names)", docs),
     missing.length > 0 && text("Nodes with NO parameter definition here", `${missing.join(", ")}\nFor these, use only parameters you are confident about and say so under "uncertain".`),
   );
 }
 
-export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra: { qaRound?: number; previousOutput?: unknown } = {}): string {
+export interface InputExtra {
+  qaRound?: number;
+  previousOutput?: unknown;
+  /** Kai only: what his check of every step found, for a pass that fills it in. */
+  handover?: HandoverReport;
+  /** Kai only: the owner's real saved logins, read from n8n just before he builds. */
+  facts?: KaiFacts;
+}
+
+export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra: InputExtra = {}): string {
   const notes = ownerNotes(db, f.jobId, agent);
   const prev = extra.previousOutput ? text("Your previous version (revise it; keep what was fine)", "```json\n" + JSON.stringify(extra.previousOutput, null, 1) + "\n```") : "";
 
@@ -135,20 +152,35 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
       const aiTypes = usesAi ? loadCatalog().map((n) => n.type).filter((t) => t.startsWith(AI_NODE_PREFIX)) : [];
       const aiLogins = TEST_CREDENTIALS.filter((c) => c.nodeTypes.some((t) => t.startsWith(AI_NODE_PREFIX)));
       const types = [...a.steps.map((s) => s.nodeType), ...aiTypes, "n8n-nodes-base.stickyNote", ...(a.separateErrorWorkflow ? ["n8n-nodes-base.errorTrigger"] : [])];
-      const fixes = extra.qaRound && extra.qaRound > 1 && f.qa && f.build
+      // A pass that fills in what Kai's own check found: the findings come with the real lists, and the build they are about.
+      const check = extra.handover;
+      const fixes = check
+        ? join(
+            handoverForKai(check),
+            file("your previous workflow.json", check.build.workflow),
+            check.build.errorWorkflow ? file("your previous error-workflow.json", check.build.errorWorkflow) : "",
+          )
+        : extra.qaRound && extra.qaRound > 1 && f.qa && f.build
         ? join(
             text(`QA round ${extra.qaRound - 1} FAILED. Rosa's issues to fix`, f.qa.issues.map((i) => `- [${i.severity}]${i.nodeName ? ` (${i.nodeName})` : ""} ${i.problem}\n  Fix: ${i.fix}`).join("\n")),
             file("your previous workflow.json", f.build.workflow),
             f.build.errorWorkflow ? file("your previous error-workflow.json", f.build.errorWorkflow) : "",
           )
         : "";
+      const logins = extra.facts?.logins ?? null;
       return join(
         `Job: ${f.jobTitle} (client: ${f.clientName})`,
         file("architecture.json", a),
         text("Acceptance criteria (from requirements.json)", f.requirements!.userStories.map((s) => `${s.id}:\n${s.acceptanceCriteria.map((c) => `- ${c}`).join("\n")}`).join("\n")),
+        // Only for a pass that fills in what the check found: the job details in the client's own words.
+        check && f.brief && file("brief.json (the job details in the client's own words: names, addresses, apps, who is told)", f.brief),
         text("Node catalog (type and typeVersion to use)", catalogSummary()),
-        paramDocs(types),
-        usesAi && aiLogins.length > 0 && text(
+        paramDocs(types, a.steps.map(variantOfPlanStep)),
+        logins && text(
+          "The owner's saved logins in n8n, read just now (these are the ONLY logins that exist: use the exact type, id and name; never invent a login)",
+          logins.length ? logins.map((c) => `- "credentials": { "${c.type}": { "id": ${JSON.stringify(c.id)}, "name": ${JSON.stringify(c.name)} } }`).join("\n") : "(none saved yet)",
+        ),
+        !logins && usesAi && aiLogins.length > 0 && text(
           "The owner's saved AI logins in n8n (use these exact credential types and names on the chat model node)",
           aiLogins.map((c) => `- ${c.nodeTypes.join(", ")}: "credentials": { "${c.credentialType}": { "id": "REPLACE_ME", "name": ${JSON.stringify(c.name)} } }`).join("\n"),
         ),
@@ -168,7 +200,15 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
         b.errorWorkflow ? file("error-workflow.json", b.errorWorkflow) : "",
         text("Kai is not sure about", b.uncertain.length ? b.uncertain.map((u) => `- ${u}`).join("\n") : "(nothing listed)"),
         text("Automatic checks", "All structural checks already passed in code (valid JSON, catalog node types, unique names, connections, trigger, no secrets, expression references, no unconnected nodes, sticky notes, error handling). Review the logic."),
-        paramDocs(usedTypes(b)),
+        ((h) => h?.checkedAt && text(
+          "Kai's check of every step (already done in code; do not raise these again)",
+          [
+            h.live ? `${h.steps} steps were checked against the owner's real n8n: logins, setting names, and that every channel, database, sheet and field the steps point at exists. ${h.confirmed ?? 0} values were confirmed.` : `${h.steps} steps were checked from the build alone; the owner's n8n was not asked.`,
+            h.owner?.length ? `On the owner's "You must do this" list (expected, not a defect):\n${h.owner.map((o) => `- ${o}`).join("\n")}` : "Nothing is left on the owner's list.",
+            h.notChecked?.length ? `Could not be checked:\n${h.notChecked.map((o) => `- ${o}`).join("\n")}` : "",
+          ].filter(Boolean).join("\n"),
+        ))(getFlow(db, f.jobId).handover),
+        paramDocs(usedTypes(b), usedVariants(b)),
         notes,
       );
     }
