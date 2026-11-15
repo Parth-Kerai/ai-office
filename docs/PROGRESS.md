@@ -666,7 +666,7 @@ The owner's go-ahead: "Yes, step 2. Also add to step 2: Kai must fill the event 
 - The 3D office has no "Test and fix" card yet (step 5); it shows the loop's lines as ordinary progress.
 - When the owner chats with Kai in the office, Kai is sent his build with the stand-in, never the secret; the address with the secret is only in his notes on screen and in the job's folder.
 
-### Step 3: the finish line and the go-live list (2026-11-15, built; NOT yet run against the real n8n)
+### Step 3: the finish line and the go-live list (2026-11-15, built; proven on throwaway workflows in the real n8n)
 The owner's go-ahead: "Yes, step 3." The owner's earlier words for it: "once all tests pass, apply the same fixes to the real workflow and give me a short go-live list: switch it on, any webhook or address to paste (with token), and one real test to do myself", and "a backup before any change to a real workflow".
 
 - **What happens.** When every test of "Test and fix" passes, the office puts the tested build into the job's real workflow in n8n (the one "Push to my n8n" made), and writes the go-live list. It shows in the "Test and fix" card (Rosa's panel, 2D) as "Finish line", and is saved as `go-live.md` in the job's folder.
@@ -687,7 +687,20 @@ The owner's go-ahead: "Yes, step 3." The owner's earlier words for it: "once all
 
 **Checked**: 628 tests pass (7 new, at the end of `tests/self-fix.test.ts`: only the tested build; nothing created without the owner's click; a switched-off untouched workflow updated after a backup and rolled back; a switched-on workflow untouched until the yes; hand changes not overwritten until the yes, with the address warning; the secret and the address; a stand-in login left for the owner). Typecheck clean; a production build passes. In the running app, the finish for BrightPath is refused before n8n is contacted, because its tests passed before the office recorded which build they passed on.
 
-**NOT checked**: the finish has never run against the real n8n: no real workflow was created, updated or rolled back by it. The card was not looked at in a browser.
+**The throwaway check against the real n8n (2026-11-15, the owner's yes; free, no AI call)**: the office's own `finishJob` and `rollbackFinish`, on a made-up job in a database in memory and on two workflows the check created itself, both named "[TEST] Office finish check" (a webhook, one Set step, a sticky note; no app, no login). All 10 parts OK:
+1. No real workflow yet: the finish said so and created nothing.
+2. Asked to create: created switched off, holding the tested build.
+3. A switched-off, untouched workflow: the same workflow got the tested build, after one backup.
+4. It stayed switched off, and its own time-zone setting in n8n was kept.
+5. The change was described, with the warning that the webhook's address changes.
+6. The go-live list was written (and `go-live.md`).
+7. Roll back put the old workflow back exactly: old step, old address, still switched off.
+8. A workflow changed in n8n since the office saved it: the finish said "needs approval" and changed nothing (same content, same "last changed" time in n8n).
+9. With the yes: applied after a backup, still switched off.
+10. A build changed after the tests passed: refused.
+Both throwaway workflows were deleted; none is left. No other workflow in n8n changed during the check (the list was read back: 0 of 10), and BrightPath's live workflow was last changed at 00:53 UTC as before.
+
+**NOT checked**: a workflow that is switched ON (the office cannot switch one on, by design, so that case is covered by tests with a stand-in for n8n only: nothing changes without the yes, and with it the tested version is saved as live); a job with an error workflow, real logins or a secret going through the real finish; the card in a browser.
 
 **For BrightPath (told to the owner)**: its real workflow is switched on and was set up by hand, so the finish will only ever say what it would change and wait. Applying is not advised as things stand: the tested build has a different webhook address and the office's own secret, so Cal.com would have to be given the new address or bookings would stop arriving.
 
@@ -707,4 +720,4 @@ Nothing is open in the 2D office.
 
 3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
 
-Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) ran four times for real on BrightPath on 2026-11-15. The faults the first goes showed are fixed (fresh IDs on every pass; a main test that does not reach its end is never a pass; Rosa's order of tests is kept), and the fourth go passed all 9 tests. Not yet seen for real: Kai fixing a build inside the loop. Step 3 (the finish line and the go-live list) is built and tested with a stand-in for n8n; it has never run against the real n8n, and for BrightPath (switched on, set up by hand) it only ever asks. Waiting for the owner's feedback. Then step 4 (lessons before every build), only after the owner's yes.
+Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) ran four times for real on BrightPath on 2026-11-15. The faults the first goes showed are fixed (fresh IDs on every pass; a main test that does not reach its end is never a pass; Rosa's order of tests is kept), and the fourth go passed all 9 tests. Not yet seen for real: Kai fixing a build inside the loop. Step 3 (the finish line and the go-live list) is built and was proven on throwaway workflows in the real n8n (create, apply after a backup, roll back, ask first when changed by hand); it has not run on a real job, and for BrightPath (switched on, set up by hand) it only ever asks. Waiting for the owner's feedback. Then step 4 (lessons before every build), only after the owner's yes.
