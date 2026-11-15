@@ -29,7 +29,8 @@ export function SelfFixCard({ jobId, live, onChanged, onConfirm }: { jobId: stri
   const [allowWrites, setAllowWrites] = useState(false);
   const [channels, setChannels] = useState<Record<string, string>>({});
   const sf = live.selfFix;
-  if (!sf || !live.hasBuild || live.job.status !== "done" || !live.testable.ok) return null;
+  // Any kind of trigger: the office starts a webhook, a form, a chat or a schedule itself, and stands in for an app's trigger with sample data.
+  if (!sf || !live.hasBuild || live.job.status !== "done") return null;
 
   const call = (body: unknown) => post(`/api/jobs/${jobId}/self-fix`, body);
   /** Saves the answers if there are any, then starts; the office answers with the questions when it still needs them. */

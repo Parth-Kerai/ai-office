@@ -2,18 +2,19 @@ import type { ModelStreamer } from "../agents/llm";
 import { runAgent, type AgentSpec, type OfficeEvent, type RunResult } from "../agents/runner";
 import { FINALIZE, SPECS, buildInput, loadJobFiles, type InputExtra } from "../agents/team";
 import { addEvent, getFlow, getJob, insertRun, setFlow, type DB, type JobFlowState } from "../db";
-import { MAX_HANDOVER_PASSES, itemsForKai, withSecret, type HandoverTools } from "../handover/check";
+import { MAX_HANDOVER_PASSES, itemsForKai, ownerList, withSecret, type HandoverTools } from "../handover/check";
 import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, variantOfNode } from "../handover/definition";
 import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools } from "../handover/run";
 import { addLessonOnce, lessonsFor, relatedLessons, ready, type LessonRow } from "../hana/store";
 import { loadCatalog } from "../knowledge";
 import { pushAndVerify, type N8nClient, type N8nExecution, type N8nWorkflowInput } from "../n8n-client";
-import { startTestRun, type N8nMcp } from "../n8n-mcp";
+import { pinShapes, startTestRun, testWithPins, type N8nMcp } from "../n8n-mcp";
 import { holdJob, publish as publishToJob, writeJobLog } from "../orchestrator";
 import { DiagnosisSchema, qaPassed, type Build, type Diagnosis } from "../schemas/team";
 import {
-  CLEAR_PARAM, RUN_MARK, buildExpectations, freshRunTag, judgeExecution, makeTestCopy, markTestPayload, readsOnly, stepRole, testTrigger, unsafeNodes, webhookRequest, withFreshIds,
-  type TestChannel, type TestResult, type TestSheet,
+  CLEAR_PARAM, RUN_MARK, SETUP_PREFIX, autoTrigger, buildExpectations, chatMessage, formFields, freshRunTag, handTest, judgeExecution, makeTestCopy, markTestPayload, readsOnly, stepRole, triggerItems,
+  unsafeNodes, waitsForPerson, webhookRequest, withFreshIds,
+  type TestChannel, type TestResult, type TestSheet, type TriggerKind,
 } from "../test-run";
 import { validateWorkflows } from "../validator";
 import { evidenceText, explainRun, type RunEvidence } from "./explain";
@@ -22,8 +23,11 @@ import { buildHash } from "./finish";
 /**
  * The self-fix loop (the owner's request of 2026-11-15). For a finished job:
  *
+ *   Kai's check of every step against the owner's n8n as it is now  ->
  *   make (or update in place) the job's [TEST] copy  ->  run each test in n8n,
- *   started by the office itself  ->  a test fails or stops early: Rosa opens
+ *   started by the office itself, for any kind of trigger (a web request, a
+ *   filled-in form, a chat message, a schedule, or sample data standing in
+ *   for an app's trigger)  ->  a test fails or stops early: Rosa opens
  *   the real run and says why  ->  Kai fixes the ORIGINAL build  ->  the same
  *   [TEST] copy is updated in place  ->  that test runs again.
  *
@@ -224,6 +228,18 @@ const DIAGNOSIS_SPEC: AgentSpec<Diagnosis> = {
   schema: DiagnosisSchema, effort: "medium", maxTokens: 6_000,
 };
 
+/** How a test was started, said to Rosa when she reads a failed run. */
+const HOW_STARTED: Record<TriggerKind, string> = {
+  webhook: "The office sent the sample data to the webhook, as the real caller would.",
+  form: "The office filled in the form with the sample data and sent it.",
+  chat: "The office sent the sample data as one chat message.",
+  manual: "The office started the workflow directly, with no data.",
+  schedule: "The office started the workflow directly, as if its time had come. It was given no data.",
+  app:
+    "The trigger did not really fire: the sample data stood in for it, as what the trigger step hands on. Every step after it ran for real. " +
+    "If the sample data is not shaped like what that trigger really hands on, the cause is the sample data (test_data), not the workflow.",
+};
+
 const lessonLines = (lessons: LessonRow[]) =>
   lessons.map((l) => `- When: ${l.problem}\n  Cause: ${l.cause}\n  What to do: ${l.fix}`).join("\n");
 
@@ -247,6 +263,7 @@ function diagnosisInput(db: DB, jobId: string, e: RunEvidence, payload: unknown,
   return [
     `Job: ${f.jobTitle} (client: ${f.clientName}). A real test run in n8n did not pass. Read the evidence and say why. Fix try ${tryNo} of ${MAX_FIX_TRIES} for this test.`,
     block(`The test "${e.test}"`, `Sample data sent (personal details masked):\n\`\`\`json\n${JSON.stringify(payload ?? null, null, 1).slice(0, 3000)}\n\`\`\``),
+    tr?.start ? block("How this test was started", HOW_STARTED[tr.start]) : "",
     block("What the pass/fail rules said", e.verdict),
     block(`The evidence from run ${e.executionId ?? "(no run)"}`, `${evidenceText(e)}\n\nSteps that ran, in order: ${e.nodesRun.join(" -> ") || "(none)"}\nSteps the test needed that never ran: ${e.notRun.join(", ") || "(none)"}`),
     e.settings ? block(`Settings of "${e.step}"`, "```json\n" + JSON.stringify(e.settings, null, 1) + "\n```") : "",
@@ -290,7 +307,9 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
   if (job.status !== "done") throw new SelfFixError("The office tests and fixes by itself once a job is finished. This job is still with the team.");
   const first = loadJobFiles(db, jobId);
   if (!first.build || !first.qa) throw new SelfFixError("This job has no build and test plan yet.");
-  const trigger = testTrigger(first.build.workflow as N8nWorkflowInput); // throws a plain-English error for other triggers
+  const trigger = autoTrigger(first.build.workflow as N8nWorkflowInput); // any kind of trigger; throws only when there is none
+  /** Triggers that are given data: their tests are Rosa's sample data. A Manual or Schedule trigger is one plain run. */
+  const withData = trigger.kind !== "manual" && trigger.kind !== "schedule";
   if (needsAnswers(getFlow(db, jobId))) throw new SelfFixError("Answer the two questions about tests for this job first.");
   const release = holdJob(jobId);
   if (!release) throw new SelfFixError("The team is still working on this job.");
@@ -343,16 +362,61 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
   try {
     const setup = getFlow(db, jobId).testSetup ?? { allowWrites: false, testChannels: [] as TestChannel[], answeredAt: "" };
     const channels = setup.testChannels as TestChannel[];
+    const kai = async (doing: string, extra: InputExtra) =>
+      (await runAgent({
+        db, jobId, streamer, publish: pub, doing, spec: SPECS.kai as never, allowQuestion: false, evenWhenDone: true,
+        input: buildInput(db, "kai", loadJobFiles(db, jobId), { ...extra, facts: await gatherKaiFacts(first.architecture, tools) }),
+        finalize: ((b: never) => FINALIZE.kai(loadJobFiles(db, jobId), b)) as never,
+      })) as RunResult<unknown>;
+
+    // A workflow that stops and waits for a person cannot be run to its end by n8n itself: said plainly, with one hand test.
+    const waits = waitsForPerson(first.build.workflow as N8nWorkflowInput);
+    if (waits) {
+      state.notTested = [`The whole workflow was not tested by the office: ${waits}.`];
+      state.ownerSteps = handTest(first.build.workflow.name, trigger.kind, trigger.node.name);
+      return end("needs_owner", `The office cannot test this workflow by itself: ${waits}, and n8n cannot answer for a person. Nothing was run. One test to do by hand is on your list.`);
+    }
+
+    // Kai's check of every step, against the owner's n8n as it is now: what was created or renamed since the build is
+    // found before any test runs. It is free; Kai is only asked (paid) when the check found something it did not find last time.
+    if (tools) {
+      say("kai", "thinking", "Checking every step against your n8n before the tests…");
+      const hashBefore = buildHash(loadJobFiles(db, jobId).build!);
+      for (let pass = 0; ; pass++) {
+        const known = JSON.stringify(getFlow(db, jobId).handover?.owner ?? null);
+        const { report, runId } = await checkEveryStep(db, jobId, pub, tools);
+        const news = pass > 0 || report.changed.length > 0 || JSON.stringify(ownerList(report)) !== known;
+        const fill = itemsForKai(report).length > 0 && news && pass < MAX_HANDOVER_PASSES && !over();
+        closeCheck(db, jobId, runId, report, !fill, pub);
+        if (!fill) break;
+        const stopped = await kai(`Filling in what the check found (pass ${pass + 1})`, { handover: report });
+        if (stopped.kind !== "output") return end(stopped.kind === "paused" ? "paused" : "failed", stopped.kind === "question" ? stopped.question : stopped.message, "kai");
+      }
+      const now = loadJobFiles(db, jobId).build!;
+      if (buildHash(now) !== hashBefore) {
+        const validation = validateWorkflows({ workflow: now.workflow, errorWorkflow: now.errorWorkflow }, loadCatalog());
+        if (!validation.ok) {
+          const bad = validation.checks.filter((c) => !c.passed).map((c) => c.label).join("; ");
+          state.ownerSteps = [`After Kai's check the build did not pass the office's automatic checks (${bad}), so it was not sent to n8n. Rebuild the job, or give Kai an instruction.`];
+          return end("failed", `The build did not pass the automatic checks after Kai's check: ${bad}`, "kai");
+        }
+      }
+    }
 
     /** Makes the [TEST] copy from the job's newest build: a new one the first time, the same one updated in place afterwards. */
-    const syncCopy = async () => {
-      const f = loadJobFiles(db, jobId);
+    let credentials: Awaited<ReturnType<N8nClient["listCredentials"]>> = [];
+    const uniqueOf = (old: Flow["testRun"]) => (old?.auto && old.webhookPath ? old.webhookPath.replace(/^ai-office-test-/, "") : jobId.replace(/-/g, "").slice(0, 12));
+    /** The [TEST] copy of the job's newest build. `clear`: the copy itself says "clear old test rows first" (triggers that cannot carry that note). */
+    const buildCopy = (clear: boolean) => {
       const flow = getFlow(db, jobId);
-      const build = withSecret(f.build!, flow.webhookSecret);
-      const credentials = await deps.client.listCredentials();
+      const build = withSecret(loadJobFiles(db, jobId).build!, flow.webhookSecret);
+      return makeTestCopy(build.workflow as N8nWorkflowInput, deps.ownerEmail, uniqueOf(flow.testRun), { sheet, credentials, auto: { allowWrites: setup.allowWrites, testChannels: channels, clearNow: clear } });
+    };
+    const syncCopy = async () => {
+      const flow = getFlow(db, jobId);
+      credentials = await deps.client.listCredentials();
       const old = flow.testRun;
-      const unique = old?.auto && old.webhookPath ? old.webhookPath.replace(/^ai-office-test-/, "") : jobId.replace(/-/g, "").slice(0, 12);
-      const copy = makeTestCopy(build.workflow as N8nWorkflowInput, deps.ownerEmail, unique, { sheet, credentials, auto: { allowWrites: setup.allowWrites, testChannels: channels } });
+      const copy = buildCopy(false);
       let id = old?.auto ? old.workflowId : null;
       if (old && !old.auto) {
         // An older [TEST] copy made for testing by hand is replaced (only ever a switched-off workflow named [TEST]).
@@ -376,9 +440,13 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         url = pushed.url;
       }
       state.notTested = copy.changes.filter((c) => c.includes("switched off for the test"));
+      // A faked trigger is not a tested trigger: said plainly, with the one test only the owner can do.
+      if (copy.start === "app") {
+        state.notTested.push(`The trigger "${trigger.node.name}" itself was not tested: sample data stood in for it, because the office cannot make the app fire. Test it once by hand: ${handTest(first.build!.workflow.name, "app", trigger.node.name).join(" ")}`);
+      }
       patch(db, jobId, (fl) => {
         fl.testRun = {
-          workflowId: id!, url, trigger: copy.trigger, webhookPath: copy.webhookPath, httpMethod: copy.httpMethod, changes: copy.changes, todo: copy.todo,
+          workflowId: id!, url, trigger: copy.trigger, start: copy.start, webhookPath: copy.webhookPath, httpMethod: copy.httpMethod, changes: copy.changes, todo: copy.todo,
           createdAt: new Date().toISOString(), results: old?.auto ? old.results : {}, auto: true, switchedOff: copy.switchedOff,
         };
       });
@@ -399,9 +467,12 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
      */
     const tests = (): Array<{ name: string; payload: unknown }> => {
       if (trigger.kind === "manual") return [{ name: "manual-run", payload: null }];
+      if (trigger.kind === "schedule") return [{ name: "scheduled-run", payload: null }];
       const tag = freshRunTag();
       return loadJobFiles(db, jobId).qa!.payloads.map((p) => ({ name: p.fileName, payload: withFreshIds(markTestPayload(p.payload), tag) }));
     };
+    /** Does the copy carry the "clear old test rows" note itself (see makeTestCopy)? Only when it has the test sheet's helper steps. */
+    const clearByCopy = () => withData && trigger.kind !== "webhook" && copy.workflow.nodes.some((n) => String(n.name).startsWith(SETUP_PREFIX));
     /** Tests that prove the workflow's main purpose. One that does not reach its end can never count as passed. */
     const mainTests = new Set<string>();
     const setAside = new Set<string>();
@@ -426,7 +497,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       }
       const secret = (flow.handover?.addresses ?? []).find((a) => a.secret)?.secret ?? null;
       let webhook: { method: string; body: Record<string, unknown>; query?: Record<string, string>; headers?: Record<string, string> } | undefined;
-      if (t.payload !== null) {
+      if (t.payload !== null && trigger.kind === "webhook") {
         const sent = webhookRequest(t.payload);
         // The test sheet is cleared once, at the start of a pass: later tests of the pass build on what earlier ones wrote.
         const query = { ...sent.query, ...(firstOfPass ? { [CLEAR_PARAM]: "1" } : {}), ...(secret?.sentAs === "query" && flow.webhookSecret ? { [secret.name]: flow.webhookSecret } : {}) };
@@ -434,11 +505,32 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         webhook = { method: flow.testRun?.httpMethod ?? "POST", body: (sent.body ?? {}) as Record<string, unknown>, query, headers };
       }
       const failed = (message: string): TestResult => ({ test: t.name, status: "not_run", message, executionId: null, failedNode: null, nodesRun: [], at: now });
+      // A trigger that cannot carry the "clear old test rows" note: the copy itself says it, for the first test of a pass only.
+      const flagged = firstOfPass && clearByCopy();
       let runId: string;
       try {
-        runId = await startTestRun(deps.mcp, deps.client, copyId, { triggerNodeName: trigger.node.name, webhook });
+        if (flagged) await deps.client.updateTestWorkflow(copyId, buildCopy(true).workflow);
+        if (trigger.kind === "app") {
+          // Sample data stands in for the trigger (n8n's test with pinned data); every step after it runs for real.
+          const r = await testWithPins(deps.mcp, deps.client, copyId, { triggerNodeName: trigger.node.name, pinData: { [trigger.node.name]: triggerItems(t.payload) } });
+          if (!r.runId) throw new Error("n8n ran the test but did not say which run it is.");
+          runId = r.runId;
+        } else {
+          runId = await startTestRun(deps.mcp, deps.client, copyId, {
+            triggerNodeName: trigger.node.name,
+            ...(trigger.kind === "webhook" ? { webhook } : trigger.kind === "form" ? { form: formFields(t.payload) } : trigger.kind === "chat" ? { chat: chatMessage(t.payload) } : {}),
+          });
+        }
       } catch (err) {
         return { result: failed(`n8n did not start the run: ${err instanceof Error ? err.message : String(err)}`), ex: null, mustRun: expect?.mustRun ?? [] };
+      } finally {
+        if (flagged) {
+          try {
+            await deps.client.updateTestWorkflow(copyId, buildCopy(false).workflow);
+          } catch {
+            /* the next pass sets it again; a later test of this pass would only clear the test tab once more */
+          }
+        }
       }
       let ex: N8nExecution | null = null;
       for (let i = 0; i < (deps.waitTries ?? 60); i++) {
@@ -455,6 +547,35 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       }
       if (!ex) return { result: { ...failed(`Run ${runId} had not finished after two minutes. Open the [TEST] workflow in n8n and look under "Executions".`), executionId: runId }, ex: null, mustRun: expect?.mustRun ?? [] };
       return { result: judgeExecution(t.name, ex, now, expect), ex, mustRun: expect?.mustRun ?? [] };
+    };
+
+    /** What a piece of sample data must be for this workflow's trigger, said to Rosa. For an app's trigger: with the shape n8n knows, when it knows one. */
+    let ruleText: string | null = null;
+    const sampleRule = async (): Promise<string> => {
+      if (ruleText) return ruleText;
+      const name = trigger.node.name;
+      if (trigger.kind === "form") {
+        const values = (trigger.node.parameters?.formFields as { values?: Array<{ fieldLabel?: unknown }> } | undefined)?.values ?? [];
+        const labels = values.map((v) => String(v.fieldLabel ?? "")).filter(Boolean);
+        ruleText = `This workflow starts with the form "${name}". Every payload is one filled-in form: a JSON object whose keys are exactly the form's field labels${labels.length ? ` (${labels.map((l) => `"${l}"`).join(", ")})` : ""}.`;
+      } else if (trigger.kind === "chat") {
+        ruleText = `This workflow starts with the chat "${name}". Every payload is one message a person would type: { "chatInput": "<the message>" }.`;
+      } else if (trigger.kind === "app") {
+        let shape = "";
+        try {
+          const shapes = (await pinShapes(deps.mcp, deps.client, copyId)) as { nodeSchemasToGenerate?: Record<string, unknown> } | undefined;
+          const s = shapes?.nodeSchemasToGenerate?.[name];
+          if (s) shape = ` n8n says what that step hands on looks like this: ${JSON.stringify(s).slice(0, 3000)}`;
+        } catch {
+          /* no shape from n8n: Rosa writes it from the step's definition and what the workflow reads */
+        }
+        ruleText =
+          `This workflow starts with the trigger "${name}" (${trigger.node.type}). The office cannot make the app fire, so each payload stands in for it: ` +
+          `write every payload as ONE item exactly as that trigger step hands it on to the next step, with every field the workflow's expressions read from it.${shape}`;
+      } else {
+        ruleText = "Every payload is exactly the JSON the caller posts to the webhook.";
+      }
+      return ruleText;
     };
 
     /** Rosa writes her test cases and sample data again (her ordinary review, told why). Returns the loop's end when that stops it. */
@@ -478,7 +599,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
 
     // Sample data written before the "fresh IDs" rule has the same IDs on every run. Rosa writes it again, once per job,
     // before the first test: otherwise the second run of a "new" thing is an old thing to the real place.
-    if (trigger.kind === "webhook" && !getFlow(db, jobId).freshIdsChecked) {
+    if (withData && !getFlow(db, jobId).freshIdsChecked) {
       const fixed = fixedIds(loadJobFiles(db, jobId).qa!.payloads);
       patch(db, jobId, (f) => { f.freshIdsChecked = true; });
       if (fixed.length) {
@@ -489,6 +610,30 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
           dataFix: "Every ID of a new thing must contain {{RUN}}, and tests that belong together must share that ID.",
         });
         if (stoppedBy) return stoppedBy;
+      }
+    }
+
+    // Sample data must be what this kind of trigger is given. Rosa writes it again once (told exactly what the trigger
+    // takes) when there is none, or when a piece of it is not a form's fields, a chat message, or a trigger's item.
+    const unfit = (): string | null => {
+      const all = tests();
+      if (all.length === 0) return "There is no sample data for the tests";
+      const bad = all.filter((x) =>
+        trigger.kind === "form" ? Object.keys(formFields(x.payload)).length === 0
+        : trigger.kind === "chat" ? chatMessage(x.payload).trim() === ""
+        : trigger.kind === "app" ? triggerItems(x.payload).length === 0
+        : false);
+      return bad.length ? `The sample data ${bad.map((x) => `"${x.name}"`).join(", ")} is not what this trigger is given` : null;
+    };
+    if (withData && unfit()) {
+      const why = unfit()!;
+      say("rosa", "thinking", `${why}. Writing the tests' sample data for this kind of trigger…`);
+      const stoppedBy = await rosaRewrites({ test: tests()[0]?.name ?? "the main test", cause: `${why}. ${await sampleRule()}`, dataFix: await sampleRule() });
+      if (stoppedBy) return stoppedBy;
+      const still = unfit();
+      if (still) {
+        state.ownerSteps = [`${still}, even after Rosa wrote it again.`, ...handTest(first.build!.workflow.name, trigger.kind, trigger.node.name)];
+        return end("stopped", `Not passed: ${still}, so no test could be started. One test to do by hand is on your list.`);
       }
     }
 
@@ -599,7 +744,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         // (once per go), and every test runs again with it.
         if (rewrites < 1) {
           say("rosa", "thinking", `The sample data of "${t.name}" does not fit a real run. Writing the tests' sample data again…`);
-          const stoppedBy = await rosaRewrites({ test: t.name, cause: d.cause, dataFix: d.dataFix });
+          const stoppedBy = await rosaRewrites({ test: t.name, cause: d.cause, dataFix: [d.dataFix, trigger.kind === "webhook" ? "" : await sampleRule()].filter(Boolean).join(" ") });
           if (stoppedBy) return stoppedBy;
           entry.fix = "Rosa wrote the tests' sample data again, with IDs that are fresh on every run.";
           mainTests.clear();
@@ -632,12 +777,6 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         test: t.name, tryNo: done + 1, cause: d.cause, instruction: d.fixForKai || d.cause, evidence: evidenceText(evidence),
         lessons: lessonLines(lessonsAbout(db, evidence)),
       };
-      const kai = async (doing: string, extra: InputExtra) =>
-        (await runAgent({
-          db, jobId, streamer, publish: pub, doing, spec: SPECS.kai as never, allowQuestion: false, evenWhenDone: true,
-          input: buildInput(db, "kai", loadJobFiles(db, jobId), { ...extra, facts: await gatherKaiFacts(first.architecture, tools) }),
-          finalize: ((b: never) => FINALIZE.kai(loadJobFiles(db, jobId), b)) as never,
-        })) as RunResult<unknown>;
       let stopped = await kai(`Fixing the build for "${t.name}" (fix ${done + 1} of ${MAX_FIX_TRIES})`, { repair });
       // Kai's own check of every step, as after any build of his.
       for (let pass = 0; stopped.kind === "output"; pass++) {
@@ -676,7 +815,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     for (const x of state.tries) if (list.some((t) => t.name === x.test)) lastPass.set(x.test, x);
     const passedNow = list.filter((t) => lastPass.get(t.name)?.status === "pass").map((t) => t.name);
     const mainOpen = [...mainTests].filter((name) => !passedNow.includes(name));
-    if (trigger.kind === "webhook" && mainTests.size === 0) {
+    if (withData && mainTests.size === 0) {
       state.ownerSteps = ["Rosa's test plan has no main test (a happy path with sample data), so nothing proves the workflow's main purpose. Rebuild the job so she writes one."];
       return end("stopped", "Not passed: there is no main test to prove the workflow's main purpose.");
     }
@@ -685,7 +824,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       return end("stopped", `Not passed: the main test "${mainOpen[0]}" did not reach its end.`);
     }
     const fixCount = [...fixes.values()].reduce((a, b) => a + b, 0);
-    const offCount = state.notTested.length - setAside.size;
+    const offCount = state.notTested.filter((x) => x.includes("switched off for the test")).length;
     // The finish line only applies the build these tests passed on.
     state.passedBuild = buildHash(loadJobFiles(db, jobId).build!);
     return end(
@@ -693,7 +832,8 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       (setAside.size === 0 ? `All ${passedNow.length} test${passedNow.length === 1 ? "" : "s"} pass in n8n` : `${passedNow.length} of ${list.length} tests pass in n8n, the main test among them`) +
         `${fixCount ? ` after ${fixCount} fix${fixCount === 1 ? "" : "es"} by Kai` : " without a single fix"}.` +
         (setAside.size ? ` ${setAside.size} test${setAside.size === 1 ? " was" : "s were"} set aside because the sample data does not fit (listed below).` : "") +
-        (offCount > 0 ? ` ${offCount} step${offCount === 1 ? " was" : "s were"} left off for safety and not tested (listed below).` : ""),
+        (offCount > 0 ? ` ${offCount} step${offCount === 1 ? " was" : "s were"} left off for safety and not tested (listed below).` : "") +
+        (trigger.kind === "app" ? ` The trigger "${trigger.node.name}" was faked with sample data, so it is not tested: one test to do by hand is listed below.` : ""),
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

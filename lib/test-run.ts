@@ -87,6 +87,85 @@ export function stepRole(step: { type: string; parameters?: Record<string, unkno
 /** Sheets operations that add a row. */
 const appendsRow = (n: Node) => n.type === SHEETS && ["append", "appendOrUpdate"].includes(String(n.parameters?.operation ?? ""));
 
+const FORM = "n8n-nodes-base.formTrigger";
+const CHAT = "@n8n/n8n-nodes-langchain.chatTrigger";
+const SCHEDULE = "n8n-nodes-base.scheduleTrigger";
+
+/**
+ * How the office starts a run by itself, told from the workflow's first step:
+ * a web request, a filled-in form, a chat message, nothing at all (Manual,
+ * Schedule), or sample data standing in for any other trigger ("app": the
+ * trigger is faked, every step after it runs for real).
+ */
+export type TriggerKind = "webhook" | "form" | "chat" | "manual" | "schedule" | "app";
+
+/** The trigger "Test and fix" starts, for any kind of trigger. Throws only when the workflow has no trigger at all. */
+export function autoTrigger(wf: N8nWorkflowInput): { kind: TriggerKind; node: Node } {
+  const all = (wf.nodes as Node[]).filter((n) => isTriggerType(n.type) || n.type === MANUAL);
+  const on = all.filter((n) => n.disabled !== true);
+  const triggers = on.length ? on : all;
+  const pick = (type: string) => triggers.find((n) => n.type === type);
+  const node = pick(WEBHOOK) ?? pick(FORM) ?? pick(CHAT) ?? pick(MANUAL) ?? pick(SCHEDULE) ?? triggers[0];
+  if (!node) throw new TestRunError("This workflow has no trigger step, so nothing can start it. Rebuild the job so Kai adds one.");
+  const kind: TriggerKind =
+    node.type === WEBHOOK ? "webhook" : node.type === FORM ? "form" : node.type === CHAT ? "chat" : node.type === MANUAL ? "manual" : node.type === SCHEDULE ? "schedule" : "app";
+  return { kind, node };
+}
+
+/**
+ * A step that stops and waits for a person (a further form page, a wait for
+ * an answer, "send and wait"): n8n cannot run such a workflow to its end by
+ * itself. Returns what waits, in plain English, or null. Told from the kind
+ * of step and its operation, for any app.
+ */
+export function waitsForPerson(wf: N8nWorkflowInput): string | null {
+  for (const n of wf.nodes as Node[]) {
+    if (n.disabled === true) continue;
+    if (n.type === "n8n-nodes-base.form") return `the step "${n.name}" shows a further form page and waits for a person to fill it in`;
+    if (n.type === "n8n-nodes-base.wait" && ["webhook", "form"].includes(String(n.parameters?.resume ?? ""))) return `the step "${n.name}" waits for a person or another system to answer`;
+    if (String(n.parameters?.operation ?? "") === "sendAndWait") return `the step "${n.name}" sends a message and waits for a person's answer`;
+  }
+  return null;
+}
+
+/** One exact test the owner does by hand in n8n, for what the office could not test by itself. */
+export function handTest(workflowName: string, kind: TriggerKind, triggerName: string): string[] {
+  const open = `In n8n, open the workflow "${workflowName}"`;
+  const start =
+    kind === "form" ? `${open} and click "Execute workflow". n8n opens the form's test page: fill it in with made-up details and send it.`
+    : kind === "chat" ? `${open}, click "Open chat" at the bottom, and send one message.`
+    : kind === "webhook" ? `${open} and click "Execute workflow". Then send one request to the test address shown on the step "${triggerName}".`
+    : kind === "app" ? `${open} and click "Execute workflow": n8n now waits. Then make the real thing happen once in the app, whatever the step "${triggerName}" listens for (for example send yourself an email, add a row, post a message).`
+    : `${open} and click "Execute workflow".`;
+  return [start, 'Then click "Executions" at the top and open the newest run: every step should be green. Click a red step to read its error.'];
+}
+
+// ---------- what starts a run, from Rosa's sample data ----------
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** A Form Trigger's fields, by their labels, from one piece of sample data. */
+export function formFields(payload: unknown): Record<string, unknown> {
+  const body = webhookRequest(payload).body;
+  if (!isObj(body)) return {};
+  return isObj(body.formData) && Object.keys(body).length === 1 ? body.formData : body;
+}
+
+/** The chat message in one piece of sample data: the text itself, or its "chatInput" (or "message", "text"...). */
+export function chatMessage(payload: unknown): string {
+  if (typeof payload === "string") return payload;
+  const body = webhookRequest(payload).body;
+  if (!isObj(body)) return "";
+  for (const k of ["chatInput", "message", "text", "input", "question"]) if (typeof body[k] === "string" && (body[k] as string).trim()) return body[k] as string;
+  return "";
+}
+
+/** What a faked trigger hands on: one item per piece of sample data (a list is several items). */
+export function triggerItems(payload: unknown): Array<{ json: Record<string, unknown> }> {
+  const list = Array.isArray(payload) ? payload : [payload];
+  return list.filter(isObj).map((x) => (isObj(x.json) && Object.keys(x).every((k) => ["json", "binary", "pairedItem"].includes(k)) ? { json: x.json } : { json: x }));
+}
+
 export function testTrigger(wf: N8nWorkflowInput): { kind: "webhook" | "manual"; node: Node } {
   const triggers = (wf.nodes as Node[]).filter((n) => isTriggerType(n.type) || n.type === MANUAL);
   const node = triggers.find((n) => n.type === WEBHOOK) ?? triggers.find((n) => n.type === MANUAL);
@@ -139,7 +218,14 @@ export interface TestCopyOptions {
    * owner allowed clearly fake test records for this job; a message step runs
    * only when it is pointed at the test channel the owner named for this job.
    */
-  auto?: { allowWrites: boolean; testChannels: TestChannel[] };
+  auto?: {
+    allowWrites: boolean; testChannels: TestChannel[];
+    /**
+     * For a trigger that cannot carry a "clear old rows" note with the test (a form, a chat, a schedule, a faked
+     * trigger): the note is written into the copy itself. True for the first test of a pass, false afterwards.
+     */
+    clearNow?: boolean;
+  };
 }
 
 /** A message step's destination for tests: for every step of that type, this setting gets this value. */
@@ -206,6 +292,8 @@ export function markTestPayload<T>(payload: T): T {
 export interface TestCopy {
   workflow: N8nWorkflowInput;
   trigger: "webhook" | "manual";
+  /** How the office starts a run of this copy by itself (the self-fix loop's copy; any kind of trigger). */
+  start: TriggerKind;
   /** Path of the test webhook (webhook trigger only). */
   webhookPath: string | null;
   httpMethod: string;
@@ -225,7 +313,13 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   // The source may itself be a [TEST] copy (Hana fixing one): take out the helper nodes it already has,
   // so they are added once, not twice (n8n refuses a workflow with two nodes of the same id or name).
   removeSetupNodes(copy);
-  const { kind, node: trigger } = testTrigger(copy);
+  // The self-fix loop's copy starts from any kind of trigger; a copy tested by hand only from a Webhook or Manual one.
+  const found = opts.auto ? autoTrigger(copy) : testTrigger(copy);
+  const trigger = found.node;
+  const start: TriggerKind = found.kind;
+  const kind: "webhook" | "manual" = start === "webhook" ? "webhook" : "manual";
+  /** Kinds of start that cannot carry the "clear old rows" note themselves. */
+  const clearNow = opts.auto && start !== "webhook" && start !== "manual" ? opts.auto.clearNow === true : undefined;
   const changes: string[] = [];
   const todo: string[] = [];
   let webhookPath: string | null = null;
@@ -281,6 +375,20 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
         n.parameters.authentication = "none";
         changes.push(`"${n.name}": webhook authentication switched off for the test (the test address only works while you click Execute in n8n).`);
       }
+      continue;
+    }
+    if (n === trigger && start === "form") {
+      // Its own address, so the copy can never answer at the real form's address.
+      const o = n.parameters.options as Record<string, unknown> | undefined;
+      if (o && typeof o.path === "string") o.path = `ai-office-test-${uniqueId}`;
+      if ((n.parameters.authentication ?? "none") !== "none") {
+        n.parameters.authentication = "none";
+        changes.push(`"${n.name}": the form's sign-in switched off for the test (the office fills the form in itself).`);
+      }
+      continue;
+    }
+    if (n === trigger && start === "app") {
+      changes.push(`"${n.name}": sample data stands in for this trigger in the test. Every step after it runs for real.`);
       continue;
     }
     if (n !== trigger && (isTriggerType(n.type) || n.type === MANUAL)) {
@@ -360,11 +468,12 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
     if (!sheetCred) {
       todo.push(`Create a tab named "${opts.sheet.tab}" in the test sheet and add this header row yourself (no Google Sheets credential to do it with): ${columns.join(", ") || "the columns the workflow uses"}.`);
     } else {
-      addSheetSetup(copy, trigger, kind, opts.sheet, usable ? columns : [], sheetCred);
+      addSheetSetup(copy, trigger, kind, opts.sheet, usable ? columns : [], sheetCred, clearNow);
       changes.push(`This job has its own tab in the test sheet: "${opts.sheet.tab}". Helper nodes ("${SETUP_PREFIX} …") create it if it is missing.`);
       if (usable) {
         changes.push(`The helpers write this header row into the tab when it is empty${kind === "webhook" ? ", or wrong at the start of a happy-path run" : ""}: ${columns.join(", ")}.`);
         if (kind === "webhook") changes.push("Before a happy-path run the helpers clear old test rows and keep the header.");
+        else if (clearNow !== undefined) changes.push("At the start of each pass through the tests the helpers clear old test rows and keep the header.");
       } else {
         todo.push(`Add the header row to the tab "${opts.sheet.tab}" yourself: the app can't tell which columns this workflow expects.`);
       }
@@ -379,7 +488,7 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
     // Lets the office start a run of this copy itself (n8n's MCP access), instead of the owner clicking "Execute workflow".
     ...(opts.auto ? { availableInMCP: true } : {}),
   };
-  return { workflow: copy, trigger: kind, webhookPath, httpMethod, changes, todo, switchedOff };
+  return { workflow: copy, trigger: kind, start, webhookPath, httpMethod, changes, todo, switchedOff };
 }
 
 /** Removes every "[TEST setup] ..." helper node and every connection from or to one. */
@@ -430,7 +539,7 @@ export const SETUP = {
  * ready before the workflow's own Sheets nodes run. The workflow's own data
  * path is untouched. Every Sheets helper continues on error.
  */
-function addSheetSetup(copy: N8nWorkflowInput, trigger: Node, kind: "webhook" | "manual", sheet: TestSheet, columns: string[], cred: N8nCredential): void {
+function addSheetSetup(copy: N8nWorkflowInput, trigger: Node, kind: "webhook" | "manual", sheet: TestSheet, columns: string[], cred: N8nCredential, clearNow?: boolean): void {
   const nodes = copy.nodes as Node[];
   const [tx, ty] = trigger.position ?? [0, 0];
   const top = Math.min(ty, ...nodes.map((n) => n.position?.[1] ?? 0)) - 480;
@@ -455,7 +564,8 @@ function addSheetSetup(copy: N8nWorkflowInput, trigger: Node, kind: "webhook" | 
   const conns = copy.connections as Record<string, { main?: Array<Array<{ node: string; type: string; index: number }>> }>;
 
   // The app adds ?aiOfficeClear=1 to the test call for a happy-path run only.
-  const asked = kind === "webhook" ? `$(${JSON.stringify(trigger.name)}).first().json.query?.${CLEAR_PARAM} === '1'` : "false";
+  // A trigger that cannot carry that note has it written into the copy (`clearNow`): the office updates the copy for the first test of a pass.
+  const asked = kind === "webhook" ? `$(${JSON.stringify(trigger.name)}).first().json.query?.${CLEAR_PARAM} === '1'` : clearNow === true ? "true" : "false";
   const headerKeys = "Object.keys($json).filter((k) => k !== 'row_number')";
   const SEP = "|~|";
   // "Read header row" returns every row in the tab; the steps after it must still run only once.
@@ -465,7 +575,7 @@ function addSheetSetup(copy: N8nWorkflowInput, trigger: Node, kind: "webhook" | 
 
   if (columns.length === 0) {
     // Columns unknown: only make sure the tab exists and clear old rows when asked.
-    if (kind === "webhook") {
+    if (kind === "webhook" || clearNow !== undefined) {
       nodes.push(
         ifNode("test-setup-clear-q", SETUP.clearAsked, 440, 0, `={{ ${asked} }}`),
         sheetsNode("test-setup-clear", SETUP.clearRows, 660, 0, { ...onTab, operation: "clear", clear: "wholeSheet", keepFirstRow: true }, once),

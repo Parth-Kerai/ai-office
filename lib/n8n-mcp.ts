@@ -19,7 +19,8 @@ import { isLive, type N8nClient } from "./n8n-client";
  *    update, archive, create...); none of them is reachable from this file.
  *  - execute_workflow is only ever sent with executionMode "manual", and
  *    startTestRun refuses any workflow whose name does not start with [TEST]
- *    or that is switched on.
+ *    or that is switched on. The same refusal guards n8n's test with sample
+ *    data (prepare_workflow_pin_data, test_workflow).
  *  - The token is read from .env and is never put in a message, a log or an
  *    error.
  */
@@ -33,8 +34,13 @@ export class N8nMcpError extends Error {
   }
 }
 
-/** The only n8n MCP tools the office may call. Reads, one check, and a manual test run. */
-export const MCP_TOOLS = ["search_nodes", "get_node_types", "validate_node_config", "list_credentials", "explore_node_resources", "execute_workflow"] as const;
+/**
+ * The only n8n MCP tools the office may call. Reads, one check, and test runs.
+ * The last two (the owner's yes of 2026-11-15) are n8n's test with sample data
+ * standing in for steps: they are only reached through `pinShapes` and
+ * `testWithPins` below, which refuse anything but a switched-off [TEST] copy.
+ */
+export const MCP_TOOLS = ["search_nodes", "get_node_types", "validate_node_config", "list_credentials", "explore_node_resources", "execute_workflow", "prepare_workflow_pin_data", "test_workflow"] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 
 /** The exact clicks to get the token, shown wherever it is missing or rejected. */
@@ -110,7 +116,7 @@ export function createN8nMcp(o: N8nMcpOptions) {
     return `n8n's MCP address returned HTTP ${status}.`;
   }
 
-  async function send(method: string, params: unknown, opts: { notification?: boolean; toolName?: string } = {}): Promise<unknown> {
+  async function send(method: string, params: unknown, opts: { notification?: boolean; toolName?: string; timeoutMs?: number } = {}): Promise<unknown> {
     const id = opts.notification ? undefined : nextId++;
     const headers: Record<string, string> = {
       authorization: `Bearer ${o.token}`,
@@ -129,11 +135,11 @@ export function createN8nMcp(o: N8nMcpOptions) {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", ...(id === undefined ? {} : { id }), method, ...(params === undefined ? {} : { params }) }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? timeoutMs),
       });
     } catch (err) {
       const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-      throw new N8nMcpError(timedOut ? `n8n did not answer within ${Math.round(timeoutMs / 1000)} seconds.` : `Could not reach n8n at ${o.baseUrl}. Check N8N_BASE_URL and your internet connection.`);
+      throw new N8nMcpError(timedOut ? `n8n did not answer within ${Math.round((opts.timeoutMs ?? timeoutMs) / 1000)} seconds.` : `Could not reach n8n at ${o.baseUrl}. Check N8N_BASE_URL and your internet connection.`);
     }
     const text = await res.text();
     if (!res.ok) throw new N8nMcpError(explain(res.status), res.status);
@@ -165,13 +171,14 @@ export function createN8nMcp(o: N8nMcpOptions) {
     return connected;
   }
 
-  async function callTool(name: McpToolName, args: Record<string, unknown>): Promise<unknown> {
+  /** `waitMs`: how long to wait for the answer, for the one tool that waits for a whole run (test_workflow). */
+  async function callTool(name: McpToolName, args: Record<string, unknown>, waitMs?: number): Promise<unknown> {
     if (!(MCP_TOOLS as readonly string[]).includes(name)) throw new N8nMcpError(`The office may not use n8n's "${name}" tool.`);
     if (name === "execute_workflow" && args.executionMode !== "manual") {
       throw new N8nMcpError("The office only starts manual test runs. It never starts a live (production) run.");
     }
     await connect();
-    const r = (await send("tools/call", { name, arguments: args }, { toolName: name })) as
+    const r = (await send("tools/call", { name, arguments: args }, { toolName: name, timeoutMs: waitMs })) as
       | { content?: Array<{ type?: string; text?: string }>; isError?: boolean; structuredContent?: unknown }
       | undefined;
     const text = (r?.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
@@ -254,39 +261,84 @@ export function mcpFromEnv(env: Record<string, string | undefined> = process.env
   return createN8nMcp({ baseUrl: n8nBaseUrl(env), token, fetchImpl });
 }
 
+/** What starts a run: nothing (Manual, Schedule), a web request, a filled-in form, or a chat message. */
+export interface RunStart {
+  webhook?: { method: string; body: Record<string, unknown>; query?: Record<string, string>; headers?: Record<string, string> };
+  form?: Record<string, unknown>;
+  chat?: string;
+}
+
+/** Reads the workflow (public API) and refuses it unless its name starts with [TEST] and it is switched off. */
+async function onlyTestCopy(client: Pick<N8nClient, "getWorkflow">, workflowId: string, doing: string): Promise<void> {
+  const wf = await client.getWorkflow(workflowId);
+  if (typeof wf.name !== "string" || !wf.name.startsWith("[TEST]")) {
+    throw new N8nMcpError(`Refused to ${doing} "${wf.name}": the office only starts runs of workflows whose name starts with [TEST].`);
+  }
+  if (isLive(wf)) throw new N8nMcpError(`Refused to ${doing} "${wf.name}": it is switched on in n8n.`);
+}
+
+const runIdOf = (r: unknown): string | null => {
+  const o = typeof r === "object" && r ? (r as { executionId?: unknown; id?: unknown; execution?: { id?: unknown } }) : null;
+  const id = o ? (o.executionId ?? o.execution?.id ?? o.id) : undefined;
+  return id === undefined || id === null || String(id) === "" ? null : String(id);
+};
+
 /**
- * Starts one manual run of a [TEST] copy, with the given webhook data, and
- * returns the run's id. The workflow is read first (public API) and refused
- * unless its name starts with [TEST] and it is switched off.
+ * Starts one manual run of a [TEST] copy and returns the run's id. A Webhook
+ * gets the request, a Form Trigger the filled-in fields, a Chat Trigger the
+ * message; a Manual or Schedule trigger is started with nothing. The workflow
+ * is read first (public API) and refused unless its name starts with [TEST]
+ * and it is switched off.
  */
 export async function startTestRun(
   mcp: Pick<N8nMcp, "callTool">,
   client: Pick<N8nClient, "getWorkflow">,
   workflowId: string,
-  input: { triggerNodeName: string; webhook?: { method: string; body: Record<string, unknown>; query?: Record<string, string>; headers?: Record<string, string> } },
+  input: { triggerNodeName: string } & RunStart,
 ): Promise<string> {
-  const wf = await client.getWorkflow(workflowId);
-  if (typeof wf.name !== "string" || !wf.name.startsWith("[TEST]")) {
-    throw new N8nMcpError(`Refused to run "${wf.name}": the office only starts runs of workflows whose name starts with [TEST].`);
-  }
-  if (isLive(wf)) throw new N8nMcpError(`Refused to run "${wf.name}": it is switched on in n8n.`);
-  const r = (await mcp.callTool("execute_workflow", {
-    workflowId,
-    executionMode: "manual",
-    triggerNodeName: input.triggerNodeName,
-    ...(input.webhook
-      ? {
-          inputs: {
-            webhookData: {
-              method: input.webhook.method, body: input.webhook.body,
-              ...(input.webhook.query && Object.keys(input.webhook.query).length ? { query: input.webhook.query } : {}),
-              ...(input.webhook.headers && Object.keys(input.webhook.headers).length ? { headers: input.webhook.headers } : {}),
-            },
-          },
-        }
-      : {}),
-  })) as { executionId?: unknown; id?: unknown; execution?: { id?: unknown } } | string | undefined;
-  const id = typeof r === "object" && r ? (r.executionId ?? r.execution?.id ?? r.id) : undefined;
-  if (id === undefined || id === null || String(id) === "") throw new N8nMcpError("n8n started the run but did not say which run it is.");
-  return String(id);
+  await onlyTestCopy(client, workflowId, "run");
+  const web = input.webhook ?? null;
+  const inputs =
+    web ? {
+      webhookData: {
+        method: web.method, body: web.body,
+        ...(web.query && Object.keys(web.query).length ? { query: web.query } : {}),
+        ...(web.headers && Object.keys(web.headers).length ? { headers: web.headers } : {}),
+      },
+    }
+    : input.form ? { formData: input.form }
+    : input.chat !== undefined ? { chatInput: input.chat }
+    : null;
+  const r = await mcp.callTool("execute_workflow", { workflowId, executionMode: "manual", triggerNodeName: input.triggerNodeName, ...(inputs ? { inputs } : {}) });
+  const id = runIdOf(r);
+  if (!id) throw new N8nMcpError("n8n started the run but did not say which run it is.");
+  return id;
+}
+
+/**
+ * What n8n says each step of a [TEST] copy would need as sample data (the
+ * shape of its output), for the steps n8n can stand in for. A read: nothing
+ * is run, and n8n returns shapes only, never the owner's data.
+ */
+export async function pinShapes(mcp: Pick<N8nMcp, "callTool">, client: Pick<N8nClient, "getWorkflow">, workflowId: string): Promise<unknown> {
+  await onlyTestCopy(client, workflowId, "prepare a test of");
+  return mcp.callTool("prepare_workflow_pin_data", { workflowId });
+}
+
+/**
+ * n8n's test of a [TEST] copy with sample data standing in for the named
+ * steps (the trigger, usually). n8n waits for the run and answers when it has
+ * ended. Refused unless the workflow's name starts with [TEST] and it is
+ * switched off.
+ */
+export async function testWithPins(
+  mcp: Pick<N8nMcp, "callTool">,
+  client: Pick<N8nClient, "getWorkflow">,
+  workflowId: string,
+  input: { triggerNodeName: string; pinData: Record<string, Array<{ json: Record<string, unknown> }>>; timeoutSeconds?: number },
+): Promise<{ runId: string | null; raw: unknown }> {
+  await onlyTestCopy(client, workflowId, "test");
+  const seconds = input.timeoutSeconds ?? 120;
+  const raw = await mcp.callTool("test_workflow", { workflowId, pinData: input.pinData, triggerNodeName: input.triggerNodeName, timeout: seconds }, (seconds + 20) * 1000);
+  return { runId: runIdOf(raw), raw };
 }

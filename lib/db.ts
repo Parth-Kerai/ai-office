@@ -465,6 +465,8 @@ export interface JobFlowState {
     workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; httpMethod: string;
     changes: string[]; todo?: string[]; createdAt: string;
     results: Record<string, { status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; failedNode: string | null; nodesRun: string[]; at: string }>;
+    /** How the office starts a run of the self-fix loop's copy by itself, for any kind of trigger. `trigger` stays what the hand test card knows. */
+    start?: "webhook" | "form" | "chat" | "manual" | "schedule" | "app";
     /** The self-fix loop's copy: steps keep the owner's real logins and the office starts the runs itself. */
     auto?: boolean;
     /** Steps switched off in the copy for safety: they must stay off, and a test cannot require them. */

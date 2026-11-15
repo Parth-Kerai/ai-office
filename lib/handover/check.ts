@@ -1,6 +1,6 @@
 import { placeholderFields, standInValue } from "../hana/audit";
 import type { Build } from "../schemas/team";
-import { cutDefinition, describesStep, hasDefinition, isShown, parseDefinition, variantKey, variantOfNode, type FieldLookup, type StepDefinition, type Variant } from "./definition";
+import { columnLookups, cutDefinition, describesStep, hasDefinition, isShown, parseDefinition, siblingOperations, variantKey, variantOfNode, type FieldLookup, type StepDefinition, type Variant } from "./definition";
 
 /**
  * Kai's check of EVERY step before he hands a build over (the owner's rule,
@@ -40,6 +40,8 @@ export interface HandoverTools {
   lookup(q: {
     nodeType: string; version: number; methodName: string; methodType: "listSearch" | "loadOptions";
     credentialType: string; credentialId: string; currentNodeParameters?: Record<string, unknown>;
+    /** Search text for a chooser's list (a long list comes one page at a time). */
+    filter?: string;
   }): Promise<Array<{ name: string; value: string }>>;
 }
 
@@ -108,6 +110,7 @@ type Rl = { __rl: true; mode?: unknown; value?: unknown; cachedResultName?: unkn
 const STICKY = "n8n-nodes-base.stickyNote";
 const isRl = (v: unknown): v is Rl => !!v && typeof v === "object" && (v as { __rl?: unknown }).__rl === true;
 const isExpression = (s: string) => s.trim().startsWith("=");
+const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const same = (a: string, b: string) => a.trim().replace(/^#/, "").toLowerCase() === b.trim().replace(/^#/, "").toLowerCase();
 const quote = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
@@ -442,19 +445,54 @@ export async function checkHandover(
   let asked = 0;
   type Found = { ok: true; list: Array<{ name: string; value: string }> } | { ok: false; why: string };
   const cache = new Map<string, Promise<Found>>();
-  const readList = (node: WfNode, look: FieldLookup, login: SavedLogin): Promise<Found> => {
-    const key = `${node.type}|${node.typeVersion}|${look.kind}|${look.method}|${login.id}|${JSON.stringify(node.parameters)}`;
+  /** `search`: only what matches this text. A long list comes one page at a time, so a name that is not on the first page is searched for. */
+  const readList = (node: WfNode, look: FieldLookup, login: SavedLogin, search?: string): Promise<Found> => {
+    const key = `${node.type}|${node.typeVersion}|${look.kind}|${look.method}|${login.id}|${search ?? ""}|${JSON.stringify(node.parameters)}`;
     let p = cache.get(key);
     if (!p) {
       if (asked >= max) return Promise.resolve({ ok: false, why: `the check reads at most ${max} lists per build` });
       asked++;
       p = live!
-        .lookup({ nodeType: node.type, version: node.typeVersion, methodName: look.method, methodType: look.kind, credentialType: login.type, credentialId: login.id, currentNodeParameters: node.parameters })
+        .lookup({ nodeType: node.type, version: node.typeVersion, methodName: look.method, methodType: look.kind, credentialType: login.type, credentialId: login.id, currentNodeParameters: node.parameters, ...(search ? { filter: search } : {}) })
         .then((list): Found => (list.length ? { ok: true, list } : { ok: false, why: "the list came back empty" }))
         .catch((err): Found => ({ ok: false, why: why(err) }));
       cache.set(key, p);
     }
     return p;
+  };
+
+  /**
+   * The real columns of the table or sheet a step writes to. n8n has no one way to ask for them; a step type lists
+   * them where it lets you pick a column (to filter by, to sort by, to match on). So the check looks for such a list
+   * in the step's own definition, then in the definitions of the step type's other operations. Nothing here names an app.
+   */
+  const columnMethods = new Map<string, Promise<FieldLookup | null>>();
+  const columnMethod = (node: WfNode, def: StepDefinition): Promise<FieldLookup | null> => {
+    const v = variantOfNode(node);
+    const key = `${v.type}|${v.version ?? ""}|${v.resource ?? ""}`;
+    let p = columnMethods.get(key);
+    if (!p) {
+      p = (async () => {
+        const own = columnLookups(def)[0];
+        if (own) return own;
+        const whole = await live!.nodeDefinitions([{ nodeId: v.type }]);
+        if (hasDefinition(whole, v.type)) return columnLookups(parseDefinition(cutDefinition(whole, v.type)))[0] ?? null;
+        for (const operation of siblingOperations(whole, v.resource, v.operation).slice(0, 8)) {
+          const text = await live!.nodeDefinitions([{ nodeId: v.type, resource: v.resource, operation, version: v.version }]);
+          if (!hasDefinition(text, v.type)) continue;
+          const found = columnLookups(parseDefinition(cutDefinition(text, v.type)))[0];
+          if (found) return found;
+        }
+        return null;
+      })().catch(() => null);
+      columnMethods.set(key, p);
+    }
+    return p;
+  };
+  const readColumns = async (node: WfNode, def: StepDefinition, login: SavedLogin): Promise<Found> => {
+    const method = await columnMethod(node, def);
+    if (!method) return { ok: false, why: "n8n offers no list of this step's columns" };
+    return readList(node, method, login);
   };
 
   /** Values that could not be looked up, gathered per step and reason so the report stays short. */
@@ -526,7 +564,12 @@ export async function checkHandover(
 
           if (standIn) {
             // A chooser given by name only: the name resolves to the real ID.
-            const byName = v.name && !standInValue(v.name) ? list.filter((x) => same(x.name, v.name)) : [];
+            let byName = v.name && !standInValue(v.name) ? list.filter((x) => same(x.name, v.name)) : [];
+            // Not on the first page of a long list: search for the name itself.
+            if (rl && byName.length === 0 && v.name && !standInValue(v.name) && look.kind === "listSearch") {
+              const searched = await readList(node, look, login, v.name);
+              if (searched.ok) byName = searched.list.filter((x) => same(x.name, v.name));
+            }
             if (rl && byName.length === 1) {
               hit.holder[hit.key] = { __rl: true, mode: look.modes.includes("list") || look.modes.length === 0 ? "list" : "id", value: byName[0].value, cachedResultName: byName[0].name };
               report.changed.push(`"${step}": "${byName[0].name}" (${hit.at}) was found through your login "${login.name}" and its real ID was filled in.`);
@@ -555,7 +598,12 @@ export async function checkHandover(
             continue;
           }
 
-          const match = list.find((x) => x.value === v.text || same(x.name, v.text));
+          let match = list.find((x) => x.value === v.text || same(x.name, v.text));
+          // Not on the first page of a long list: search for it by the name the build gives, or by the value itself.
+          if (!match && look.kind === "listSearch") {
+            const searched = await readList(node, look, login, v.name && !standInValue(v.name) ? v.name : v.text);
+            if (searched.ok) match = searched.list.find((x) => x.value === v.text || same(x.name, v.text));
+          }
           if (match) {
             report.confirmed.push(`"${step}": ${hit.at} "${match.name}" exists (read through your login "${login.name}").`);
             continue;
@@ -574,6 +622,105 @@ export async function checkHandover(
             lesson: notFoundLesson(node.type, look.path),
           });
         }
+      }
+    }
+
+    // ---- 6. column mappings: nothing left empty, and every mapped column really exists ----
+    for (const path of d?.def.mappers ?? []) {
+      const mapper = isPlain(node.parameters[path]) ? (node.parameters[path] as Record<string, unknown>) : null;
+      const auto = String(mapper?.mappingMode ?? "") === "autoMapInputData";
+      const value = isPlain(mapper?.value) ? (mapper!.value as Record<string, unknown>) : {};
+      const mapped = Object.keys(value);
+      const matching = Array.isArray(mapper?.matchingColumns) ? (mapper!.matchingColumns as unknown[]).filter((x): x is string => typeof x === "string" && x.trim() !== "") : [];
+      const empty = !auto && mapped.length === 0;
+      // A step that changes rows it has to find first needs a column to find them by. Told from the operation's name, for any app.
+      const needsMatch = /update|upsert/i.test(String(node.parameters.operation ?? "")) && matching.length === 0;
+      if (auto && !needsMatch && matching.length === 0) continue; // "Map automatically": the columns come from the data when the workflow runs
+      // The table or sheet itself is still open (reported above): its columns cannot be read yet. An empty mapping is reported all the same.
+      const tableOpen = report.items.some((i) => i.workflow === where && i.steps.includes(node.name) && (i.kind === "unfilled" || i.kind === "not_found"));
+      const cols: Found = !login ? { ok: false, why: "the step has no saved login yet" } : tableOpen ? { ok: false, why: "the table or sheet it writes to is not chosen yet" } : await readColumns(node, d!.def, login);
+      const real = cols.ok ? cols.list : [];
+      const realNames = real.map((c) => c.name || c.value);
+      const isReal = (name: string) => real.some((c) => c.value === name || c.name === name);
+      const shown = cols.ok ? `The real columns there (read through the login "${login!.name}"): ${quote(realNames.slice(0, 60))}.` : `The real columns could not be read (${cols.why}).`;
+      const mapperLesson = {
+        errorType: "column_mapping", nodeType: node.type,
+        problem: "A step that writes rows was handed over with its column mapping empty, or mapped to columns the real table or sheet does not have.",
+        cause: "The builder did not know the real column names, so the mapping was left empty or written from the plan's wording.",
+        fix: 'Read the real columns through the saved login and map each one by its exact name ("Map Each Column Manually"), or use "Map Automatically" when the incoming fields are named exactly like the columns. A step that updates rows also names the column to match on.',
+      };
+
+      if (empty) {
+        wantsDefinition.add(node);
+        add({
+          kind: "unfilled", workflow: where, steps: [node.name],
+          problem: `In the step "${step}", the column mapping (${path}) is empty: it would write nothing.`,
+          kai:
+            `In "${node.name}", ${path} maps no columns, so the step would write nothing. ${shown}\n` +
+            `Map every column the plan and the job details fill: { "mappingMode": "defineBelow", "value": { "<exact column name>": "={{ ... }}" }, "schema": [one entry per real column] }. ` +
+            `If the item that reaches this step has fields named exactly like the columns, use { "mappingMode": "autoMapInputData", "value": {} } ("Map Automatically") instead.`,
+          owner:
+            `The step "${step}": no columns are mapped, so it would write nothing. ${shown} ` +
+            `In n8n: open the workflow, double-click the step, and under "Columns" choose "Map Automatically" (when the incoming fields are named like the columns) or "Map Each Column Manually" and fill in each column.`,
+          lesson: mapperLesson,
+        });
+        continue;
+      }
+      if (!cols.ok) {
+        skipLookup(step, cols.why, `${path} (the mapped columns)`);
+        if (needsMatch) {
+          add({
+            kind: "unfilled", workflow: where, steps: [node.name],
+            problem: `The step "${step}" changes existing rows, but no column to match on is named (${path}.matchingColumns).`,
+            kai: `"${node.name}" changes existing rows, so it must say which column finds the row: set ${path}.matchingColumns to [ "<exact column name>" ] and map that column in ${path}.value. ${shown}`,
+            owner: `The step "${step}" changes existing rows but does not say which column finds the row. In n8n: open the step and choose the "Column to match on".`,
+            lesson: mapperLesson,
+          });
+        }
+        continue;
+      }
+      // A name that differs only in capitals or spaces from exactly one real column: there is no choice to make.
+      const fix = (name: string): string | null => {
+        const close = real.filter((c) => same(c.name, name) || same(c.value, name));
+        return close.length === 1 ? close[0].value : null;
+      };
+      const unknown: string[] = [];
+      for (const name of mapped) {
+        if (isReal(name)) continue;
+        const right = fix(name);
+        if (right && !(right in value)) {
+          value[right] = value[name];
+          delete value[name];
+          report.changed.push(`"${step}": the mapped column "${name}" is really called "${right}" there, and was corrected.`);
+        } else unknown.push(name);
+      }
+      const badMatch: string[] = [];
+      matching.forEach((name, i) => {
+        if (isReal(name)) return;
+        const right = fix(name);
+        if (right) (mapper!.matchingColumns as unknown[])[i] = right;
+        else badMatch.push(name);
+      });
+      if (unknown.length || badMatch.length || needsMatch) {
+        wantsDefinition.add(node);
+        const what = [
+          unknown.length ? `maps ${plural(unknown.length, "the column", "the columns")} ${quote(unknown)}, which ${plural(unknown.length, "does", "do")} not exist there` : "",
+          badMatch.length ? `matches rows on ${quote(badMatch)}, which ${plural(badMatch.length, "is", "are")} not ${plural(badMatch.length, "a column", "columns")} there` : "",
+          needsMatch ? "changes existing rows but names no column to match on" : "",
+        ].filter(Boolean).join(", and ");
+        add({
+          kind: unknown.length || badMatch.length ? "not_found" : "unfilled", workflow: where, steps: [node.name],
+          problem: `The step "${step}" ${what}.`,
+          kai:
+            `"${node.name}" ${what}. ${shown}\nUse the real column names exactly as written (in ${path}.value, ${path}.schema and ${path}.matchingColumns). ` +
+            `If the plan needs a column that is not there, keep it and say so under "uncertain": the owner must add that column.`,
+          owner:
+            `The step "${step}" ${what}. ${shown} In n8n: open the workflow, double-click the step and map to the real columns under "Columns"` +
+            `${needsMatch || badMatch.length ? ', and choose the "Column to match on"' : ""}. If a column the workflow needs is missing, add it in the app first.`,
+          lesson: mapperLesson,
+        });
+      } else {
+        report.confirmed.push(`"${step}": ${mapped.length ? `the ${mapped.length} mapped ${plural(mapped.length, "column", "columns")} exist` : "the column to match on exists"} there (read through your login "${login!.name}").`);
       }
     }
 

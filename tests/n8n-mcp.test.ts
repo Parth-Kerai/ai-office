@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MCP_TOOLS, N8nMcpError, createN8nMcp, mcpFromEnv, mcpTokenSet, readRpcReply, startTestRun, type McpToolName } from "@/lib/n8n-mcp";
+import { MCP_TOOLS, N8nMcpError, createN8nMcp, mcpFromEnv, mcpTokenSet, pinShapes, readRpcReply, startTestRun, testWithPins, type McpToolName } from "@/lib/n8n-mcp";
 import type { N8nWorkflow } from "@/lib/n8n-client";
 
 type Call = { url: string; headers: Record<string, string>; body: { id?: number; method: string; params?: Record<string, unknown> } };
@@ -59,8 +59,9 @@ describe("n8n MCP client", () => {
     expect(readRpcReply("application/json", "not json", 1)).toBeNull();
   });
 
-  it("only knows reads, one check and a test run: nothing that publishes, updates, creates or deletes", () => {
-    expect([...MCP_TOOLS].sort()).toEqual(["execute_workflow", "explore_node_resources", "get_node_types", "list_credentials", "search_nodes", "validate_node_config"]);
+  it("only knows reads, one check and test runs: nothing that publishes, updates, creates or deletes", () => {
+    // prepare_workflow_pin_data and test_workflow: the owner's yes of 2026-11-15, "only for switched-off [TEST] copies".
+    expect([...MCP_TOOLS].sort()).toEqual(["execute_workflow", "explore_node_resources", "get_node_types", "list_credentials", "prepare_workflow_pin_data", "search_nodes", "test_workflow", "validate_node_config"]);
     expect(MCP_TOOLS.some((t) => /publish|update|archive|delete|create|restore|install|mutate/i.test(t))).toBe(false);
   });
 
@@ -178,6 +179,47 @@ describe("starting a test run", () => {
     await expect(startTestRun(mcp, reader(wf({ active: true })), "w1", { triggerNodeName: "Webhook" })).rejects.toThrow(/switched on/);
     await expect(startTestRun(mcp, reader(wf({ activeVersionId: "v9" })), "w1", { triggerNodeName: "Webhook" })).rejects.toThrow(/switched on/);
     expect(started).toBe(0);
+  });
+
+  it("starts a form with its fields, a chat with its message, and a schedule or manual trigger with nothing", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const mcp = { callTool: async (_n: string, args: Record<string, unknown>) => (sent.push(args), { executionId: 5 }) };
+    await startTestRun(mcp, reader(wf({})), "w1", { triggerNodeName: "Form", form: { Name: "[TEST] Jo", Email: "jo@example.com" } });
+    await startTestRun(mcp, reader(wf({})), "w1", { triggerNodeName: "Chat", chat: "What are your opening hours?" });
+    await startTestRun(mcp, reader(wf({})), "w1", { triggerNodeName: "Every Morning" });
+    expect(sent[0]).toEqual({ workflowId: "w1", executionMode: "manual", triggerNodeName: "Form", inputs: { formData: { Name: "[TEST] Jo", Email: "jo@example.com" } } });
+    expect(sent[1]).toEqual({ workflowId: "w1", executionMode: "manual", triggerNodeName: "Chat", inputs: { chatInput: "What are your opening hours?" } });
+    expect(sent[2]).toEqual({ workflowId: "w1", executionMode: "manual", triggerNodeName: "Every Morning" });
+  });
+
+  it("n8n's test with sample data: only a switched-off [TEST] copy, with the sample data for the trigger and nothing else", async () => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const mcp = { callTool: async (name: string, args: Record<string, unknown>) => (calls.push({ name, args }), name === "test_workflow" ? { executionId: "271", status: "success" } : { nodesWithoutSchema: ["New Email"] }) };
+    const pinData = { "New Email": [{ json: { subject: "[TEST] hello" } }] };
+    expect(await testWithPins(mcp, reader(wf({})), "w1", { triggerNodeName: "New Email", pinData })).toMatchObject({ runId: "271" });
+    expect(await pinShapes(mcp, reader(wf({})), "w1")).toEqual({ nodesWithoutSchema: ["New Email"] });
+    expect(calls).toEqual([
+      { name: "test_workflow", args: { workflowId: "w1", pinData, triggerNodeName: "New Email", timeout: 120 } },
+      { name: "prepare_workflow_pin_data", args: { workflowId: "w1" } },
+    ]);
+
+    // Anything that is not a switched-off [TEST] copy is refused before n8n is asked.
+    calls.length = 0;
+    for (const real of [wf({ name: "Client: real workflow" }), wf({ active: true }), wf({ activeVersionId: "v9" })]) {
+      await expect(testWithPins(mcp, reader(real), "w1", { triggerNodeName: "New Email", pinData })).rejects.toThrow(/Refused/);
+      await expect(pinShapes(mcp, reader(real), "w1")).rejects.toThrow(/Refused/);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("the two test tools are reached only through those two guarded functions", async () => {
+    const { readFileSync, readdirSync, statSync } = await import("node:fs");
+    const path = await import("node:path");
+    const files: string[] = [];
+    const walk = (dir: string) => { for (const f of readdirSync(dir)) { const p = path.join(dir, f); if (statSync(p).isDirectory()) walk(p); else if (/\.tsx?$/.test(f)) files.push(p); } };
+    for (const dir of ["lib", "app", "components"]) walk(path.join(process.cwd(), dir));
+    const users = files.filter((f) => /"(test_workflow|prepare_workflow_pin_data)"/.test(readFileSync(f, "utf8"))).map((f) => path.relative(process.cwd(), f).replace(/\\/g, "/"));
+    expect(users).toEqual(["lib/n8n-mcp.ts"]);
   });
 
   it("says so when n8n does not name the run", async () => {

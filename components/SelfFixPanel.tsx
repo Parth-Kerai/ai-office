@@ -29,7 +29,8 @@ export function SelfFixPanel({ jobId, live, onChanged }: { jobId: string; live: 
   const [allowWrites, setAllowWrites] = useState(false);
   const [channels, setChannels] = useState<Record<string, string>>({});
   const sf = live.selfFix;
-  if (!sf || !live.hasBuild || live.job.status !== "done" || !live.testable.ok) return null;
+  // Any kind of trigger: the office starts a webhook, a form, a chat or a schedule itself, and stands in for an app's trigger with sample data.
+  if (!sf || !live.hasBuild || live.job.status !== "done") return null;
 
   const call = async (body: unknown) => {
     const res = await fetch(`/api/jobs/${jobId}/self-fix`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

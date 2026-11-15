@@ -8,7 +8,7 @@ Chat Trigger: starts the workflow when someone sends a message in n8n's own chat
 - `responseNodes` needs one or more `@n8n/n8n-nodes-langchain.chat` nodes inside the flow (that node is NOT in the catalog).
 - `public: true` makes the chat reachable from outside; `mode` then chooses `hostedChat` (a chat page served by n8n) or `webhook` (a widget embedded in another page).
 - `options.loadPreviousSession` only restores what the chat window shows. It does not give the Agent memory: that comes from a memory sub-node on the Agent.
-- A test copy made by the office can only be test-run when the workflow starts with a Webhook or Manual trigger, so a chat workflow is tested by hand in n8n's chat.
+- Testing: the office's "Test and fix" starts a chat workflow by itself, with one message as `chatInput`. Only the hand test card ("Test run in n8n") needs a Webhook or Manual trigger.
 
 ```typescript
 /**

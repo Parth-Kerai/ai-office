@@ -35,9 +35,11 @@ export interface StepDefinition {
   /** Settings this definition is written for: it only describes a step whose settings have exactly these values ("resource" -> "message"). */
   pinned: Record<string, string>;
   lookups: FieldLookup[];
+  /** Top-level settings that map values to the columns of a table or sheet ("columns"): n8n's column mapper. */
+  mappers: string[];
 }
 
-const EMPTY: StepDefinition = { parsed: false, displayName: null, credentialTypes: [], settings: [], choices: {}, pinned: {}, lookups: [] };
+const EMPTY: StepDefinition = { parsed: false, displayName: null, credentialTypes: [], settings: [], choices: {}, pinned: {}, lookups: [], mappers: [] };
 
 /** `{ select: ["channel"], type: ["a", "b"] }` -> { select: ["channel"], type: ["a", "b"] }. Conditions on other levels ("/x", "&x") are left out. */
 function readShow(text: string): Record<string, unknown[]> {
@@ -69,6 +71,7 @@ export function parseDefinition(text: string): StepDefinition {
   const choices: Record<string, string[]> = {};
   const pinned: Record<string, string> = {};
   const lookups: FieldLookup[] = [];
+  const mappers: string[] = [];
   /** Names of the settings we are inside of ("" for a nameless block). */
   const stack: string[] = [];
   let inDoc = false;
@@ -105,6 +108,7 @@ export function parseDefinition(text: string): StepDefinition {
         if (fixed.length && !rest.includes("{")) choices[name] = fixed;
         const only = /^'([^']*)';?$/.exec(rest);
         if (only) pinned[name] = only[1];
+        if (/\bResourceMapperValue\b/.test(rest)) mappers.push(name);
       }
       if (doc.kind && doc.method) {
         const modes = [...(/mode:\s*([^;]+);/.exec(rest)?.[1] ?? "").matchAll(/'([^']*)'/g)].map((m) => m[1]);
@@ -123,12 +127,46 @@ export function parseDefinition(text: string): StepDefinition {
     }
     if (delta < 0) {
       for (let k = 0; k < -delta; k++) {
-        if (stack.length === 0) return { parsed: true, displayName, credentialTypes, settings, choices, pinned, lookups }; // the closing brace of the settings block
+        if (stack.length === 0) return { parsed: true, displayName, credentialTypes, settings, choices, pinned, lookups, mappers }; // the closing brace of the settings block
         stack.pop();
       }
     }
   }
-  return { parsed: true, displayName, credentialTypes, settings, choices, pinned, lookups };
+  return { parsed: true, displayName, credentialTypes, settings, choices, pinned, lookups, mappers };
+}
+
+/**
+ * The drop-downs of a definition that list the columns (or fields) of the
+ * table or sheet the step works on. Told from the lookup's own name, for any
+ * app: n8n calls them "getColumns", "getSheetHeaderRow...", "get...Fields".
+ * The plainest name comes first.
+ */
+export function columnLookups(def: StepDefinition): FieldLookup[] {
+  const seen = new Set<string>();
+  return def.lookups
+    // Not the lists that are only some of the columns ("getAttachmentColumns") or are about one column ("getConditionsForColumn").
+    .filter((l) => l.kind === "loadOptions" && /column|header|field/i.test(l.method) && !/condition|attachment/i.test(l.method) && !/For[A-Z]/.test(l.method))
+    .filter((l) => !seen.has(l.method) && !!seen.add(l.method))
+    .sort((a, b) => a.method.length - b.method.length);
+}
+
+const plainName = (s: string) => s.replace(/_/g, "").toLowerCase();
+
+/**
+ * n8n answers a question about a step type that has several kinds of step,
+ * asked without naming one, with the list of them: "Available resource
+ * (operations): sheet (append, read, update); spreadsheet (create)". Returns
+ * the other operations of this step's resource, readers first.
+ */
+export function siblingOperations(text: string, resource: string | undefined, operation: string | undefined): string[] {
+  const list = /Available resource \(operations\):\s*([^\n]+)/.exec(text)?.[1] ?? "";
+  for (const m of list.matchAll(/([\w-]+)\s*\(([^)]*)\)/g)) {
+    if (plainName(m[1]) !== plainName(resource ?? "")) continue;
+    const ops = m[2].split(",").map((o) => o.trim()).filter((o) => o && plainName(o) !== plainName(operation ?? ""));
+    const reads = /^(get|search|read|list|lookup|find|query)/i;
+    return [...ops.filter((o) => reads.test(o)), ...ops.filter((o) => !reads.test(o))];
+  }
+  return [];
 }
 
 /** Is this definition written for exactly this step? False when it describes another kind of the same step type (another resource, operation or mode). */

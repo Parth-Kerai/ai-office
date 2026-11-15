@@ -211,7 +211,7 @@ export const QaSchema = z.object({
       description: str(),
       payload: z
         .record(z.string(), z.unknown())
-        .describe('Exactly the JSON the caller sends as the request body, e.g. {"name": "Test Patient", "email": "test@example.com"}. Do NOT wrap it in "body", "headers" or "query": n8n adds those itself. Fake data only; example.com emails.'),
+        .describe('What the trigger of the workflow is given. Webhook: exactly the JSON the caller sends as the request body, e.g. {"name": "Test Patient", "email": "test@example.com"}; do NOT wrap it in "body", "headers" or "query": n8n adds those itself. Form Trigger: the fields of the form, by their labels. Chat Trigger: {"chatInput": "<the message>"}. Any other trigger: ONE item exactly as the trigger step hands it on. Fake data only; example.com emails.'),
     }),
   ),
 });
