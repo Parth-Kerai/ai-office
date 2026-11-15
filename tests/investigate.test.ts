@@ -195,6 +195,12 @@ describe("investigation: n8n's definition of the step and the real data in the c
     const down = await investigateStep({ workflow: wf(), step: "Post New Lead", execution: ex }, fakeN8n({ logins: new Error("n8n did not answer") }).tools);
     expect(down.live).toBe(false);
     expect(down.notChecked.join(" ")).toContain("Your n8n could not be asked (n8n did not answer)");
+    // A chooser whose value is worked out by a longer formula: what it pointed at is not known, and that is said (and counted on the "Can't do yet" list).
+    const w = wf();
+    stepOf(w, "Post New Lead").parameters.channelId = { __rl: true, mode: "name", value: "={{ $json.team + '-leads' }}" };
+    const formula = await investigateStep({ workflow: w, step: "Post New Lead", execution: run({ "Create Lead Page": { team: "sales" } }) }, fakeN8n().tools);
+    expect(formula.notChecked).toContain('"channelId" takes its value from a formula, so what it pointed at in this run could not be looked up.');
+    expect(formula.findings).toEqual([]);
     // A step that is not in the workflow.
     const gone = await investigateStep({ workflow: wf(), step: "Nope", execution: ex }, fakeN8n().tools);
     expect(gone.notChecked).toEqual(['The step "Nope" is not in the workflow that ran, so it could not be checked.']);

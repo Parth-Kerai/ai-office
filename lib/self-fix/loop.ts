@@ -7,6 +7,7 @@ import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, 
 import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools } from "../handover/run";
 import { addLessonOnce, lessonsFor, relatedLessons, ready, type LessonRow } from "../hana/store";
 import { loadCatalog } from "../knowledge";
+import { noteCantDo, noteNew, syncCantDoFile, type CantDoKind } from "../cant-do";
 import { investigateStep, investigationBlock, investigationLines, ownerStepsFromFacts, type Investigation } from "../investigate";
 import { pushAndVerify, type N8nClient, type N8nExecution, type N8nWorkflowInput } from "../n8n-client";
 import { pinShapes, startTestRun, testWithPins, type N8nMcp } from "../n8n-mcp";
@@ -299,6 +300,7 @@ export function selfFixReportMd(s: SelfFix): string {
       : ["- No test was run."]),
     "",
     ...(s.notTested.length ? ["## Not tested", ...s.notTested.map((x) => `- ${x}`), ""] : []),
+    ...(s.cantDo?.length ? ['## What the office could not do in this go (counted on its "Can\'t do yet" list)', ...s.cantDo.map((x) => `- ${x}`), "The suggested upgrade for each is in docs/PROGRESS.md, under \"Can't do yet\".", ""] : []),
     `Cost of testing and fixing on this job so far: $${s.spentUsd.toFixed(2)} of its $${s.limitUsd.toFixed(2)} limit.`, "",
   ].join("\n");
 }
@@ -334,6 +336,23 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
   const save = () => {
     state.spentUsd = spent();
     patch(db, jobId, (f) => { f.selfFix = structuredClone(state); });
+  };
+  /** What this go could not do. Each limit is counted once per go on the office's "Can't do yet" list (lib/cant-do.ts). */
+  const met = new Set<string>();
+  const cant = (kind: CantDoKind, withType?: string | null) => {
+    if (met.has(kind)) return;
+    met.add(kind);
+    const title = noteCantDo(db, kind, withType);
+    if (title) (state.cantDo ??= []).push(title);
+  };
+  /** A check's "could not be checked" lines, counted by what they are about. */
+  const cantFromNotChecked = (lines: string[], withType?: string | null) => {
+    for (const l of lines) {
+      if (/gave no exact definition/.test(l)) cant("no_definition", withType);
+      if (/offers no list of this step's columns/.test(l)) cant("no_column_list", withType);
+      if (/\b429\b|too many requests|rate.?limit/i.test(l)) cant("rate_limited");
+      if (/takes its value from a formula/.test(l)) cant("value_from_formula", withType);
+    }
   };
   const say = (agentId: "rosa" | "kai", status: "thinking" | "done" | "error" | "waiting", message: string) => {
     state.now = message;
@@ -378,6 +397,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     if (waits) {
       state.notTested = [`The whole workflow was not tested by the office: ${waits}.`];
       state.ownerSteps = handTest(first.build.workflow.name, trigger.kind, trigger.node.name);
+      cant("waits_for_person", String(trigger.node.type ?? ""));
       return end("needs_owner", `The office cannot test this workflow by itself: ${waits}, and n8n cannot answer for a person. Nothing was run. One test to do by hand is on your list.`);
     }
 
@@ -389,6 +409,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       for (let pass = 0; ; pass++) {
         const known = JSON.stringify(getFlow(db, jobId).handover?.owner ?? null);
         const { report, runId } = await checkEveryStep(db, jobId, pub, tools);
+        cantFromNotChecked(report.notChecked);
         const news = pass > 0 || report.changed.length > 0 || JSON.stringify(ownerList(report)) !== known;
         const fill = itemsForKai(report).length > 0 && news && pass < MAX_HANDOVER_PASSES && !over();
         closeCheck(db, jobId, runId, report, !fill, pub);
@@ -444,7 +465,16 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         url = pushed.url;
       }
       state.notTested = copy.changes.filter((c) => c.includes("switched off for the test"));
+      // Each step left off is something the office cannot test yet: counted by why it was left off.
+      for (const line of state.notTested) {
+        const off = (loadJobFiles(db, jobId).build!.workflow.nodes as Node[]).find((n) => n.name === /^"([^"]+)":/.exec(line)?.[1]);
+        if (!off) continue;
+        if (/test records were not allowed/.test(line)) cant("write_step_off", off.type);
+        else if (/could message real people or change another system/.test(line)) cant(stepRole(off) === "http_write" ? "http_write_off" : "message_step_off", off.type);
+        else if (/uses a real login|AI step's memory/.test(line)) cant("other_login_off", off.type);
+      }
       // A faked trigger is not a tested trigger: said plainly, with the one test only the owner can do.
+      if (copy.start === "app") cant("app_trigger_faked", String(trigger.node.type ?? ""));
       if (copy.start === "app") {
         state.notTested.push(`The trigger "${trigger.node.name}" itself was not tested: sample data stood in for it, because the office cannot make the app fire. Test it once by hand: ${handTest(first.build!.workflow.name, "app", trigger.node.name).join(" ")}`);
       }
@@ -462,6 +492,14 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     if (copy.todo.length) {
       state.ownerSteps = copy.todo;
       return end("needs_owner", `The [TEST] copy cannot run by itself yet: ${copy.todo.length} thing${copy.todo.length === 1 ? "" : "s"} only you can do.`);
+    }
+    // What no test of this go can cover, known before the first one runs.
+    if (first.build.errorWorkflow) cant("error_workflow_not_run");
+    if (!withData) cant("single_run_only", String(trigger.node.type ?? ""));
+    else {
+      const noData = first.qa.testCases.filter((c) => !c.payloadFile);
+      if (noData.some((c) => c.kind === "error_case")) cant("error_path_not_run");
+      if (noData.some((c) => c.kind !== "error_case")) cant("test_without_data");
     }
 
     /**
@@ -661,6 +699,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       addEvent(db, jobId, "rosa", result.status === "pass" ? "test_pass" : "test_fail", `Test "${t.name}": ${result.status.toUpperCase()}. ${result.message}`);
 
       if (result.status === "pass") {
+        if (result.message.includes("Only errors are checked")) cant("only_errors_checked");
         // A fix that made this test pass is worth remembering, for any app.
         for (const p of pending.splice(0).filter((x) => x.test === t.name)) {
           try {
@@ -690,6 +729,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
 
       if (!ex) {
         state.ownerSteps = [result.message, `Open the [TEST] workflow in n8n (${getFlow(db, jobId).testRun?.url ?? ""}) and check that it opens without a warning, then press "Test and fix" again.`];
+        cant("run_not_read", String(trigger.node.type ?? ""));
         return end("stopped", `The test "${t.name}" could not be run: ${result.message}`);
       }
       // ---- the investigation (free, read-only): the step as it ran, n8n's definition of it, and the real data in the
@@ -700,6 +740,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         try {
           inv = withoutSecret(await investigateStep({ workflow: copy.workflow, original: f.build!.workflow as N8nWorkflowInput, step: evidence.step, execution: ex }, tools));
           entry.checked = investigationLines(inv).slice(0, 14);
+          cantFromNotChecked(inv.notChecked, evidence.stepType);
         } catch {
           /* the run's own evidence is still there */
         }
@@ -745,6 +786,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       const done = fixes.get(t.name) ?? 0;
       if (done >= MAX_FIX_TRIES) {
         state.ownerSteps = [`The test "${t.name}" still does not pass after ${MAX_FIX_TRIES} fixes. The last run shows: ${evidenceText(evidence).split("\n")[0]}`, `Open the [TEST] workflow in n8n and look at run ${result.executionId} under "Executions", or give Kai your own instruction and rebuild.`];
+        cant("fixes_exhausted", evidence.stepType);
         return end("stopped", `Stopped: "${t.name}" still fails after ${MAX_FIX_TRIES} fixes. Everything that was tried is listed below.`);
       }
       const noMoney = over();
@@ -767,6 +809,11 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       entry.cause = d.cause;
       entry.fixBy = d.fixBy;
       if (d.step) entry.step = d.step;
+      // Something no rule of the office covers yet, in Rosa's own general words: onto the "Can't do yet" list.
+      if (d.cannotYet) {
+        const title = noteNew(db, d.cannotYet, evidence.stepType);
+        if (title && !state.cantDo?.includes(title)) (state.cantDo ??= []).push(title);
+      }
 
       if (d.fixBy === "owner") {
         state.ownerSteps = d.ownerSteps.length ? d.ownerSteps : [d.cause];
@@ -797,10 +844,12 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
             d.dataFix ? `What the test needs: ${d.dataFix}` : "Look at that run in the [TEST] workflow in n8n, under Executions.",
             `Until this test reaches its end, the workflow's main purpose is not proven. Fix what stands in its way (for example leftover test records in the real place), then press "Test and fix" again.`,
           ];
+          cant("test_data_unfit", evidence.stepType);
           return end("stopped", `Not passed: the main test "${t.name}" did not reach its end. ${d.cause}`);
         }
         entry.fix = "Nothing was changed: the workflow is right, the sample data of this test does not fit it.";
         setAside.add(t.name);
+        cant("test_data_unfit", evidence.stepType);
         state.notTested.push(`The test "${t.name}" was set aside (not passed): ${d.cause}`);
         save();
         index++;
@@ -878,10 +927,13 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     state.ownerSteps = state.ownerSteps.length ? state.ownerSteps : [message];
+    cant("unexpected_stop");
     return end("failed", `The loop stopped: ${message}`);
   } finally {
     release();
     writeJobLog(db, jobId);
+    // The list in docs/PROGRESS.md is brought up to date with what this go met (only its own marked section; never fails).
+    if (met.size > 0 || state.cantDo?.length) syncCantDoFile(db);
     pub({ type: "job", message: state.summary || "Test and fix stopped." });
   }
 }

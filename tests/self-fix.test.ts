@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { FinalMessage, ModelStreamer, StreamRequest } from "@/lib/agents/llm";
 import { loadJobFiles } from "@/lib/agents/team";
+import { listCantDo } from "@/lib/cant-do";
 import { createClient, createJob, getFlow, getJob, insertRun, listRuns, openDb, setFlow, updateJob, type DB } from "@/lib/db";
 import { GENERATED_SECRET_STANDIN, checkHandover, renderHandoverMd, webhookUrl, withSecret } from "@/lib/handover/check";
 import { useHandoverTools } from "@/lib/handover/run";
@@ -1104,5 +1105,67 @@ describe("the investigation: nobody is asked for a cause before the facts are re
     expect(lesson.node_type).toBe("n8n-nodes-base.notion");
     expect(lesson.fix).toContain("Do not rename it in the workflow.");
     expect(lesson.problem + lesson.cause + lesson.fix).not.toMatch(/Leads|Notion account|Loop Cafe/);
+  });
+});
+
+describe("the \"Can't do yet\" list: what a go could not do is counted, once per go", () => {
+  const titles = (db: DB) => listCantDo(db).filter((r) => r.seen_count > 0).map((r) => `${r.kind}:${r.seen_count}:${r.seen_with}`).sort();
+
+  it("counts what no test of the go could cover, says so in the report, and counts again on the next go", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const office = fakeOffice(() => ALL_RAN);
+    const state = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect(state.status).toBe("passed");
+    // The test plan has an error case nobody can send: what the workflow does when a step fails was not tested.
+    expect(state.cantDo).toEqual(["What a workflow does when a step fails is not tested"]);
+    expect(selfFixReportMd(state)).toContain("## What the office could not do in this go (counted on its \"Can't do yet\" list)\n- What a workflow does when a step fails is not tested");
+    expect(titles(db)).toEqual(["error_path_not_run:1:"]);
+    await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect(titles(db)).toEqual(["error_path_not_run:2:"]);
+  });
+
+  it("counts a step left off for safety by why it was left off, with the kind of step and never its name", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    // No test channel, and no yes to test records: the Slack step and the Notion step both stay off.
+    const flow = getFlow(db, job.id);
+    flow.testSetup = { answeredAt: "x", allowWrites: false, testChannels: [] };
+    setFlow(db, job.id, flow);
+    const state = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(fakeOffice(() => ({ "Booking Webhook": { body: { type: "discovery-call" } }, "Only Discovery Calls": { body: { type: "discovery-call" } } }))));
+    expect(titles(db)).toEqual(["error_path_not_run:1:", "message_step_off:1:slack", "write_step_off:1:notion"]);
+    expect(state.cantDo).toContain("A message step is left off when no test channel was named");
+    expect(JSON.stringify(listCantDo(db))).not.toMatch(/Post New Lead|Create Lead Page|Loop Cafe/);
+  });
+
+  it("adds what Rosa says the office cannot handle yet, with her suggested upgrade, and counts three fixes that were not enough", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db);
+    const cannotYet = { title: "A filter on a date in another time zone cannot be judged", now: "The office compares the text of the two dates, so the same moment written in two time zones looks different.", upgrade: "Compare dates as moments in time, not as text, when both sides are dates." };
+    const m = fakeModel({ submit_diagnosis: [diagnosis({ cannotYet }), diagnosis(), diagnosis()], submit_workflow: [brokenFilter(), brokenFilter(), brokenFilter()] });
+    const state = await runSelfFix(db, job.id, m.streamer, deps(fakeOffice(() => STOPS_AT_FILTER)));
+    expect(state.status).toBe("stopped");
+    const rosa = listCantDo(db).find((r) => r.source === "rosa")!;
+    expect(rosa).toMatchObject({ title: cannotYet.title, upgrade: cannotYet.upgrade, seen_count: 1, seen_with: "filter" });
+    expect(listCantDo(db).find((r) => r.kind === "fixes_exhausted")).toMatchObject({ seen_count: 1, seen_with: "filter" });
+    expect(state.cantDo).toEqual(expect.arrayContaining([cannotYet.title, "A test still fails after three fixes"]));
+  });
+
+  it("brings the marked section of the progress file up to date at the end of a go, and touches nothing else in it", async () => {
+    const file = path.join(tmp, "PROGRESS.md");
+    const before = `# Progress\n\nNotes above.\n\n## Can't do yet\n<!-- cant-do-yet:start -->\n(empty)\n<!-- cant-do-yet:end -->\n\n## Next\nNotes below.\n`;
+    fs.writeFileSync(file, before, "utf8");
+    process.env.CANT_DO_FILE = file;
+    try {
+      const db = openDb(":memory:");
+      await runSelfFix(db, doneJob(db, goodBuild()).id, fakeModel({}).streamer, deps(fakeOffice(() => ALL_RAN)));
+    } finally {
+      delete process.env.CANT_DO_FILE;
+    }
+    const after = fs.readFileSync(file, "utf8");
+    expect(after.startsWith("# Progress\n\nNotes above.\n\n## Can't do yet\n<!-- cant-do-yet:start -->\n")).toBe(true);
+    expect(after.endsWith("\n<!-- cant-do-yet:end -->\n\n## Next\nNotes below.\n")).toBe(true);
+    expect(after).toContain("#### Met in real jobs\n1. **What a workflow does when a step fails is not tested** (met 1 time, last on ");
+    expect(after).not.toContain("(empty)");
   });
 });

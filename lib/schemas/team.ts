@@ -233,6 +233,15 @@ export const DiagnosisSchema = z.object({
   fixForKai: z.string().describe('For "kai": the exact change, naming the step and the setting ("In \'Only Discovery Calls\', compare ... with ..."). Otherwise "".'),
   ownerSteps: list().describe('For "owner": the exact clicks, one per entry, starting with where ("In n8n: Credentials, open ..."). Otherwise empty.'),
   dataFix: z.string().default("").describe('For "test_data": what the sample data must be instead so this test can run to its end (for example "the booking ID must be one that is not in the database yet"). Otherwise "".'),
+  cannotYet: z
+    .object({
+      title: str(8).describe("A short name for the thing the office cannot do yet, written for any app."),
+      now: str(15).describe("What happens today because of it, in general words (no client, workflow or person names)."),
+      upgrade: str(15).describe("The upgrade you suggest so the office can handle it next time."),
+    })
+    .nullable()
+    .default(null)
+    .describe("Only when this run shows something the office itself cannot handle yet and that is NOT an ordinary fix for Kai, a task for the owner or unfit sample data: for example a kind of step or data the tests cannot run or judge. Otherwise null."),
   lesson: z
     .object({
       problem: str(10).describe("What was seen, written for any app (no client, workflow or person names)."),

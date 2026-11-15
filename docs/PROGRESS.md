@@ -870,6 +870,119 @@ The owner's goal: "my AI Office should debug and finish any n8n automation the w
 - Code steps are not read for the fields they use.
 - Real data was read for Google Sheets and Gmail only.
 
+#### Step 2: the "Can't do yet" list (2026-11-15, built; waiting for the owner's feedback)
+The owner's decision: "The office keeps the list itself, in one marked section of docs/PROGRESS.md." Also: Hana's "Fix it for me" stays Webhook/Manual only for now and is on the list.
+
+**Built**
+- `lib/cant-do.ts`: the list. Every limit the office knows of is one entry (`KNOWN`), written for any app, with what happens today and a suggested upgrade. The list lives in the database (table `cant_do`); the section below is a copy of it.
+- "Test and fix" counts a limit each time it meets one, once per go (`cant` in `lib/self-fix/loop.ts`): a step left off for safety (by why: a message step, a write, a web call, another login), a faked trigger, a workflow that waits for a person, error paths and the error workflow that no test runs, a test with no sample data, a test judged only by "no error", sample data that still does not fit, three fixes that were not enough, a run that could not be read, a definition or a column list n8n did not give, "too many requests", a value worked out by a formula, and a stop the loop has no rule for. With each: the kinds of step it was met with, never a client's or a workflow's name.
+- Something no entry covers: Rosa can add it when she reads a failed run (`cannotYet` in her finding, the same paid call, no extra cost), in her own general words with the upgrade she suggests.
+- Each go's report (Rosa's document) says what the office could not do in that go.
+- The section below is rewritten by the office at the end of a go, and by `npm run cant-do`. Only the text between the two markers is replaced; a file without exactly one such section is left alone. Tests never write this file.
+
+**Checked**
+- 729 tests pass (13 new: `tests/cant-do.test.ts` 9, 4 in `tests/self-fix.test.ts`). Typecheck clean; a production build passes.
+- `npm run cant-do` on the real office wrote the section below; everything outside the markers was compared before and after and is the same.
+
+**Not checked, said plainly**
+- No real go has run since this was built, so every entry below is "known, not met". The counts start with the next "Test and fix" (the drill in step 3 runs on a scratch copy and does not count here).
+- Rosa adding an entry of her own has not been seen with the real model.
+- The upgrades are suggestions written by Claude Code, not costed and not agreed.
+
+## Can't do yet
+<!-- cant-do-yet:start -->
+_The office keeps this list itself. Each time "Test and fix" meets something it cannot handle, it is counted here; something new is added with a suggested upgrade. Do not edit between the two markers: the office rewrites this part. To see it fresh: `npm run cant-do`._
+
+#### Met in real jobs
+_Nothing yet._
+
+#### Known limits, not met in a job yet
+1. **An app's trigger is not tested itself**
+   - Today: For a trigger that waits for an app (a new email, a new row, a new message), sample data stands in for the trigger. Every step after it runs for real, but whether the trigger fires is not proven. The owner gets one test to do by hand.
+   - Suggested upgrade: For apps where the office already has a login that can create the thing the trigger waits for (send itself an email, add a row), make that thing in a test place and wait for the trigger to fire.
+2. **A workflow that waits for a person is not run**
+   - Today: A second form page, "send and wait for approval" or a wait for an answer stops the run until a person acts. n8n cannot answer for a person, so the workflow is not tested at all; the owner gets one test to do by hand.
+   - Suggested upgrade: Run it up to the waiting step, read the waiting run's own resume address from n8n, answer it with sample data, and judge the rest.
+3. **A message step is left off when no test channel was named**
+   - Today: A step that messages people stays switched off in the test copy unless the owner named a test channel for that kind of step, or the step cannot be pointed at one. It is reported as not tested.
+   - Suggested upgrade: For message steps that cannot be redirected (a direct message, an SMS), let the owner name a test recipient per job, the way emails already go to the owner's own address.
+4. **A step that writes into a real place is left off without the owner's yes**
+   - Today: Without the owner's yes to clearly fake [TEST] records, steps that change real data stay off and are reported as not tested.
+   - Suggested upgrade: Offer a test copy of the place itself (a duplicate table, list or database made for the job) so nothing real is written and no yes is needed.
+5. **A web call that changes something is never run in a test**
+   - Today: An HTTP step that is not a plain read (GET) is always switched off in the test copy, because the office cannot know what the address does. It is reported as not tested.
+   - Suggested upgrade: Let the owner name a test address for that step per job (a sandbox of the same service), and run the step against it.
+6. **A step with a login the test copy cannot make safe is left off**
+   - Today: A step that uses a real login and could change real data, or an AI step's memory, tool or data store, is switched off in the test copy and reported as not tested.
+   - Suggested upgrade: Tell reading from writing for these too (as for ordinary steps), keep the reading ones on, and ask once per job about the writing ones.
+7. **What a workflow does when a step fails is not tested**
+   - Today: Rosa's error cases have no sample data, because a failure cannot be caused from outside. So the branch a workflow takes when a step fails is never run by the tests.
+   - Suggested upgrade: A "fault test": in the [TEST] copy only, point one step at a thing that does not exist, run, and check that the workflow's own error path did what the plan says.
+8. **The error workflow is not tested**
+   - Today: A job's separate error workflow is built and checked step by step, but no test makes the main workflow fail to see it run.
+   - Suggested upgrade: With the fault test above: a [TEST] copy of the error workflow, set as the copy's error handler, and a check that it ran and told the owner.
+9. **A test case that has no sample data is not run**
+   - Today: A test Rosa describes only in words (for example "the form refuses an empty field") has nothing the office can send, so it is not run.
+   - Suggested upgrade: Have Rosa write sample data for every case that can be sent, including data that must be refused, and judge "refused" as the pass.
+10. **Tests other than the main one pass when the run has no error**
+   - Today: Only the main test is judged strictly (the row must hold what was sent). The other tests pass when nothing failed; whether the outcome is right is left to the owner's eye.
+   - Suggested upgrade: Rosa names for each test the step it must end at and the values to expect there; the office compares them with the run.
+11. **The result is read back from the app only for the test sheet**
+   - Today: After a test the office reads the run, and for a Google Sheets step the row in the test tab. For other apps it does not look into the app to see what really arrived.
+   - Suggested upgrade: Where the same kind of step has a "get" or "search" operation, use it through the step's login after the test to read the record back and compare.
+12. **Sample data that still does not fit after one rewrite**
+   - Today: When a test's sample data does not fit a real run, Rosa writes it again once per go. A test that still cannot run is set aside (never passed); a main test stops the go as "Not passed".
+   - Suggested upgrade: Let Rosa read the real place first (which records exist, which IDs are taken) and build the sample data from that, instead of rewriting blind.
+13. **A test still fails after three fixes**
+   - Today: After three fixes of the same test the loop stops and shows everything that was tried. The owner then gives Kai an instruction, or fixes it in n8n.
+   - Suggested upgrade: Before stopping, hand the three tries to Lena for a second opinion on whether the plan itself is wrong (a redesign) rather than the build.
+14. **A test run could not be read**
+   - Today: n8n started the run but the office found no result to read (the run was not saved, or took too long). The go stops; nothing can be diagnosed.
+   - Suggested upgrade: Wait longer for slow workflows (told from the plan), and read a running or waiting run's progress instead of only a finished one.
+15. **A scheduled or manual workflow gets one plain run**
+   - Today: A workflow that starts by itself (a schedule) or by a click takes no data, so the office starts it once. Rosa's other cases (an empty day, a bad record) cannot be fed to it.
+   - Suggested upgrade: Let Rosa prepare the place the workflow reads from (test records for each case) before each run.
+16. **n8n gave no exact definition for a kind of step**
+   - Today: For some kinds or versions of step n8n has no definition the office can read. Then that step's setting names and the real names it points at cannot be checked; the report says so.
+   - Suggested upgrade: Fall back to the definition of the nearest version n8n does have, marked as "nearest, not exact", instead of checking nothing.
+17. **The columns of a table could not be read for a kind of step**
+   - Today: n8n offers no one way to ask for a mapper's columns. Where a step type has no column list in any of its operations, mapped columns are not compared with the real ones.
+   - Suggested upgrade: Use the step type's own "get rows" operation through the login to read one row and take the column names from it.
+18. **n8n answered "too many requests" during a check**
+   - Today: Many checks in a row make n8n refuse for a while. The check does not fail: what was not read is listed under "Could not be checked".
+   - Suggested upgrade: Space the questions out and try the refused ones once more after a pause, before reporting them as not checked.
+19. **A value worked out by a longer formula is not looked up**
+   - Today: When a step takes its channel, sheet or table from one plain field of the data, the investigation looks that value up. A value built by a longer formula, and fields read inside a Code step, are not.
+   - Suggested upgrade: Read the settings as n8n resolved them in the run where n8n records them, or work out simple formulas (joins, defaults) from the run's data.
+20. **The office cannot name the account behind a login**
+   - Today: n8n does not say which account or workspace a saved login is connected to. The office shows what the login can see and concludes from that.
+   - Suggested upgrade: Where an app offers a "who am I" call in its n8n step, use it through the login and show the account's name beside the login.
+21. **Hana's "Fix it for me" and the hand test card need a Webhook or Manual trigger**
+   - Today: Hana can only prove a fix, and the "Test run in n8n" card can only run, on a workflow that starts with a Webhook or Manual trigger. For others Hana teaches instead. (The owner's decision of 2026-11-15: keep it so for now.)
+   - Suggested upgrade: Let both start any trigger the way "Test and fix" does (a form, a chat, a schedule, sample data for an app's trigger).
+22. **Hana can change a step's settings, not the shape of a workflow**
+   - Today: A fix by Hana is a change to settings, or switching a step back on. Adding, removing or re-wiring steps is a redesign, which becomes a new job.
+   - Suggested upgrade: For a workflow the office built, hand Hana's redesign note to "Fix or change this job", so Kai changes the build and the tests prove it.
+23. **A workflow the office did not build has no "Test and fix"**
+   - Today: The loop works on a job: a brief, a plan, a build and a test plan. A workflow made by hand in n8n has none of these, so only Hana's single fixes apply to it.
+   - Suggested upgrade: "Adopt a workflow": read it from n8n, have Lena describe it as a plan and Rosa write tests for it, and keep it as a job from then on.
+24. **A change to a finished job does not update its documents**
+   - Today: "Fix or change this job" reruns Kai and Rosa only. The security review, the guides and the proposal may describe the old build.
+   - Suggested upgrade: After a change that passed its tests, offer "Update the documents too" (Omar, Priya; Leo only when the price tier changes).
+25. **A deleted job cannot be brought back with a button**
+   - Today: A delete keeps a full backup (the database, the folder, each workflow as a file) and a text file with the steps, but putting the job back is done by hand.
+   - Suggested upgrade: A "Restore" in Settings that lists the backups and puts a job's rows and folder back, and unarchives its workflows on request.
+26. **The finish line names every step as changed after a hand edit**
+   - Today: "What applying would change" compares the tested build with the real workflow as it is in n8n. After the owner changed it by hand, every step differs a little, so the list does not show the one real change.
+   - Suggested upgrade: Also compare with the last build the office applied or pushed, and list those differences first.
+27. **Never tried: sub-workflows, files and attachments, loops over many items**
+   - Today: No job so far ran another workflow, carried a file, or looped over many items in a test. How the test copy and the judging behave there is not known.
+   - Suggested upgrade: One throwaway workflow of each kind through `npm run check:triggers`-style checks, then rules for what was found.
+28. **The loop stopped with an error it has no rule for**
+   - Today: Something failed that the loop does not know how to name. The go ends as "Stopped" with the raw message.
+   - Suggested upgrade: Each such message gets its own rule: what it means, and whether Kai, the owner or a retry settles it.
+<!-- cant-do-yet:end -->
+
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
 2. (Done by the owner: the Dental Wu proposal now shows Starter workflow, A$750.)
@@ -881,4 +994,4 @@ Nothing is open in the 2D office.
 
 3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
 
-Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) ran four times for real on BrightPath on 2026-11-15. The faults the first goes showed are fixed (fresh IDs on every pass; a main test that does not reach its end is never a pass; Rosa's order of tests is kept), and the fourth go passed all 9 tests. Not yet seen for real: Kai fixing a build inside the loop. Step 3 (the finish line and the go-live list) is built and was proven on throwaway workflows in the real n8n (create, apply after a backup, roll back, ask first when changed by hand); it has not run on a real job, and for BrightPath (switched on, set up by hand) it only ever asks. Step 4 (every cause and fix becomes a lesson; Kai and Rosa read the matching lessons before every build, review and debug) is built, and the lessons from BrightPath's original build are saved. Step 5 (the live view: each step in the bar, Rosa and Kai shown working, a report after each go, and the "Test and fix" and "Finish line" card in the 3D office too) is built. After it, on the owner's request: "Test and fix" for every kind of trigger and Kai's check of column mappings, proven on the Sunrise Cafe job (see "Every kind of trigger, and column mappings" above). Then, also on the owner's request: "Fix or change this job" and "Delete" for finished jobs in both offices, proven on throwaway workflows (delete) and on the Sunrise Cafe job (the change; the real workflow was not changed, and the owner decided to leave it as it is). Then "Debug like an expert" (four steps, a stop after each): step 1, the investigation of a failed step against n8n's definition and the real data in the app, is built and proven read-only against the real n8n; left are step 2 (the "Can't do yet" list), step 3 (the paid fault drill on a scratch copy of Sunrise, up to US$1.50) and step 4 (the same investigation for Hana). Waiting for the owner's feedback. Left of the plan: step 6, a proof on a fresh job from start to finish (paid; the owner decides which job). The branch `self-fix` is not merged; no merge without asking.
+Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) ran four times for real on BrightPath on 2026-11-15. The faults the first goes showed are fixed (fresh IDs on every pass; a main test that does not reach its end is never a pass; Rosa's order of tests is kept), and the fourth go passed all 9 tests. Not yet seen for real: Kai fixing a build inside the loop. Step 3 (the finish line and the go-live list) is built and was proven on throwaway workflows in the real n8n (create, apply after a backup, roll back, ask first when changed by hand); it has not run on a real job, and for BrightPath (switched on, set up by hand) it only ever asks. Step 4 (every cause and fix becomes a lesson; Kai and Rosa read the matching lessons before every build, review and debug) is built, and the lessons from BrightPath's original build are saved. Step 5 (the live view: each step in the bar, Rosa and Kai shown working, a report after each go, and the "Test and fix" and "Finish line" card in the 3D office too) is built. After it, on the owner's request: "Test and fix" for every kind of trigger and Kai's check of column mappings, proven on the Sunrise Cafe job (see "Every kind of trigger, and column mappings" above). Then, also on the owner's request: "Fix or change this job" and "Delete" for finished jobs in both offices, proven on throwaway workflows (delete) and on the Sunrise Cafe job (the change; the real workflow was not changed, and the owner decided to leave it as it is). Then "Debug like an expert" (four steps, a stop after each): step 1, the investigation of a failed step against n8n's definition and the real data in the app, is built and proven read-only against the real n8n; step 2, the "Can't do yet" list the office keeps itself in one marked section of this file, is built; left are step 3 (the paid fault drill on a scratch copy of Sunrise, up to US$1.50; the owner's addition: one fault must be a "not found" problem, such as a sheet tab or channel name that does not exist, so the new stop is proven for real) and step 4 (the same investigation for Hana). Waiting for the owner's feedback. Left of the plan: step 6, a proof on a fresh job from start to finish (paid; the owner decides which job). The branch `self-fix` is not merged; no merge without asking.

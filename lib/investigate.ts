@@ -195,8 +195,10 @@ export function fieldFacts(wf: N8nWorkflowInput, ex: N8nExecution | null, step: 
  * thing the run really pointed at can be looked up. Other settings keep their expressions: what a person typed into a
  * form is not something to look up, and is not shown.
  */
-function asItRan(node: Node, received: Item | undefined): { node: Node; fromRun: Array<{ at: string; value: string }> } {
+function asItRan(node: Node, received: Item | undefined): { node: Node; fromRun: Array<{ at: string; value: string }>; formulas: string[] } {
   const fromRun: Array<{ at: string; value: string }> = [];
+  /** Choosers whose value is worked out by more than one plain field: what they pointed at in the run is not known. */
+  const formulas: string[] = [];
   const walk = (v: unknown, at: string): unknown => {
     if (Array.isArray(v)) return v.map((x, i) => walk(x, `${at}[${i}]`));
     if (!isObject(v)) return v;
@@ -206,11 +208,12 @@ function asItRan(node: Node, received: Item | undefined): { node: Node; fromRun:
         fromRun.push({ at, value: String(field.value) });
         return { ...v, value: String(field.value) };
       }
+      if (v.value.trim().startsWith("=")) formulas.push(at);
       return v;
     }
     return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, at ? `${at}.${k}` : k)]));
   };
-  return { node: { ...node, parameters: walk(node.parameters ?? {}, "") as Record<string, unknown> }, fromRun };
+  return { node: { ...node, parameters: walk(node.parameters ?? {}, "") as Record<string, unknown> }, fromRun, formulas };
 }
 
 // ---------- the investigation ----------
@@ -248,6 +251,8 @@ export async function investigateStep(
   // 2. the step as it ran
   const ran = asItRan(node, received);
   for (const r of ran.fromRun.slice(0, 6)) inv.facts.push(`In this run "${r.at}" was "${r.value}" (taken from the item the step received).`);
+  // Never a guess: a chooser whose value is worked out by more than one plain field was not looked up, and that is said.
+  for (const at of ran.formulas.slice(0, 6)) inv.notChecked.push(`"${at}" takes its value from a formula, so what it pointed at in this run could not be looked up.`);
 
   if (!tools) {
     inv.notChecked.push("Your n8n was not asked (N8N_MCP_TOKEN is not set in .env), so the step's definition and the real data in the connected app were not read.");

@@ -510,6 +510,8 @@ export interface JobFlowState {
     /** Steps that were left off for safety, so no test covered them. */
     notTested: string[];
     summary: string;
+    /** What this go could not do: the titles counted on the office's "Can't do yet" list (lib/cant-do.ts). */
+    cantDo?: string[];
     /** Set when all tests passed: which build they passed on. The finish line refuses a build that changed since. */
     passedBuild?: string;
   };
