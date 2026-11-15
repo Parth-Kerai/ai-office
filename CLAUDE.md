@@ -110,6 +110,9 @@ The owner's request of 2026-11-15, the six points, the owner's answers and the s
   - Kai fixes the ORIGINAL build (an ordinary run of Kai, then his check of every step, then Rosa's automatic checks); the same copy is then updated in place. At most `MAX_FIX_TRIES` fixes per test. The loop's own limit is `SELF_FIX_LIMIT_USD` per job, counted over all its goes, inside the job's cap. Running a test is free.
   - Rosa's diagnosis is saved as a run of hers that still carries her test plan, so her newest output stays the test plan (`latestOutput`).
   - A fix that made a test pass, and anything only the owner could fix, becomes a lesson in Hana's lessons, written for any app. Rosa and Kai are given the matching lessons when they debug.
+  - Fresh IDs on every run (owner's rule, 2026-11-15): Rosa writes `{{RUN}}` inside every ID of a new thing; the office puts a fresh value there on every pass, the same for all tests of the pass (`withFreshIds`). Sample data written before the rule is found from field names (`fixedIds`) and written again by Rosa once per job, before the first test.
+  - A main test that does not reach its end is never a pass (owner's rule, 2026-11-15). "Passed" needs every main (happy path) test to reach its end in the last pass. Sample data that does not fit is never a pass either: Rosa writes it again once per go; a main test that still cannot reach its end, or a test plan without a main test, stops the loop as "Not passed". Other tests that are set aside are counted and named in the summary.
+  - Tests run in exactly Rosa's order (seen in a real go: sorting main tests to the front ran a cancellation before the booking it cancels). Never reorder them. The test sheet is cleared once per pass.
   - Tests: `tests/self-fix.test.ts` (a stand-in for n8n with workflows in memory and runs made by a script).
 
 ## Workflow with the user

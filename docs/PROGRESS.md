@@ -579,7 +579,7 @@ The owner's go-ahead: "Yes, step 1."
 - There is no "Check again" button yet. The check runs after every build by Kai (also `npm run rebuild:job`).
 - Lena can still only plan with the step types in the catalog; this step did not change that.
 
-### Step 2: Rosa reads the real run, the self-fix loop, the cost limit (2026-11-15, built; run once against the real n8n, which showed two faults still to fix)
+### Step 2: Rosa reads the real run, the self-fix loop, the cost limit (2026-11-15, built; run four times against the real n8n; waiting for the owner's feedback)
 The owner's go-ahead: "Yes, step 2. Also add to step 2: Kai must fill the event slug from the brief and generate the secret token himself (and show me the webhook address with ?token=), and only put them on my list if he truly can't. Stop after step 2 and wait for me."
 
 **The two additions for Kai**
@@ -633,9 +633,29 @@ The owner's go-ahead: "Yes, step 2. Also add to step 2: Kai must fill the event 
 - **What this proved**: the questions and answers; the copy with real logins; starting runs with no clicks; the secret and the slug in real runs; reading a real run and Rosa's true cause; the test channel; the cost count.
 - **What it did not prove**: Kai's real fix and the copy updated in place after it (no fix was needed; in place was only proven on the throwaway); the path that creates a lead.
 
-**Two faults the real go showed (not yet fixed: the owner asked to stop here)**
+**Two faults the real go showed**
 1. The loop said "All 6 tests pass" with status "passed" although the happy-path test was set aside. A happy path that did not run to its end must never count as passed.
-2. Rosa's sample data uses the same booking IDs every time (`test-uid-001`...), so a second go, or leftovers from testing by hand, turn "new booking" into "already recorded". When Rosa finds that the sample data does not fit, she should give the data to send instead (a fresh ID), and the test should run again with it.
+2. Rosa's sample data uses the same booking IDs every time (`test-uid-001`...), so a second go, or leftovers from testing by hand, turn "new booking" into "already recorded".
+
+**Both fixed (2026-11-15, the owner's words: "Rosa should use fresh, unique booking IDs on every run. A main test that doesn't reach its end must never count as passed.")**
+- **Fresh IDs.** Rosa writes `{{RUN}}` inside every ID of a new thing (`test-{{RUN}}-001`); tests that belong together share the ID; a payload that needs a record comes after the one that creates it. The office puts a fresh value there on every pass (`withFreshIds`, `freshRunTag`), the same for all tests of the pass. Testing by hand ("Send") does the same.
+- **Old sample data.** Sample data written before the rule has the same IDs on every run. The loop finds such IDs from the fields' names (`fixedIds`: id, uid, bookingId, order_number, reference...; any app) and has Rosa write her tests and sample data again before the first test, once per job.
+- **Sample data that does not fit a real run is never a pass.** Rosa says what the data must be instead (`dataFix`) and writes it again (once per go); every test then runs again.
+- **A main test must reach its end.** "Passed" now means: every test of the last pass ran, and every main (happy path) test reached its end in it. A main test that cannot, even with new sample data, stops the loop as "Not passed", with Rosa's reading of the run; so does a test plan without a main test. Another test that is set aside is counted and named ("6 of 7 tests pass ... 1 test was set aside").
+- **Rosa's order is kept.** Found by the third go: the office had moved every main test to the front, so a cancellation ran before the booking it cancels existed. The tests now run in exactly the order Rosa lists them, and the test sheet is cleared once per pass, not before every main test.
+- Tests: 621 pass (6 more in `tests/self-fix.test.ts`). Typecheck clean.
+
+**Three more real goes on BrightPath the same day** (same [TEST] copy `Uv9Svy3daJbzNWyX`, updated in place each time; every run a manual run of that copy; every message to "new-channel"):
+- **Second go** (after the first fixes; 27 seconds, no new cost): all 7 tests passed, the main test among them: a page "[TEST] Jordan Lee" was created and "Post New Lead" ran. But the sample data still had the old fixed IDs, and `test-uid-001` was free only because the first go's reschedule test had changed that page's booking ID. So the up-front rewrite of old sample data was added.
+- **Third go** (76 seconds, US$0.23): Rosa wrote her sample data again with `{{RUN}}` IDs (9 payloads, in an order that builds up). The first main test passed with a fresh ID. Then the cancellation test did not find its booking, Rosa read the real run and said so, and the loop stopped as "Not passed". The cause was the office's own reordering (above), not Rosa's data.
+- **Fourth go** (76 seconds, no new cost): **all 9 tests pass**, each with an ID no earlier run had used (`test-mwh8yrzfuaw-...`). Four pages were created ("[TEST] Jordan Lee" twice, "[TEST] Casey Morgan", "[TEST] Token Check"); the cancellation set the page made in the same pass to Cancelled; the reschedule changed the call time of the page made in the same pass; 8 messages went to "new-channel".
+- **Over all four goes**: 25 runs of the [TEST] copy. In Leads: 6 new pages, all named "[TEST] ...", and 6 changes to pages (two of them to the leftover pages "Test Lead" and "Test Lead Two" from 2026-11-14). In Slack: 17 messages, all to "new-channel". The loop cost US$0.30 of its US$1.50 limit; the job is at US$2.28 of US$4.
+- The live workflow was last changed at 00:53 UTC, before any of this; of the 10 workflows in n8n only the [TEST] copy changed.
+
+**Still not proven for real**
+- Kai fixing the build inside the loop: no build fault came up. The update of the same copy in place did happen for real (four goes, one copy).
+- "wrong-token.json" counted as a pass but proved nothing about the token: the office always sends the right secret, so it simply made a booking. Rosa's rules now tell her to describe such a test without sample data instead.
+- The card in a browser.
 
 **Limits (told to the owner)**
 - BrightPath had US$0.48 left under its cap of US$2.00 before the real go; the owner had the cap raised to US$4.
@@ -657,4 +677,4 @@ Nothing is open in the 2D office.
 
 3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
 
-Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) ran once for real on BrightPath on 2026-11-15: the mechanics work, but the main "new booking" test was set aside because its booking ID was already in Notion, and the loop still said "passed". Two faults to fix before step 2 can be called done (see "Two faults the real go showed"): waiting for the owner's yes. Then step 3 (finish line), only after the owner's yes.
+Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) ran four times for real on BrightPath on 2026-11-15. The faults the first goes showed are fixed (fresh IDs on every pass; a main test that does not reach its end is never a pass; Rosa's order of tests is kept), and the fourth go passed all 9 tests. Not yet seen for real: Kai fixing a build inside the loop. Waiting for the owner's feedback. Then step 3 (finish line), only after the owner's yes.
