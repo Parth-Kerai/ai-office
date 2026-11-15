@@ -251,6 +251,16 @@ n8n hosting and any apps the workflow uses are separate.
 
 ## For developers
 
+### The code on GitHub
+The code is kept in a private GitHub repository, `Parth-Kerai/ai-office`. Only the code goes there: your keys (`.env`), the database, the `backups` folder and the job folders in `projects` never leave your computer. After an update has been committed, send it to GitHub with:
+
+```powershell
+git push
+```
+
+A new tag needs one more line: `git push origin --tags`. The first time, a GitHub window asks you to sign in; after that it is remembered. To see whether anything is waiting to be sent: `git status` (it says "Your branch is ahead of 'origin/main'" when there is).
+
+
 - Stack: Next.js 16 (App Router), TypeScript, Tailwind v4, SQLite (better-sqlite3), `@anthropic-ai/sdk`, Zod, Vitest. The database is the file named by `DB_PATH` in `.env` (on this computer: `%LOCALAPPDATA%\AIOffice\ai-office.db`, outside OneDrive on purpose, because syncing can lock or damage a database that is being written to); without `DB_PATH` it is `data\ai-office.db` in the project. Back it up with `npm run backup`.
 - `CLAUDE.md` holds the project rules. `docs\SPEC.md` is the original specification and `docs\PROGRESS.md` is the build log with every decision.
 - Pipeline order is in `lib\orchestrator.ts`; allowed stage changes are in `lib\job-state.ts`. Every agent returns structured output validated by a Zod schema in `lib\schemas\`.

@@ -982,6 +982,13 @@ The owner: "all self-fix work is done and reviewed. Merge into main, asking me b
 - The branches `3d-office` and `self-fix` still exist and are inside `main`; nothing was deleted. To go back: `before-3d` (main before all of it) and `before-self-fix` (the 3D office before self-fix).
 - Not done, because not asked: making the 3D office the default, deleting the two branches, and pushing anywhere.
 
+### The code is in a private GitHub repository (2026-11-15, the owner's yes to the plan)
+- Checked first, read-only: the real values of the three keys in `.env` and the n8n address are in no version of any file in any commit of any branch or tag; the only key-shaped text is two made-up values in tests; no `.env`, database, `projects`, `backups` or `node_modules` path was ever committed. Not secrets, but in the code: the owner's email (commit author, `config/agency.ts`), the test sheet's ID (one test), client names (notes). They matter only if the repository is ever made public.
+- `.gitignore` now ignores every `.env.*` except `.env.example` (commit de85374).
+- The owner signed in to GitHub themselves; the private, empty repository `Parth-Kerai/ai-office` was created in their browser; `main`, `self-fix` and the tags `before-self-fix` and `before-3d` were pushed. Read back: the same commit IDs on GitHub as on the computer, "Private" on the page, 283 files per branch, none of them private. `3d-office` was not pushed (not asked; it is inside `main`).
+- The first push failed once ("Invalid username or token": an old saved sign-in); the second asked the owner to sign in and went through.
+- Rule from now on (`CLAUDE.md`): push only when the owner asks. How to push is in `README.md` ("The code on GitHub").
+
 ## Can't do yet
 <!-- cant-do-yet:start -->
 _The office keeps this list itself. Each time "Test and fix" meets something it cannot handle, it is counted here; something new is added with a suggested upgrade. Do not edit between the two markers: the office rewrites this part. To see it fresh: `npm run cant-do`._
