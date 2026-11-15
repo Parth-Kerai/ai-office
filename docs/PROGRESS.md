@@ -579,7 +579,7 @@ The owner's go-ahead: "Yes, step 1."
 - There is no "Check again" button yet. The check runs after every build by Kai (also `npm run rebuild:job`).
 - Lena can still only plan with the step types in the catalog; this step did not change that.
 
-### Step 2: Rosa reads the real run, the self-fix loop, the cost limit (2026-11-15, built; NOT yet run against the real n8n)
+### Step 2: Rosa reads the real run, the self-fix loop, the cost limit (2026-11-15, built; run once against the real n8n, which showed two faults still to fix)
 The owner's go-ahead: "Yes, step 2. Also add to step 2: Kai must fill the event slug from the brief and generate the secret token himself (and show me the webhook address with ?token=), and only put them on my list if he truly can't. Stop after step 2 and wait for me."
 
 **The two additions for Kai**
@@ -617,8 +617,28 @@ The owner's go-ahead: "Yes, step 2. Also add to step 2: Kai must fill the event 
 - real test records in Notion and real messages in the test channel;
 - the card in a browser.
 
+**The throwaway check against the real n8n (2026-11-15, the owner's yes; free)**: one workflow "[TEST] Office loop check" (a webhook, a filter, a Set step; no app, no login), created, run, updated and deleted with the office's own code. All 7 parts OK: created switched off; a run started by the office and judged FAIL as planned (run 223); the real run read back: it stopped at the filter, which received `discovery-call` and compared it with `REPLACE_WITH_EVENT_SLUG`; the secret in the address and a header arrived exactly as sent; the same workflow updated in place, still switched off; run again: PASS (run 224); a change that would drop the [TEST] name refused.
+- Found by it and fixed (commit `ccf76e9`): the item a step received holds the secret the test sent, so the job's secret is now taken out of a run's evidence before Rosa, Kai or the loop's record see it.
+
+**The real go on BrightPath (2026-11-15, the owner's yes and answers: test records allowed, test channel "new-channel", slug `discovery-call`, cap raised to US$4)**
+- Backups first: `backups/ai-office-2026-11-15-before-real-go.db`, `backups/projects-2026-11-15-before-real-go/`.
+- **Rebuild with the slug as the owner's instruction** (US$0.45): Kai put `discovery-call` in the filter, wrote the generated-secret stand-in and named the webhook (`sentAs` query, `token`). The office made the job's secret; the check turned 7 names into real IDs and confirmed 8 more values; **nothing was left on the owner's list**; no pass to fill in findings was needed. The address to paste is in Kai's notes and `you-must-do-this.md`. The stored build does not hold the secret; `workflow.json` in the job's folder does. Rosa passed it in round 1 (7 payloads, names already marked "[TEST] ").
+- **"Test and fix", started through the app's own address**: asked about the three Notion steps that write and offered the three real Slack channels; answers saved; ran 41 seconds; **US$0.07** (one call to Rosa); the job is at US$2.04 of US$4.
+  - The old [TEST] copy made for testing by hand was deleted and a new one created (`Uv9Svy3daJbzNWyX`, switched off): nothing to do by hand, nothing switched off.
+  - Seven tests, each started by the office itself (runs 225 to 231, all manual runs of the [TEST] copy). Six passed. In every run the secret was accepted (`tokenOk` true) and the slug matched.
+  - **The main test, "a new booking", did not pass and was set aside, not fixed.** The run ended at "Skip Duplicate": the real Leads database already held a page with the test's booking ID `test-uid-001` ("Test Lead", made on 2026-11-14 during the owner's own tests), so the workflow rightly treated the booking as already recorded. Rosa read the real run and said exactly that, and that nobody needs to fix the workflow.
+  - **So "Create Lead Page" and "Post New Lead" never ran in any test.** The two other "created" tests also ended at "Skip Duplicate", for the same reason (IDs `test-uid-002`, `test-uid-004` already in Leads).
+  - What the tests wrote: no new page. Two existing test pages in Leads were changed: "Test Lead Two" got Status = Cancelled (run 226), "Test Lead" got a new call time (run 227). Three messages went to "new-channel" and only there (cancellation, rescheduled, unmatched alert).
+  - Nothing else in n8n changed: of the 10 workflows only the new [TEST] copy was changed after the loop started; the live workflow was last changed before it.
+- **What this proved**: the questions and answers; the copy with real logins; starting runs with no clicks; the secret and the slug in real runs; reading a real run and Rosa's true cause; the test channel; the cost count.
+- **What it did not prove**: Kai's real fix and the copy updated in place after it (no fix was needed; in place was only proven on the throwaway); the path that creates a lead.
+
+**Two faults the real go showed (not yet fixed: the owner asked to stop here)**
+1. The loop said "All 6 tests pass" with status "passed" although the happy-path test was set aside. A happy path that did not run to its end must never count as passed.
+2. Rosa's sample data uses the same booking IDs every time (`test-uid-001`...), so a second go, or leftovers from testing by hand, turn "new booking" into "already recorded". When Rosa finds that the sample data does not fit, she should give the data to send instead (a fresh ID), and the test should run again with it.
+
 **Limits (told to the owner)**
-- The first real go is the real test. BrightPath has US$0.48 left under its cap of US$2.00, so a go there may pause at the cap; "Raise cap" in the 2D office adds US$2.
+- BrightPath had US$0.48 left under its cap of US$2.00 before the real go; the owner had the cap raised to US$4.
 - BrightPath's stored build still has the old stand-in for the token (it was built before the new rule). A rebuild gives it the generated secret; the live workflow in n8n is the owner's and is not changed by any of this.
 - Test records are written into the real place and stay there (the office does not delete in other apps): they are marked "[TEST] " in the name.
 - A step with an HTTP call that is not a read stays off in tests. Workflows that start from anything but a Webhook or Manual trigger still cannot be tested (the old rule; n8n's MCP access could start a schedule, but that was not built).
@@ -637,4 +657,4 @@ Nothing is open in the 2D office.
 
 3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
 
-Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) is tested with a stand-in for n8n only: its first real go needs the owner's yes (it creates a [TEST] copy in n8n, writes test records, and costs money). Then step 3 (finish line), only after the owner's yes.
+Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) ran once for real on BrightPath on 2026-11-15: the mechanics work, but the main "new booking" test was set aside because its booking ID was already in Notion, and the loop still said "passed". Two faults to fix before step 2 can be called done (see "Two faults the real go showed"): waiting for the owner's yes. Then step 3 (finish line), only after the owner's yes.
