@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { N8nError, createN8nClient, n8nFromEnv, pushAndVerify, toCreateBody } from "@/lib/n8n-client";
 import { SAMPLE_WORKFLOW } from "./fixtures";
@@ -75,10 +77,60 @@ describe("n8n client", () => {
     expect(f.calls.some((c) => /activate|publish/.test(c.url))).toBe(false);
   });
 
-  it("has no way to activate or publish; one guarded delete, one update for approved fixes and one update for [TEST] copies exist", () => {
+  it("has no way to activate or publish; one guarded delete, one guarded archive, one update for approved fixes and one update for [TEST] copies exist", () => {
     const c = client(fakeFetch([]));
     // updateTestWorkflow was added on 2026-11-15 with the owner's yes: the self-fix loop updates its own [TEST] copy in place.
-    expect(Object.keys(c).filter((k) => /activ|publish|delete|update|credential/i.test(k)).sort()).toEqual(["deleteTestWorkflow", "listCredentials", "updateTestWorkflow", "updateWorkflow"]);
+    // archiveWorkflow was added on 2026-11-15 with the owner's yes ("Archive real workflows in n8n, don't delete for good"), for "Delete from the office AND n8n".
+    expect(Object.keys(c).filter((k) => /activ|publish|delete|remov|archiv|update|credential/i.test(k)).sort()).toEqual(["archiveWorkflow", "deleteTestWorkflow", "listCredentials", "updateTestWorkflow", "updateWorkflow"]);
+    // Every function that changes anything in n8n, by what it sends: nothing else may be added without the owner's yes.
+    const source = readFileSync(path.join(process.cwd(), "lib/n8n-client.ts"), "utf8");
+    expect([...source.matchAll(/request<[^>]+>\("(POST|PUT|DELETE|PATCH)", ["`]([^"`]*)["`]/g)].map((m) => `${m[1]} ${m[2]}`)).toEqual([
+      "POST /workflows", "DELETE /workflows/${encodeURIComponent(id)}", "POST /workflows/${encodeURIComponent(id)}/archive", "PUT /workflows/${encodeURIComponent(id)}", "PUT /workflows/${encodeURIComponent(id)}",
+    ]);
+  });
+
+  it("archiveWorkflow archives only the workflow the owner was shown, never deletes, and has one caller: the job delete", async () => {
+    const shown = { name: "Clinic: enquiries", live: false };
+    const ok = fakeFetch([{ status: 200, json: { id: "p1", name: "Clinic: enquiries", active: false, activeVersionId: null, isArchived: false } }, { status: 200, json: { id: "p1", name: "Clinic: enquiries", isArchived: true } }]);
+    expect(await client(ok).archiveWorkflow("p1", shown)).toBe(true);
+    expect(ok.calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual(["GET /api/v1/workflows/p1", "POST /api/v1/workflows/p1/archive"]);
+    expect(ok.calls[1].body).toBeUndefined();
+
+    // Renamed since the list was shown, or switched on (or off) since: refused before anything is sent.
+    for (const current of [{ id: "p1", name: "Clinic: enquiries v2", active: false }, { id: "p1", name: "Clinic: enquiries", activeVersionId: "v3" }]) {
+      const f = fakeFetch([{ status: 200, json: current }]);
+      await expect(client(f).archiveWorkflow("p1", shown)).rejects.toThrow(/Refused to archive/);
+      expect(f.calls.map((c) => c.method)).toEqual(["GET"]);
+    }
+    const wasOn = fakeFetch([{ status: 200, json: { id: "p1", name: "Clinic: enquiries", active: false, activeVersionId: null } }]);
+    await expect(client(wasOn).archiveWorkflow("p1", { ...shown, live: true })).rejects.toThrow(/switched off in n8n after the list was shown/);
+
+    // A switched-on workflow the owner was warned about is archived; one already archived or already gone needs nothing.
+    const live = fakeFetch([{ status: 200, json: { id: "p1", name: "Clinic: enquiries", activeVersionId: "v3" } }, { status: 200, json: { id: "p1", name: "Clinic: enquiries", isArchived: true } }]);
+    expect(await client(live).archiveWorkflow("p1", { ...shown, live: true })).toBe(true);
+    const already = fakeFetch([{ status: 200, json: { id: "p1", name: "Clinic: enquiries", isArchived: true } }]);
+    expect(await client(already).archiveWorkflow("p1", shown)).toBe(true);
+    expect(already.calls).toHaveLength(1);
+    const gone = fakeFetch([{ status: 404, json: { message: "Not Found" } }]);
+    expect(await client(gone).archiveWorkflow("p1", shown)).toBe(false);
+    // n8n must say it is archived, and a failed archive is not retried.
+    const notDone = fakeFetch([{ status: 200, json: { id: "p1", name: "Clinic: enquiries" } }, { status: 200, json: { id: "p1", name: "Clinic: enquiries", isArchived: false } }]);
+    await expect(client(notDone).archiveWorkflow("p1", shown)).rejects.toThrow(/did not report/);
+    const boom = fakeFetch([{ status: 200, json: { id: "p1", name: "Clinic: enquiries" } }, { status: 500, text: "boom" }]);
+    await expect(client(boom).archiveWorkflow("p1", shown)).rejects.toThrow(N8nError);
+    expect(boom.calls).toHaveLength(2);
+
+    // Only lib/job-delete.ts archives, and only it deletes a [TEST] copy for a job delete: no screen, route or agent calls the client's archive.
+    const callers: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (/\.(ts|tsx)$/.test(e.name) && /\.archiveWorkflow\(/.test(readFileSync(p, "utf8"))) callers.push(path.relative(process.cwd(), p).replace(/\\/g, "/"));
+      }
+    };
+    for (const dir of ["lib", "app", "components", "scripts"]) walk(path.join(process.cwd(), dir));
+    expect(callers).toEqual(["lib/job-delete.ts"]);
   });
 
   it("updateTestWorkflow changes only a switched-off workflow named [TEST], in place, and never publishes", async () => {

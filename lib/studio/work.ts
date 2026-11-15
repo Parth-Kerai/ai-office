@@ -46,6 +46,8 @@ export interface LiveJob {
   };
   /** The finish line: the tested build in the real workflow (or why not yet), and the go-live list. */
   finish?: null | FinishState;
+  /** "Fix or change this job": the owner's last change request and where it stands. */
+  change?: null | { note: string; at: string; status: "rebuilding" | "testing" | "rebuild_failed" | "needs_answers" | "failed"; summary: string };
 }
 
 export interface SelfFixState {

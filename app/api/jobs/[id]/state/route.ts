@@ -42,6 +42,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     selfFix: { available: keyStatus(process.env).N8N_MCP_TOKEN, ask: flow.testAsk ?? null, answered: flow.testSetup ?? null, state: flow.selfFix ?? null },
     // The finish line: the tested build in the real workflow (or why not yet), and the go-live list.
     finish: flow.finish ?? null,
+    // "Fix or change this job": the owner's last change request and where it stands.
+    change: flow.change ?? null,
     testable,
     payloads: (files.qa?.payloads ?? []).map((p) => ({ fileName: p.fileName, description: p.description })),
     ownerEmailSet: keyStatus(process.env).OWNER_TEST_EMAIL,

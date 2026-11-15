@@ -978,7 +978,7 @@ export function StudioPreview({ clients, runs, stepsByJob, docs, settings }: { c
             </div>
           ))}
         </div>
-        {barJob && !intro && <JobBar key={barJob.id} job={barJob} live={liveNow} liveMessage={liveMessage} panelAgent={showPanel ? focus : null} onChanged={onChanged} onOpenAgent={openAgentTab} />}
+        {barJob && !intro && <JobBar key={barJob.id} job={barJob} live={liveNow} liveMessage={liveMessage} panelAgent={showPanel ? focus : null} onChanged={onChanged} onOpenAgent={openAgentTab} onConfirm={setConfirm} />}
       </div>
 
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}

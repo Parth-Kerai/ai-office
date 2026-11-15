@@ -443,6 +443,13 @@ export interface JobFlowState {
     versionId?: string | null; errorVersionId?: string | null;
   };
   /**
+   * Workflows an earlier "Push to my n8n" made for this job, before the one in `n8n` replaced them on the record.
+   * Kept so that "Delete from the office AND n8n" can list every workflow the office made (lib/job-delete.ts).
+   */
+  earlierPushes?: Array<{ workflowId: string; errorWorkflowId: string | null; pushedAt: string }>;
+  /** "Fix or change this job": the owner's last change request on the finished job and where it stands (lib/self-fix/change.ts). */
+  change?: { note: string; at: string; status: "rebuilding" | "testing" | "rebuild_failed" | "needs_answers" | "failed"; summary: string };
+  /**
    * The finish line (lib/self-fix/finish.ts): the tested build put into the job's real workflow, and the go-live list.
    * "needs_approval": nothing was changed, because the real workflow is switched on or was changed in n8n since the office saved it.
    */

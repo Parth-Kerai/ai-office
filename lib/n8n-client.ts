@@ -17,6 +17,11 @@ import { cleanValue, n8nBaseUrl } from "./key-checks";
  * `updateTestWorkflow` (the owner's yes of 2026-11-15) changes a workflow
  * ONLY when its name starts with "[TEST]" and it is switched off: the
  * self-fix loop's own test copy, updated in place after Kai fixed the build.
+ *
+ * `archiveWorkflow` (the owner's yes of 2026-11-15) archives a workflow, never
+ * deletes it for good. Its one caller is lib/job-delete.ts ("Delete from the
+ * office AND n8n"): only workflows on the deleted job's own record, only
+ * after the owner saw the exact list.
  */
 
 export class N8nError extends Error {
@@ -257,6 +262,32 @@ export function createN8nClient(o: N8nClientOptions) {
       }
       if (wf.active === true) throw new N8nError(`Refused to delete "${wf.name}": it is switched on in n8n.`);
       await request<unknown>("DELETE", `/workflows/${encodeURIComponent(id)}`);
+      return true;
+    },
+
+    /**
+     * Archives a workflow: n8n's soft delete (it leaves the list and stops
+     * running; "Unarchive" in n8n brings it back with its address and history).
+     * The owner's yes of 2026-11-15, for "Delete from the office AND n8n" only.
+     * The one caller is lib/job-delete.ts, which names only workflows on the
+     * deleted job's own record, after the owner saw the exact list. Reads the
+     * workflow first and refuses unless it is still what the owner was shown
+     * (same name, switched on or off as shown). Returns false if it was
+     * already gone. Never deletes for good.
+     */
+    async archiveWorkflow(id: string, shown: { name: string; live: boolean }): Promise<boolean> {
+      let wf: N8nWorkflow;
+      try {
+        wf = await request<N8nWorkflow>("GET", `/workflows/${encodeURIComponent(id)}`);
+      } catch (err) {
+        if (err instanceof N8nError && err.status === 404) return false;
+        throw err;
+      }
+      if (wf.name !== shown.name) throw new N8nError(`Refused to archive "${wf.name}": it is not the workflow you were shown ("${shown.name}").`);
+      if (isLive(wf) !== shown.live) throw new N8nError(`Refused to archive "${wf.name}": it was switched ${isLive(wf) ? "on" : "off"} in n8n after the list was shown.`);
+      if (wf.isArchived === true) return true;
+      const after = await request<N8nWorkflow>("POST", `/workflows/${encodeURIComponent(id)}/archive`);
+      if (after.isArchived !== true) throw new N8nError(`n8n did not report "${wf.name}" as archived.`);
       return true;
     },
 

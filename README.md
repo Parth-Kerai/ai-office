@@ -113,6 +113,17 @@ Changes to `.env` are picked up while the app runs. After changing a file in `co
 8. **Push to n8n.** When the job is done, click **Push to my n8n**. The workflow is uploaded switched off, and you get a link. The app never switches a workflow on.
 9. **Test it.** Click **Test run**, then **Upload [TEST] copy**. Open the link, click **Execute workflow** in n8n, then press **Send** next to a test in the app. You get PASS or FAIL for each test. Repeat "Execute workflow" then "Send" for each one. Run **happy-path first**: it prepares the job's tab in your test sheet (named like `TEST bright-smile-dental 2cb9`) with the right header and clears old test rows.
 10. **Deliver.** Click **Download package** for a zip of everything, and **Proposal PDF** → **Export as PDF** for the proposal.
+11. **Fix or change a finished job (branch `self-fix`, both offices).** Under a finished job's buttons, click **Fix or change this job**, type what is wrong or what you want changed, and press **Start: change, review and test**. Kai changes his build with your note and keeps the rest as it is, Rosa reviews it and writes her tests again (at most three rounds), and then "Test and fix" runs by itself. You need no command for this. Good to know:
+    - It costs money: a change is usually US$0.20 to $0.50, plus what "Test and fix" needs when a test fails. It counts toward the job's cost cap.
+    - Your real workflow in n8n is only changed at the finish line, by its rules: if it is switched on, or you changed it by hand, nothing is changed until you press "Apply anyway".
+    - If Rosa's review does not pass after three rounds, no test runs and the bar says why. If the changed build has a new step that would write somewhere or send a message, the office asks you about it first (Rosa's panel, "Test and fix").
+    - The security review, the guides and the proposal are not redone, so they may describe the old build. Your note is kept with the job and Kai sees it on every later change.
+    - It is for fixes and changes to the same process. For a different process, start a new job.
+12. **Delete a finished job (branch `self-fix`, both offices).** Click **Delete…** under a finished job's buttons. Nothing is deleted yet: the office first shows you what would happen, and you choose:
+    - **From the office only.** The job, its chat, its documents in the office, its costs and its log are removed. If it was the client's only job, the client leaves the list too. Nothing is touched in n8n. Hana keeps watching those workflows, as "Not built by the office".
+    - **From the office AND n8n.** The office lists exactly which workflows it would remove: the ones it made for this job (the pushed workflow, its error workflow, the [TEST] copy, earlier pushes), each with its name, whether it is switched on, when it was last changed, and whether you changed it since. Your real workflows are **archived**, not deleted: in n8n, show archived workflows and choose "Unarchive" to bring one back. Only a switched-off [TEST] copy is deleted for good. A workflow the office did not make for this job is never on the list. You are asked "Are you sure?", and if a workflow is switched on you get a second, separate warning, because archiving switches it off at once.
+    - A backup is always saved first, in `backups\deleted-jobs\<date>-<client>-<job>\`: a copy of the whole database, each n8n workflow as a file, and the job's folder (moved there, not erased). The file `HOW-TO-BRING-IT-BACK.txt` in it says how to undo.
+    - If n8n refuses one workflow, the office stops: the job stays, and the message says what was and was not removed.
 
 Click any character at any time to read their latest work, see their history, or chat with them about the job. Chat answers questions; to change their work, use **Request changes** at an approval step. Click **Sam** for the job log and the cost per agent.
 
@@ -194,7 +205,7 @@ n8n hosting and any apps the workflow uses are separate.
 - It changes a workflow that already exists in n8n in one case only: you clicked Approve on a fix from Hana that passed its test. The old version is saved first, and Roll back restores it. Nothing is ever deleted.
 - It never creates or changes an n8n credential. It only reads their names.
 - AI steps: a workflow the office builds calls an AI model (Gemini, OpenAI, Anthropic and others) with n8n's own AI nodes (a Basic LLM Chain or AI Agent with a chat model) and your saved AI login, never with a plain HTTP Request. Lena plans it that way, Kai builds it that way, and Rosa's automatic checks reject a build that does not. In a `[TEST]` copy your login named "Google Gemini(PaLM) Api account" is attached to a Gemini chat model for you (the names are in `config/test-run.ts`).
-- It deletes only its own test copies: workflows whose name starts with `[TEST]`.
+- It deletes only its own test copies: workflows whose name starts with `[TEST]`. On the branch `self-fix`, "Delete from the office AND n8n" can also **archive** (never delete) the workflows the office made for that one job, after showing you the exact list and asking; a backup is saved first.
 - Kai may only use node types listed in `knowledge\n8n-node-catalog.json`, which comes from your own n8n.
 - Workflows contain no passwords or tokens, only credential placeholders.
 - Test runs: only workflows that start with a Webhook or Manual trigger; every email goes to your own address; messaging nodes are switched off; Google Sheets nodes use only that job's own tab in your test sheet. The app re-checks this in n8n before every test.
@@ -222,6 +233,7 @@ n8n hosting and any apps the workflow uses are separate.
 | `npm run check:keys` | Test the keys in `.env` without showing them |
 | `npm run check:mcp` | Test the office's connection to n8n's MCP access (free, reads only). Add `-- --run-test` to also start one throwaway [TEST] run; that creates and deletes one [TEST] workflow in your n8n |
 | `npm run check:triggers` | Test that the office can start a [TEST] run for every kind of trigger: a form, a chat, a schedule, and an app's trigger faked with sample data (free; branch `self-fix`). It creates five throwaway [TEST] workflows in your n8n, runs each once and deletes them; the only step with a login reads your mailbox's label names |
+| `npm run check:delete` | Test that "Delete" keeps its rules in your real n8n (free; branch `self-fix`). It works on a scratch copy of the database and four throwaway workflows named `[TEST] Delete check (throwaway)`, which it deletes again. No real job or workflow is touched |
 | `npm test` | Run the automated tests |
 | `npm run typecheck` | Check the code for type errors |
 | `npm run build` | Build the app for `npm start` |

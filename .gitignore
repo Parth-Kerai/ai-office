@@ -2,6 +2,8 @@
 node_modules
 /projects
 /data
+# Database copies, and the backups of deleted jobs (client documents, workflows as n8n had them)
+/backups
 *.db
 *.db-wal
 *.db-shm

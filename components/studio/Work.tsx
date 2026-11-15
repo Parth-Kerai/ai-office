@@ -6,6 +6,7 @@ import {
   DOC_FILE, costTotal, jobNeed, latestWork, logWho, prettyJson, testButton, testRows, type DocRun, type LiveJob, type WorkJob,
 } from "@/lib/studio/work";
 import type { ConfirmAsk } from "./AgentCard";
+import { JobTools } from "./JobTools";
 import { SelfFixCard } from "./SelfFix";
 import { RichText } from "./ChatPanel";
 
@@ -56,7 +57,9 @@ const clock = (iso: string) => {
  * The strip above the row of faces while the team has the job: what is happening, and the decision
  * that is yours (approve, ask for changes, answer, raise the cap, try again). The 2D office's bottom bar.
  */
-export function JobBar({ job, live, liveMessage, panelAgent, onChanged, onOpenAgent }: {
+export function JobBar({ job, live, liveMessage, panelAgent, onChanged, onOpenAgent, onConfirm }: {
+  /** Asked before a finished job is deleted. */
+  onConfirm: (ask: ConfirmAsk) => void;
   job: WorkJob;
   live: LiveJob | null;
   /** The team's newest progress line. */
@@ -232,6 +235,7 @@ export function JobBar({ job, live, liveMessage, panelAgent, onChanged, onOpenAg
         <strong className="st-jobbar-ok">✓ Job done.</strong> Show the downloads ▸
       </button>
     ) : (
+      <>
       <div className="st-jobbar-row">
         <p>
           <strong className="st-jobbar-ok">✓ Job done.</strong> <span className="st-jobbar-dim">Package saved in</span> <code title={need.folder}>{need.folder}</code>
@@ -259,6 +263,8 @@ export function JobBar({ job, live, liveMessage, panelAgent, onChanged, onOpenAg
           </button>
         </span>
       </div>
+      {live && <JobTools key={job.id} jobId={job.id} live={live} onChanged={onChanged} onConfirm={onConfirm} />}
+      </>
     );
   } else if (need.kind === "stalled") {
     tone = "ask";

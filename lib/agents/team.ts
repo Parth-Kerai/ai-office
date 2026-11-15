@@ -146,6 +146,8 @@ export interface InputExtra {
   facts?: KaiFacts;
   /** Kai only (the self-fix loop): a real test run failed and Rosa read the run. */
   repair?: { test: string; tryNo: number; cause: string; instruction: string; evidence: string; lessons: string };
+  /** Kai only ("Fix or change this job"): the owner's change request on the finished job. He changes his current build, not a fresh one. */
+  change?: { note: string };
   /** Rosa only (the self-fix loop): her sample data did not fit a real run, and she writes it again. */
   dataRewrite?: { test: string; cause: string; dataFix: string };
 }
@@ -197,6 +199,15 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
         : extra.qaRound && extra.qaRound > 1 && f.qa && f.build
         ? join(
             text(`QA round ${extra.qaRound - 1} FAILED. Rosa's issues to fix`, f.qa.issues.map((i) => `- [${i.severity}]${i.nodeName ? ` (${i.nodeName})` : ""} ${i.problem}\n  Fix: ${i.fix}`).join("\n")),
+            file("your previous workflow.json", f.build.workflow),
+            f.build.errorWorkflow ? file("your previous error-workflow.json", f.build.errorWorkflow) : "",
+          )
+        : extra.change && f.build
+        ? join(
+            text(
+              "The owner asks for a fix or change to this finished job. Make exactly this change in your build below and keep everything else as it is (step names, logins, values already filled in)",
+              extra.change.note,
+            ),
             file("your previous workflow.json", f.build.workflow),
             f.build.errorWorkflow ? file("your previous error-workflow.json", f.build.errorWorkflow) : "",
           )

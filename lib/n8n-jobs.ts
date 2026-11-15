@@ -90,7 +90,11 @@ export async function pushJobToN8n(db: DB, jobId: string, client: N8nClient) {
     verified: pushed.verified && (error?.verified ?? true), pushedAt: new Date().toISOString(),
     versionId: await versionOf(client, pushed.id), errorVersionId: await versionOf(client, error?.id),
   };
-  patch(db, jobId, (f) => { f.n8n = state; });
+  patch(db, jobId, (f) => {
+    // "Push again" makes a second copy: the first one stays on the job's record, so the office still knows it made it.
+    if (f.n8n) (f.earlierPushes ??= []).push({ workflowId: f.n8n.workflowId, errorWorkflowId: f.n8n.errorWorkflowId, pushedAt: f.n8n.pushedAt });
+    f.n8n = state;
+  });
   addEvent(db, jobId, "kai", "push", `Pushed to n8n (inactive): ${pushed.url}${error ? ` + error workflow ${error.url}` : ""}`);
   return { ...state, credentialsToConnect: build.credentialPlaceholders };
 }

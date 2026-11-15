@@ -182,7 +182,20 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
       </div>
 
       {teamHasJob ? (
-        <TeamBar job={job} live={live} liveMessage={liveMessage} onChanged={refresh} onOpenAgent={setSelectedAgent} />
+        <TeamBar
+          job={job}
+          live={live}
+          liveMessage={liveMessage}
+          onChanged={refresh}
+          onOpenAgent={setSelectedAgent}
+          onDeleted={() => {
+            // The job is gone: back to the empty desk, with the list read again.
+            setJobId(null);
+            setSelectedAgent(null);
+            router.refresh();
+            loadHana();
+          }}
+        />
       ) : (
         <ChatBar
           job={job}

@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { AGENT_BY_ID, type AgentId } from "@/config/agents";
 import { isPipelineStage } from "@/lib/job-state";
+import type { ChangeState } from "@/lib/job-tools";
+import { JobTools } from "./JobTools";
 import type { JobRow } from "./types";
 
 export interface JobLive {
@@ -45,6 +47,8 @@ export interface JobLive {
     status: "applied" | "needs_approval" | "not_pushed" | "rolled_back";
     at: string; url: string | null; created: boolean; wasLive: boolean; reasons: string[]; changes: string[]; backups: Array<{ workflowId: string }>; list: string[];
   };
+  /** "Fix or change this job": the owner's last change request and where it stands. */
+  change?: null | ChangeState;
   payloads: Array<{ fileName: string; description: string }>;
   ownerEmailSet: boolean;
   testSheetSet: boolean;
@@ -73,12 +77,15 @@ export function TeamBar({
   liveMessage,
   onChanged,
   onOpenAgent,
+  onDeleted,
 }: {
   job: JobRow;
   live: JobLive | null;
   liveMessage: string | null;
   onChanged: () => void;
   onOpenAgent: (id: AgentId) => void;
+  /** The job was deleted: it is no longer in the office. */
+  onDeleted: () => void;
 }) {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<"idle" | "changes">("idle");
@@ -228,6 +235,7 @@ export function TeamBar({
     );
   } else if (job.status === "done") {
     body = (
+      <>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <span className="font-medium text-ok">✓ Job done.</span>
         <span className="text-muted">Package saved in</span>
@@ -254,6 +262,8 @@ export function TeamBar({
           </button>
         </span>
       </div>
+      <JobTools key={job.id} jobId={job.id} live={live} onChanged={onChanged} onDeleted={onDeleted} />
+      </>
     );
   } else if (isPipelineStage(job.stage)) {
     body = (

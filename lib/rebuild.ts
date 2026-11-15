@@ -36,12 +36,19 @@ export async function rebuildWorkflow(
   db: DB,
   jobId: string,
   streamer: ModelStreamer,
-  opts: { notes?: { kai?: string; rosa?: string }; publish?: (e: OfficeEvent) => void } = {},
+  opts: {
+    notes?: { kai?: string; rosa?: string };
+    publish?: (e: OfficeEvent) => void;
+    /** "Fix or change this job": the owner's change request. Kai changes his current build with it instead of building afresh. */
+    change?: string;
+    /** The caller already holds the job (lib/self-fix/change.ts), so "the team is working" is this very rebuild. */
+    held?: boolean;
+  } = {},
 ): Promise<RebuildResult> {
   const job = getJob(db, jobId);
   if (!job) throw new RebuildError("Job not found.");
   if (job.status !== "done") throw new RebuildError("Only a finished job can be rebuilt this way. A job that is still running goes through the normal steps.");
-  if (isRunning(jobId)) throw new RebuildError("The team is still working on this job.");
+  if (!opts.held && isRunning(jobId)) throw new RebuildError("The team is still working on this job.");
   const first = loadJobFiles(db, jobId);
   if (!first.brief || !first.requirements || !first.architecture) throw new RebuildError("Kai needs the brief, requirements and architecture first.");
 
@@ -54,7 +61,7 @@ export async function rebuildWorkflow(
     if (opts.notes.rosa) (flow.notes.rosa ??= []).push(opts.notes.rosa);
     setFlow(db, jobId, flow);
   }
-  addEvent(db, jobId, "owner", "rebuild", "Asked Kai to rebuild the workflow of this finished job.");
+  addEvent(db, jobId, "owner", "rebuild", opts.change ? "Asked Kai to change the workflow of this finished job." : "Asked Kai to rebuild the workflow of this finished job.");
 
   const stop = (r: RunResult<unknown>): string | null => (r.kind === "output" ? null : r.kind === "question" ? r.question : r.message);
   let summary = "";
@@ -70,7 +77,10 @@ export async function rebuildWorkflow(
           input: buildInput(db, "kai", loadJobFiles(db, jobId), { ...extra, facts: await gatherKaiFacts(first.architecture) }),
           finalize: ((d: never) => FINALIZE.kai(loadJobFiles(db, jobId), d)) as never,
         })) as RunResult<unknown>;
-      let kaiStopped = stop(await kai(round === 1 ? "Rebuilding the workflow" : `Fixing the workflow (round ${round})`, { qaRound: round }));
+      let kaiStopped = stop(await kai(
+        round === 1 ? (opts.change ? "Changing the workflow as you asked" : "Rebuilding the workflow") : `Fixing the workflow (round ${round})`,
+        { qaRound: round, ...(round === 1 && opts.change ? { change: { note: opts.change } } : {}) },
+      ));
       // Kai's check of every step, as in the pipeline's build step: what it finds goes back to him at most twice.
       for (let pass = 0; !kaiStopped; pass++) {
         const { report, runId } = await checkEveryStep(db, jobId, publish);

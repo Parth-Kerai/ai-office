@@ -175,6 +175,8 @@ export async function finishJob(db: DB, jobId: string, client: N8nClient, opts: 
     const made = await pushAndVerify(client, main.workflow);
     const errorUrl = errorId ? client.workflowUrl(errorId) : null;
     const next = getFlow(db, jobId);
+    // The workflow pushed before is gone from n8n's list (deleted or archived): it stays on the job's record as one the office made.
+    if (next.n8n) (next.earlierPushes ??= []).push({ workflowId: next.n8n.workflowId, errorWorkflowId: next.n8n.errorWorkflowId, pushedAt: next.n8n.pushedAt });
     next.n8n = { workflowId: made.id, url: made.url, errorWorkflowId: errorId, errorUrl, verified: made.verified, pushedAt: at, versionId: await versionOf(client, made.id), errorVersionId: await versionOf(client, errorId) };
     setFlow(db, jobId, next);
     addEvent(db, jobId, "kai", "finish", `Created the real workflow in n8n, switched off: ${made.url}`);
