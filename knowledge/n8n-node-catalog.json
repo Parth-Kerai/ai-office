@@ -743,7 +743,7 @@
       "typeVersion": 1.5,
       "isTrigger": true,
       "description": "Runs the workflow when an n8n generated webchat is submitted",
-      "hint": "Pair with an AI Agent for chat workflows. Reply delivery is set by options.responseMode: \"streaming\" (the Agent streams to the chat) is simplest; with \"lastNode\" the last node must output { output: \"<reply>\" }, so put logging on a parallel branch, not after the Agent. public: true makes it reachable from outside (mode hostedChat or webhook). Cannot be test-run by the office's test copy (not a Webhook or Manual trigger)."
+      "hint": "Pair with an AI Agent for chat workflows. Reply delivery is set by options.responseMode: \"streaming\" (the Agent streams to the chat) is simplest; with \"lastNode\" the last node must output { output: \"<reply>\" }, so put logging on a parallel branch, not after the Agent. public: true makes it reachable from outside (mode hostedChat or webhook). The office's \"Test and fix\" starts it by itself with one message (chatInput); only the hand test card needs a Webhook or Manual trigger."
     },
     {
       "type": "@n8n/n8n-nodes-langchain.agent",
