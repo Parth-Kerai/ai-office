@@ -1,7 +1,7 @@
 import type { ModelStreamer } from "../agents/llm";
 import { runAgent, type AgentSpec, type OfficeEvent, type RunResult } from "../agents/runner";
 import { FINALIZE, SPECS, buildInput, loadJobFiles, type InputExtra } from "../agents/team";
-import { addEvent, getFlow, getJob, setFlow, type DB, type JobFlowState } from "../db";
+import { addEvent, getFlow, getJob, insertRun, setFlow, type DB, type JobFlowState } from "../db";
 import { MAX_HANDOVER_PASSES, itemsForKai, withSecret, type HandoverTools } from "../handover/check";
 import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, variantOfNode } from "../handover/definition";
 import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools } from "../handover/run";
@@ -258,6 +258,30 @@ function diagnosisInput(db: DB, jobId: string, e: RunEvidence, payload: unknown,
   ].filter(Boolean).join("\n\n");
 }
 
+const HEADLINE: Record<SelfFix["status"], string> = {
+  running: "Still running", passed: "All tests pass", needs_owner: "Needs you", stopped: "Stopped: not passed", paused: "Paused", failed: "Stopped",
+};
+
+/** One go of the loop as a page to read: how it ended, every run, each cause and fix, and what is left for the owner. */
+export function selfFixReportMd(s: SelfFix): string {
+  return [
+    `# Test and fix: ${HEADLINE[s.status]}`, "",
+    s.summary, "",
+    ...(s.ownerSteps.length && s.status !== "passed" ? ["## What you must do", ...s.ownerSteps.map((x, i) => `${i + 1}. ${x}`), ""] : []),
+    "## Every run, in order",
+    ...(s.tries.length
+      ? s.tries.flatMap((t) => [
+          `- **${t.status === "pass" ? "PASS" : t.status === "fail" ? "FAIL" : "NOT RUN"}** ${t.test}, run ${t.run}${t.executionId ? ` (n8n run ${t.executionId})` : ""}${t.status === "pass" ? "" : `: ${t.message}`}`,
+          ...(t.cause ? [`  - Cause${t.step ? ` (at "${t.step}")` : ""}: ${t.cause}`] : []),
+          ...(t.fix ? [`  - ${t.fixBy === "kai" ? "Kai's fix" : "Result"}: ${t.fix}`] : []),
+        ])
+      : ["- No test was run."]),
+    "",
+    ...(s.notTested.length ? ["## Not tested", ...s.notTested.map((x) => `- ${x}`), ""] : []),
+    `Cost of testing and fixing on this job so far: $${s.spentUsd.toFixed(2)} of its $${s.limitUsd.toFixed(2)} limit.`, "",
+  ].join("\n");
+}
+
 // ---------- the loop ----------
 
 export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer, deps: SelfFixDeps): Promise<SelfFix> {
@@ -299,6 +323,18 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     state.summary = summary;
     state.finishedAt = new Date().toISOString();
     say(agent, status === "passed" ? "done" : status === "running" ? "thinking" : "waiting", summary);
+    // Each go leaves one report with Rosa: her desk shows how it ended, and her panel (2D and 3D) shows what was tried.
+    // It carries her test plan only when the go passed, so her newest finished output stays the test plan.
+    try {
+      const qa = status === "passed" ? loadJobFiles(db, jobId).qa : null;
+      insertRun(db, {
+        job_id: jobId, agent_id: "rosa", status: status === "passed" ? "done" : status === "failed" ? "error" : "waiting",
+        summary: summary.slice(0, 600), output_md: selfFixReportMd(state), output_json: qa ? JSON.stringify(qa, null, 2) : null,
+        error: status === "failed" ? summary : null, finished_at: state.finishedAt,
+      });
+    } catch {
+      /* the record of the go is on the job's state either way */
+    }
     return state;
   };
   const over = () => (spent() >= limit ? `The loop reached its own cost limit for this job ($${spent().toFixed(2)} of $${limit.toFixed(2)}).` : null);

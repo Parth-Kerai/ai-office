@@ -12,7 +12,7 @@ import { FinishError, buildHash, describeChange, finishJob, rollbackFinish } fro
 import { gateDecision, isRunning, runPipeline } from "@/lib/orchestrator";
 import type { Build } from "@/lib/schemas/team";
 import { comparisonsOf, evidenceText, explainRun } from "@/lib/self-fix/explain";
-import { MAX_FIX_TRIES, SELF_FIX_LIMIT_USD, SelfFixError, answerAsk, fixedIds, needsAnswers, ownerOnly, prepareAsk, runSelfFix } from "@/lib/self-fix/loop";
+import { MAX_FIX_TRIES, SELF_FIX_LIMIT_USD, SelfFixError, answerAsk, fixedIds, needsAnswers, ownerOnly, prepareAsk, runSelfFix, selfFixReportMd } from "@/lib/self-fix/loop";
 import { makeTestCopy, markTestPayload, readsOnly, stepRole, unsafeNodes, type TestChannel } from "@/lib/test-run";
 import { SAMPLE_ARCHITECTURE, SAMPLE_BRIEF, SAMPLE_DOCS, SAMPLE_PROPOSAL, SAMPLE_QA_PASS, SAMPLE_REQUIREMENTS, SAMPLE_SECURITY } from "./fixtures";
 import { BROKEN_BUILD, LOGINS, fakeN8n, fixedBuild } from "./handover-fixtures";
@@ -999,5 +999,39 @@ describe("lessons: every cause and fix is kept, and read before every build and 
     expect(lessons).toHaveLength(1);
     expect(lessons[0]).toMatchObject({ error_type: "credentials", node_type: "n8n-nodes-base.slack", how_fixed: "taught", problem: "A step could not sign in to its app during a test run." });
     expect(lessons[0].fix).toContain("check it is connected to the right account or workspace");
+  });
+});
+
+describe("each go leaves a report with Rosa (the live view in both offices)", () => {
+  const rosaRuns = (db: DB, jobId: string) => listRuns(db, jobId).filter((r) => r.agent_id === "rosa");
+
+  it("a go that passed: Rosa's newest run is the report, and her test plan is still her newest finished output", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db);
+    const office = fakeOffice((_n, wf) => (JSON.stringify(wf.nodes).includes("REPLACE_WITH_EVENT_SLUG") ? STOPS_AT_FILTER : ALL_RAN));
+    const state = await runSelfFix(db, job.id, fakeModel({ submit_diagnosis: [diagnosis()], submit_workflow: [goodBuild()] }).streamer, deps(office));
+    const [report] = rosaRuns(db, job.id);
+    expect(report).toMatchObject({ status: "done", summary: "All 1 test pass in n8n after 1 fix by Kai." });
+    expect(report.output_md).toContain("# Test and fix: All tests pass");
+    expect(report.output_md).toContain("- **FAIL** happy-path.json, run 1 (n8n run 101)");
+    expect(report.output_md).toContain('  - Cause (at "Only Discovery Calls"):');
+    expect(report.output_md).toContain("  - Kai's fix: Changed the filter to compare the event type with discovery-call.");
+    expect(report.output_md).toContain("- **PASS** happy-path.json, run 2 (n8n run 102)");
+    expect(report.output_md).toContain("of its $1.50 limit");
+    expect(selfFixReportMd(state)).toBe(report.output_md);
+    expect(loadJobFiles(db, job.id).qa!.payloads[0].fileName).toBe("happy-path.json");
+  });
+
+  it("a go that needs the owner: Rosa is shown waiting, with the clicks in her report, and her test plan is untouched", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    await runSelfFix(db, job.id, fakeModel({}).streamer, deps(fakeOffice(() => ({ ...ALL_RAN, "Post New Lead": { error: "invalid_auth" } }))));
+    const [report] = rosaRuns(db, job.id);
+    expect(report.status).toBe("waiting");
+    expect(report.output_json).toBeNull();
+    expect(report.output_md).toContain("# Test and fix: Needs you");
+    expect(report.output_md).toContain("## What you must do");
+    expect(report.output_md).toContain('"Credentials", open "Slack account"');
+    expect(loadJobFiles(db, job.id).qa!.testCases).toHaveLength(2);
   });
 });

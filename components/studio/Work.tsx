@@ -6,6 +6,7 @@ import {
   DOC_FILE, costTotal, jobNeed, latestWork, logWho, prettyJson, testButton, testRows, type DocRun, type LiveJob, type WorkJob,
 } from "@/lib/studio/work";
 import type { ConfirmAsk } from "./AgentCard";
+import { SelfFixCard } from "./SelfFix";
 import { RichText } from "./ChatPanel";
 
 /**
@@ -672,6 +673,7 @@ export function WorkTab({ agent, job, live, runs, onChanged, onConfirm, onCopied
     <>
       {live && agent === "kai" && <PushCard jobId={job.id} live={live} onChanged={onChanged} onConfirm={onConfirm} />}
       {live && agent === "leo" && <ProposalCard jobId={job.id} live={live} onChanged={onChanged} />}
+      {live && agent === "rosa" && <SelfFixCard jobId={job.id} live={live} onChanged={onChanged} onConfirm={onConfirm} />}
       {live && agent === "rosa" && <TestRunCard jobId={job.id} live={live} onChanged={onChanged} />}
       {!runs ? (
         <p className="st-caption">Reading {AGENT_BY_ID[agent].name}&apos;s work…</p>

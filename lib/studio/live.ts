@@ -83,7 +83,14 @@ const MOOD_OF: Record<AgentStatus, Mood> = { idle: "idle", thinking: "working", 
 
 interface RunLike { job_id: string; agent_id: string; status: string; started_at: string }
 interface JobLike { id: string; client_id: string; title: string; stage: string; status: string; cost_usd: number; cost_cap_usd: number }
-interface LiveLike { gate: null | string; question: null | { agentId: string; question: string }; error: null | { agentId: string; message: string } }
+interface LiveLike {
+  gate: null | string; question: null | { agentId: string; question: string }; error: null | { agentId: string; message: string };
+  /** "Test and fix": the office testing a finished job in n8n by itself (what it is doing now, and how the last go ended). */
+  selfFix?: { state: null | { status: string; now: string } };
+}
+
+/** What Rosa's label says after a go of "Test and fix" that did not pass. */
+const TEST_SAYS: Record<string, string> = { needs_owner: "The tests need you", stopped: "Tests not passed", paused: "Tests paused", failed: "Tests stopped" };
 export interface HanaLike {
   light: "green" | "amber" | "red";
   counts: { red: number; amber: number };
@@ -124,6 +131,10 @@ export function liveFeed(input: {
   const live = current ? input.live : null;
   if (live?.question && live.question.agentId in statuses) statuses[live.question.agentId as AgentId] = "waiting";
   if (live?.error && live.error.agentId in statuses) statuses[live.error.agentId as AgentId] = "error";
+  // "Test and fix" is running: Rosa is testing in n8n the whole time, except while Kai is fixing the build.
+  // The job's folder stays with Sam: the job is still finished, and moving it would make the team cheer again.
+  const testing = live?.selfFix?.state?.status === "running";
+  if (testing && statuses.kai !== "thinking") statuses.rosa = "thinking";
 
   const waiting = new Set<AgentId>(AGENTS.filter((a) => statuses[a.id] === "waiting").map((a) => a.id));
   const stage = current?.job.stage ?? "";
@@ -136,6 +147,10 @@ export function liveFeed(input: {
     if (live?.question?.agentId === id) return "Has a question for you";
     if (live?.error?.agentId === id) return "Something went wrong";
     if (id === "rosa" && live?.gate === "qa_stuck") return "Stuck: needs your decision";
+    // While the office tests by itself, Rosa's label is the step she is on, and Kai's says he is fixing.
+    if (testing && id === "rosa" && statuses.rosa === "thinking") return clip(live?.selfFix?.state?.now ?? "Testing in n8n…", 46);
+    if (testing && id === "kai" && statuses.kai === "thinking") return "Fixing the build…";
+    if (id === "rosa" && statuses.rosa === "waiting" && TEST_SAYS[live?.selfFix?.state?.status ?? ""]) return TEST_SAYS[live!.selfFix!.state!.status];
     if (waiting.has(id)) return "Waiting for your approval";
     if (moods[id] === "working") return WORKING_SAYS[id];
     if (moods[id] === "done") return DONE_SAYS[id];

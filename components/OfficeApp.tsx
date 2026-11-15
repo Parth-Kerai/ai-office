@@ -61,6 +61,8 @@ export function OfficeApp({ clients, runs }: { clients: ClientWithJobs[]; runs: 
     const s = deriveStatuses(jobRuns);
     if (mayaBusy) s.maya = "thinking";
     if (live?.question && live.question.agentId in s) s[live.question.agentId as AgentId] = "waiting";
+    // "Test and fix" is running: Rosa is testing in n8n the whole time, except while Kai is fixing the build.
+    if (live?.selfFix?.state?.status === "running" && s.kai !== "thinking") s.rosa = "thinking";
     return s;
   }, [jobRuns, mayaBusy, live]);
   const agentRuns = selectedAgent ? jobRuns.filter((r) => r.agent_id === selectedAgent) : [];

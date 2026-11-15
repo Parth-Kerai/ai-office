@@ -32,6 +32,48 @@ export interface LiveJob {
   payloads: Array<{ fileName: string; description: string }>;
   ownerEmailSet: boolean;
   testSheetSet: boolean;
+  /** Kai's check of every step: the owner's list and the address to paste. */
+  handover?: null | { checkedAt?: string; live?: boolean; steps?: number; owner?: string[]; addresses?: Array<{ step: string; method: string; url: string }> };
+  /** "Test and fix": the office runs the tests in n8n by itself and fixes what fails. */
+  selfFix?: {
+    available: boolean;
+    ask: null | {
+      writes: Array<{ step: string; app: string }>;
+      messages: Array<{ nodeType: string; app: string; steps: string[]; param: string | null; login: string | null; choices: Array<{ name: string; value: string }> }>;
+    };
+    answered: null | { allowWrites: boolean; testChannels: Array<{ nodeType: string; label: string }> };
+    state: null | SelfFixState;
+  };
+  /** The finish line: the tested build in the real workflow (or why not yet), and the go-live list. */
+  finish?: null | FinishState;
+}
+
+export interface SelfFixState {
+  status: "running" | "passed" | "needs_owner" | "stopped" | "paused" | "failed";
+  spentUsd: number; limitUsd: number; now: string; summary: string; ownerSteps: string[]; notTested: string[];
+  tries: Array<{ test: string; run: number; status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; step?: string | null; cause?: string; fixBy?: string; fix?: string }>;
+}
+export interface FinishState {
+  status: "applied" | "needs_approval" | "not_pushed" | "rolled_back";
+  at: string; url: string | null; created: boolean; wasLive: boolean; reasons: string[]; changes: string[]; backups: Array<{ workflowId: string }>; list: string[];
+}
+
+/** The tag beside "Test and fix": what it says and its colour. */
+export const SELF_FIX_TAG: Record<SelfFixState["status"], [string, "ok" | "warn" | "bad" | "none"]> = {
+  running: ["WORKING", "none"], passed: ["ALL TESTS PASS", "ok"], needs_owner: ["NEEDS YOU", "warn"], stopped: ["NOT PASSED", "bad"], paused: ["PAUSED", "warn"], failed: ["STOPPED", "bad"],
+};
+
+/** What the finish line offers next, from where it stands (the same rules as the 2D card). */
+export function finishOffer(finish: FinishState | null | undefined): { tag: [string, "ok" | "warn" | "none"] | null; button: "apply" | "create" | "approve" | null; rollBack: boolean } {
+  if (!finish || finish.status === "rolled_back") return { tag: finish ? ["ROLLED BACK", "none"] : null, button: "apply", rollBack: false };
+  if (finish.status === "not_pushed") return { tag: null, button: "create", rollBack: false };
+  if (finish.status === "needs_approval") return { tag: ["NOT CHANGED: YOUR YES NEEDED", "warn"], button: "approve", rollBack: false };
+  return { tag: [finish.created ? "REAL WORKFLOW CREATED" : "IN YOUR REAL WORKFLOW", "ok"], button: null, rollBack: finish.backups.length > 0 };
+}
+
+/** The question asked before a real workflow is changed although it is switched on or was changed by hand. */
+export function approveQuestion(finish: FinishState): string {
+  return [...finish.reasons, ...finish.changes, 'A backup is saved first, and "Roll back" puts the old workflow back.', ...(finish.wasLive ? ["It is switched on: the tested version goes live at once."] : [])].join(" ");
 }
 
 /** The job in focus, from the page's list. */
