@@ -1,5 +1,5 @@
 import { maskPersonal } from "../hana/diagnose";
-import { plainError, type Category } from "../hana/detect";
+import { plainError, traceCause, type Category } from "../hana/detect";
 import type { N8nExecution, N8nWorkflowInput } from "../n8n-client";
 import { SETUP_PREFIX, type TestResult } from "../test-run";
 
@@ -49,6 +49,8 @@ export interface RunEvidence {
   /** Steps the test needed that never ran. */
   notRun: string[];
   nodesRun: string[];
+  /** Set when the run ended at a later step that only reported the failure: `step` is then where the trouble started. */
+  endedAt?: string | null;
 }
 
 type Node = { name: string; type: string; parameters?: Record<string, unknown>; credentials?: Record<string, { name?: string }> };
@@ -128,8 +130,6 @@ export function comparisonsOf(node: Node, received: Record<string, unknown> | un
 
 export function explainRun(wf: N8nWorkflowInput, ex: N8nExecution, result: Pick<TestResult, "test" | "message" | "failedNode" | "nodesRun" | "status" | "executionId">, mustRun: string[] = []): RunEvidence {
   const runData = (ex.data?.resultData?.runData ?? {}) as RunData;
-  const nodes = (wf.nodes ?? []) as Node[];
-  const byName = new Map(nodes.map((n) => [n.name, n]));
   const feeds = incoming(wf);
   const ran = (name: string) => !!runData[name];
   const notRun = mustRun.filter((n) => !ran(n) && !n.startsWith(SETUP_PREFIX));
@@ -169,28 +169,56 @@ export function explainRun(wf: N8nWorkflowInput, ex: N8nExecution, result: Pick<
     step = result.failedNode;
   }
 
-  const node = step ? byName.get(step) : undefined;
+  return {
+    test: result.test, verdict: result.message, executionId: result.executionId, step, kind, error,
+    ...stepFacts(wf, runData, step, error),
+    notRun, nodesRun: result.nodesRun,
+  };
+}
+
+/** What the evidence says about one step: its kind, the kind of error, what it received, what it compared, its settings and its login. */
+function stepFacts(wf: N8nWorkflowInput, runData: RunData, step: string | null, error: string | null): Pick<RunEvidence, "stepType" | "category" | "received" | "compared" | "settings" | "login"> {
+  const node = step ? (wf.nodes as Node[]).find((n) => n.name === step) : undefined;
   // What the step received: the first item one of its feeding steps put out towards it.
   let received: Record<string, unknown> | undefined;
-  for (const { from, branch } of step ? feeds.get(step) ?? [] : []) {
+  for (const { from, branch } of step ? incoming(wf).get(step) ?? [] : []) {
     received = firstOutput(runData, from, branch);
     if (received) break;
   }
   return {
-    test: result.test, verdict: result.message, executionId: result.executionId, step, stepType: node?.type ?? null, kind, error,
+    stepType: node?.type ?? null,
     category: error ? plainError(error, step).category : "unknown",
     received: received ? clip(received) : null,
     compared: node ? comparisonsOf(node, received).map((c) => ({ ...c, leftValue: c.leftValue === undefined ? undefined : clip(c.leftValue, 300), right: clip(c.right, 300) })) : [],
     settings: node ? clip(node.parameters ?? {}, 2500) : null,
     login: node ? (Object.values(node.credentials ?? {})[0]?.name ?? null) : null,
-    notRun, nodesRun: result.nodesRun,
   };
+}
+
+/**
+ * A run often ends at a step that only reports a failure (a "Stop and Error",
+ * or a step that broke because an earlier one gave it nothing), while the
+ * first thing that went wrong is earlier: a step that failed, or one whose
+ * error the workflow carried on past ("continue on fail"). The evidence is
+ * moved to that first step, so the investigation and the diagnosis look where
+ * the trouble started. Hana's own rule (`traceCause`), with the office's
+ * helper steps and the steps it left off for safety never taken for the cause.
+ * `ran`: the workflow as it ran (the [TEST] copy).
+ */
+export function traceToCause(ran: N8nWorkflowInput, ex: N8nExecution, e: RunEvidence): RunEvidence {
+  if (e.kind !== "error" || !e.step) return e;
+  const off = new Set((ran.nodes as Array<Node & { disabled?: boolean }>).filter((n) => n.disabled === true).map((n) => n.name));
+  const root = traceCause(ran as never, ex, e.step, (name) => name.startsWith(SETUP_PREFIX) || off.has(name));
+  if (!root || root.how === "switched_off" || !root.error || root.node === e.step) return e;
+  const runData = (ex.data?.resultData?.runData ?? {}) as RunData;
+  return { ...e, ...stepFacts(ran, runData, root.node, root.error), step: root.node, error: root.error, endedAt: e.step };
 }
 
 /** The evidence as plain sentences, for the owner's report and for Rosa. */
 export function evidenceText(e: RunEvidence): string {
   const lines: string[] = [];
-  if (e.kind === "error") lines.push(`The step "${e.step}" stopped with this error: ${e.error}`);
+  if (e.kind === "error" && e.endedAt) lines.push(`The run ended at "${e.endedAt}", which only reported the failure. The first thing that went wrong was earlier, at the step "${e.step}": the workflow carried on past its error, which was: ${e.error}`);
+  else if (e.kind === "error") lines.push(`The step "${e.step}" stopped with this error: ${e.error}`);
   else if (e.kind === "stopped_early") lines.push(`No step failed, but the data stopped at "${e.step}": nothing came out of it towards ${e.notRun.length ? e.notRun.map((n) => `"${n}"`).join(", ") : "the next step"}.`);
   else if (e.kind === "not_run") lines.push(`The run could not be read: ${e.verdict}`);
   else lines.push(e.verdict);

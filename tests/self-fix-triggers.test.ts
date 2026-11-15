@@ -422,6 +422,9 @@ describe("Test and fix begins with Kai's check of every step, against n8n as it 
     expect(JSON.stringify(model.requests[0].messages)).toContain("Leads");
     expect(state.status).toBe("passed");
     expect(state.spentUsd).toBeGreaterThan(0);
+    // A correction before the tests is a fix too, and the summary says so (seen in the drill of 2026-11-15: it used to say "without a single fix").
+    expect(state.summary).toContain("without a fix after a failed test. Before the tests, Kai corrected what his check of every step found against your n8n.");
+    expect(state.summary).not.toContain("without a single fix");
     // The test ran on the build Kai filled in: the copy holds the real data source, and nothing ran before the fill.
     const [start] = starts(office);
     expect(JSON.stringify(start.copy.nodes)).toContain("ds-leads-1");

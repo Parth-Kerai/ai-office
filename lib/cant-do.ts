@@ -118,9 +118,9 @@ export const KNOWN = {
     upgrade: "Use the step type's own \"get rows\" operation through the login to read one row and take the column names from it.",
   },
   rate_limited: {
-    title: "n8n answered \"too many requests\" during a check",
-    now: "Many checks in a row make n8n refuse for a while. The check does not fail: what was not read is listed under \"Could not be checked\".",
-    upgrade: "Space the questions out and try the refused ones once more after a pause, before reporting them as not checked.",
+    title: "n8n answered \"too many requests\"",
+    now: "Many questions in a row make n8n refuse for a while. When a test cannot be started for that reason the loop waits and starts it again (twice, then it stops). A check of a step does not wait: what was not read is listed under \"Could not be checked\".",
+    upgrade: "Space the questions of a check out as well, and ask the refused ones once more after a pause before reporting them as not checked.",
   },
   value_from_formula: {
     title: "A value worked out by a longer formula is not looked up",

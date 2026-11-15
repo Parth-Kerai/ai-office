@@ -242,7 +242,11 @@ export interface RootCause {
  * that is switched off (it passes its input on untouched), one that failed, or
  * one whose error was hidden by "continue on fail". The furthest one upstream wins.
  */
-export function traceCause(wf: Pick<N8nWorkflow, "nodes" | "connections">, ex: N8nExecution, endNode: string | null): RootCause | null {
+export function traceCause(
+  wf: Pick<N8nWorkflow, "nodes" | "connections">, ex: N8nExecution, endNode: string | null,
+  /** Steps that are never the cause (the self-fix loop's own helper steps and steps it left off for safety). Hana passes none. */
+  skip?: (name: string) => boolean,
+): RootCause | null {
   if (!endNode) return null;
   const runData = (ex.data?.resultData?.runData ?? {}) as RunData;
   // The workflow as it was when it ran, when n8n kept it; otherwise as it is now.
@@ -261,6 +265,7 @@ export function traceCause(wf: Pick<N8nWorkflow, "nodes" | "connections">, ex: N
       .filter((from) => runData[from] || nodeAt(from)?.disabled === true);
   };
   const problemAt = (name: string): { node: string; how: RootCause["how"]; error: string | null } | null => {
+    if (skip?.(name)) return null;
     const n = nodeAt(name);
     if (n?.disabled === true) return { node: name, how: "switched_off", error: null };
     const runs = runData[name];

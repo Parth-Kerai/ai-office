@@ -236,6 +236,7 @@ n8n hosting and any apps the workflow uses are separate.
 | `npm run check:triggers` | Test that the office can start a [TEST] run for every kind of trigger: a form, a chat, a schedule, and an app's trigger faked with sample data (free; branch `self-fix`). It creates five throwaway [TEST] workflows in your n8n, runs each once and deletes them; the only step with a login reads your mailbox's label names |
 | `npm run check:delete` | Test that "Delete" keeps its rules in your real n8n (free; branch `self-fix`). It works on a scratch copy of the database and four throwaway workflows named `[TEST] Delete check (throwaway)`, which it deletes again. No real job or workflow is touched |
 | `npm run cant-do` | Show the office's "Can't do yet" list (what it could not handle, how often, and a suggested upgrade for each) and bring its section in `docs\PROGRESS.md` up to date. Free (branch `self-fix`) |
+| `npm run drill -- --job <job id> --fault <tab, test-sheet or field> --budget 0.50` | A fault drill for "Test and fix" (branch `self-fix`). It breaks one thing on purpose in a scratch copy of the office and lets the real loop find, explain and fix it with your real n8n and the real AI. It costs money (US$0 to about $0.20 per drill; `--budget` is the most it may spend). Your real job and real workflow are not touched; it makes one [TEST] copy in n8n and deletes it. Wait a minute or two between drills |
 | `npm test` | Run the automated tests |
 | `npm run typecheck` | Check the code for type errors |
 | `npm run build` | Build the app for `npm start` |

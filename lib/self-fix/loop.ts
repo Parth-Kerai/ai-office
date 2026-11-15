@@ -19,7 +19,7 @@ import {
   type TestChannel, type TestResult, type TestSheet, type TriggerKind,
 } from "../test-run";
 import { validateWorkflows } from "../validator";
-import { evidenceText, explainRun, type RunEvidence } from "./explain";
+import { evidenceText, explainRun, traceToCause, type RunEvidence } from "./explain";
 import { buildHash } from "./finish";
 
 /**
@@ -47,6 +47,8 @@ import { buildHash } from "./finish";
 export const MAX_FIX_TRIES = 3;
 /** The loop's own cost limit per job, in US dollars (the owner's number). */
 export const SELF_FIX_LIMIT_USD = 1.5;
+/** How long the loop waits before starting a test again when n8n says "too many requests": twice, then it gives up. */
+export const RATE_LIMIT_WAITS_MS = [20_000, 45_000];
 /** Tests started in one go of the loop, at most (a run is free, but a loop must end). */
 const MAX_RUNS = 40;
 
@@ -293,7 +295,7 @@ export function selfFixReportMd(s: SelfFix): string {
     ...(s.tries.length
       ? s.tries.flatMap((t) => [
           `- **${t.status === "pass" ? "PASS" : t.status === "fail" ? "FAIL" : "NOT RUN"}** ${t.test}, run ${t.run}${t.executionId ? ` (n8n run ${t.executionId})` : ""}${t.status === "pass" ? "" : `: ${t.message}`}`,
-          ...(t.checked?.length ? [`  - What was checked${t.step ? ` at "${t.step}"` : ""}:`, ...t.checked.map((c) => `    - ${c}`)] : []),
+          ...(t.checked?.length ? ["  - What was checked:", ...t.checked.map((c) => `    - ${c}`)] : []),
           ...(t.cause ? [`  - Cause${t.step ? ` (at "${t.step}")` : ""}: ${t.cause}`] : []),
           ...(t.fix ? [`  - ${t.fixBy === "kai" ? "Kai's fix" : "Result"}: ${t.fix}`] : []),
         ])
@@ -403,6 +405,8 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
 
     // Kai's check of every step, against the owner's n8n as it is now: what was created or renamed since the build is
     // found before any test runs. It is free; Kai is only asked (paid) when the check found something it did not find last time.
+    /** Kai changed the build before any test ran, because his check found something against the real n8n. Said in the summary: it is a fix too. */
+    let correctedBeforeTests = false;
     if (tools) {
       say("kai", "thinking", "Checking every step against your n8n before the tests…");
       const hashBefore = buildHash(loadJobFiles(db, jobId).build!);
@@ -414,6 +418,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         const fill = itemsForKai(report).length > 0 && news && pass < MAX_HANDOVER_PASSES && !over();
         closeCheck(db, jobId, runId, report, !fill, pub);
         if (!fill) break;
+        correctedBeforeTests = true;
         const stopped = await kai(`Filling in what the check found (pass ${pass + 1})`, { handover: report });
         if (stopped.kind !== "output") return end(stopped.kind === "paused" ? "paused" : "failed", stopped.kind === "question" ? stopped.question : stopped.message, "kai");
       }
@@ -549,19 +554,32 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       const failed = (message: string): TestResult => ({ test: t.name, status: "not_run", message, executionId: null, failedNode: null, nodesRun: [], at: now });
       // A trigger that cannot carry the "clear old test rows" note: the copy itself says it, for the first test of a pass only.
       const flagged = firstOfPass && clearByCopy();
-      let runId: string;
+      let runId = "";
       try {
-        if (flagged) await deps.client.updateTestWorkflow(copyId, buildCopy(true).workflow);
-        if (trigger.kind === "app") {
-          // Sample data stands in for the trigger (n8n's test with pinned data); every step after it runs for real.
-          const r = await testWithPins(deps.mcp, deps.client, copyId, { triggerNodeName: trigger.node.name, pinData: { [trigger.node.name]: triggerItems(t.payload) } });
-          if (!r.runId) throw new Error("n8n ran the test but did not say which run it is.");
-          runId = r.runId;
-        } else {
-          runId = await startTestRun(deps.mcp, deps.client, copyId, {
-            triggerNodeName: trigger.node.name,
-            ...(trigger.kind === "webhook" ? { webhook } : trigger.kind === "form" ? { form: formFields(t.payload) } : trigger.kind === "chat" ? { chat: chatMessage(t.payload) } : {}),
-          });
+        for (let attempt = 0; ; attempt++) {
+          try {
+            if (flagged) await deps.client.updateTestWorkflow(copyId, buildCopy(true).workflow);
+            if (trigger.kind === "app") {
+              // Sample data stands in for the trigger (n8n's test with pinned data); every step after it runs for real.
+              const r = await testWithPins(deps.mcp, deps.client, copyId, { triggerNodeName: trigger.node.name, pinData: { [trigger.node.name]: triggerItems(t.payload) } });
+              if (!r.runId) throw new Error("n8n ran the test but did not say which run it is.");
+              runId = r.runId;
+            } else {
+              runId = await startTestRun(deps.mcp, deps.client, copyId, {
+                triggerNodeName: trigger.node.name,
+                ...(trigger.kind === "webhook" ? { webhook } : trigger.kind === "form" ? { form: formFields(t.payload) } : trigger.kind === "chat" ? { chat: chatMessage(t.payload) } : {}),
+              });
+            }
+            break;
+          } catch (err) {
+            // n8n refuses for a while when it is asked too often (seen in the drill of 2026-11-15). Nothing was started:
+            // wait and start the same test again, instead of ending the go.
+            const busy = /\b429\b|rate.?limit|too many requests/i.test(err instanceof Error ? err.message : String(err));
+            if (!busy || attempt >= RATE_LIMIT_WAITS_MS.length) throw err;
+            cant("rate_limited");
+            say("rosa", "thinking", `n8n says "too many requests". Waiting ${Math.round(RATE_LIMIT_WAITS_MS[attempt] / 1000)} seconds, then starting "${t.name}" again…`);
+            await sleep(RATE_LIMIT_WAITS_MS[attempt]);
+          }
         }
       } catch (err) {
         return { result: failed(`n8n did not start the run: ${err instanceof Error ? err.message : String(err)}`), ex: null, mustRun: expect?.mustRun ?? [] };
@@ -722,7 +740,8 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       const jobsSecret = getFlow(db, jobId).webhookSecret;
       const withoutSecret = <T,>(v: T): T => (jobsSecret ? (JSON.parse(JSON.stringify(v).split(jobsSecret).join("(this job's secret)")) as T) : v);
       const evidence: RunEvidence = ex
-        ? withoutSecret(explainRun(f.build!.workflow as N8nWorkflowInput, ex, result, mustRun))
+        // Where the run ended is not always where it went wrong: the evidence is moved to the first cause upstream.
+        ? withoutSecret(traceToCause(copy.workflow, ex, explainRun(f.build!.workflow as N8nWorkflowInput, ex, result, mustRun)))
         : { test: t.name, verdict: result.message, executionId: result.executionId, step: null, stepType: null, kind: "not_run", error: null, category: "unknown", received: null, compared: [], settings: null, login: null, notRun: [], nodesRun: [] };
       entry.step = evidence.step;
       entry.evidence = evidenceText(evidence);
@@ -739,7 +758,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         say("rosa", "thinking", `"${t.name}" did not pass at "${evidence.step}". Checking that step against n8n's definition and the real data in the app…`);
         try {
           inv = withoutSecret(await investigateStep({ workflow: copy.workflow, original: f.build!.workflow as N8nWorkflowInput, step: evidence.step, execution: ex }, tools));
-          entry.checked = investigationLines(inv).slice(0, 14);
+          entry.checked = [`The step checked: "${evidence.step}" (where the test failed${evidence.endedAt ? `, traced back from "${evidence.endedAt}"` : ""}).`, ...investigationLines(inv).slice(0, 14)];
           cantFromNotChecked(inv.notChecked, evidence.stepType);
         } catch {
           /* the run's own evidence is still there */
@@ -749,7 +768,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       if (fixed) {
         // What the login can really see says more than a general hint.
         const seen = inv?.findings.find((x) => x.missing)?.missing;
-        if (seen) fixed.splice(1, 0, `Through the login "${seen.login}" the office can see ${seen.sees.length ? seen.sees.slice(0, 14).map((n) => `"${n}"`).join(", ") : "nothing"}. "${seen.name}" is not among them.`);
+        if (seen) fixed.splice(1, 0, `Through the login "${seen.login}" the office can see ${seen.sees.length ? seen.sees.slice(0, 8).map((n) => `"${n}"`).join(", ") + (seen.sees.length > 8 ? `, and ${seen.sees.length - 8} more` : "") : "nothing"}. "${seen.name}" is not among them.`);
         entry.fixBy = "owner";
         entry.cause = fixed[0];
         state.ownerSteps = fixed;
@@ -766,13 +785,16 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       }
       // The app said "not found" or "not allowed", and what the step points at is not among what its login can see. Kai's
       // own check already had the real list, so no change to the build settles it: a wrong account or workspace, or not shared.
-      const byFacts = getFlow(db, jobId).handover?.live === true ? ownerStepsFromFacts(evidence, inv) : null;
+      const ownTestPlace = sheet ? { id: sheet.id, setting: "TEST_SHEET_ID" } : null;
+      const byFacts = getFlow(db, jobId).handover?.live === true ? ownerStepsFromFacts(evidence, inv, ownTestPlace) : null;
+      /** The office's own test place is missing: that teaches nothing about workflows. */
+      const aboutTestPlace = !!ownTestPlace && !!inv?.findings.some((x) => x.missing?.value === ownTestPlace.id);
       if (byFacts) {
         entry.fixBy = "owner";
         entry.cause = `${byFacts[0]} ${byFacts[1]}`;
         state.ownerSteps = byFacts;
         try {
-          addLessonOnce(ready(db), {
+          if (!aboutTestPlace) addLessonOnce(ready(db), {
             signature: `wrong_resource|${evidence.stepType ?? "-"}`, how_fixed: "taught", workflow_name: first.build!.workflow.name, client_name: first.clientName,
             problem: 'A step failed with "not found" or "not allowed" for the thing it points at, although the name in the build is the one the job asks for.',
             cause: "The thing is not among what the step's saved login can see: the login is connected to a different account or workspace, or the thing was not shared with it. No change to the workflow fixes that.",
@@ -884,7 +906,9 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         return end("failed", `Kai's fix for "${t.name}" did not pass the automatic checks: ${bad}`, "kai");
       }
       entry.fix = after.summary;
-      pending.push({ evidence, diagnosis: d, test: t.name });
+      // The lesson belongs to the kind of step where the cause was (Rosa names it), not to the step where the test failed.
+      const causeType = d.step ? (f.build!.workflow.nodes as Node[]).find((x) => x.name === d.step)?.type : undefined;
+      pending.push({ evidence: causeType ? { ...evidence, stepType: causeType } : evidence, diagnosis: d, test: t.name });
 
       say("kai", "thinking", "The build is fixed. Updating the same [TEST] copy in n8n…");
       ({ id: copyId, copy } = await syncCopy());
@@ -919,7 +943,8 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     return end(
       "passed",
       (setAside.size === 0 ? `All ${passedNow.length} test${passedNow.length === 1 ? "" : "s"} pass in n8n` : `${passedNow.length} of ${list.length} tests pass in n8n, the main test among them`) +
-        `${fixCount ? ` after ${fixCount} fix${fixCount === 1 ? "" : "es"} by Kai` : " without a single fix"}.` +
+        `${fixCount ? ` after ${fixCount} fix${fixCount === 1 ? "" : "es"} by Kai` : correctedBeforeTests ? " without a fix after a failed test" : " without a single fix"}.` +
+        (correctedBeforeTests ? " Before the tests, Kai corrected what his check of every step found against your n8n." : "") +
         (setAside.size ? ` ${setAside.size} test${setAside.size === 1 ? " was" : "s were"} set aside because the sample data does not fit (listed below).` : "") +
         (offCount > 0 ? ` ${offCount} step${offCount === 1 ? " was" : "s were"} left off for safety and not tested (listed below).` : "") +
         (trigger.kind === "app" ? ` The trigger "${trigger.node.name}" was faked with sample data, so it is not tested: one test to do by hand is listed below.` : ""),

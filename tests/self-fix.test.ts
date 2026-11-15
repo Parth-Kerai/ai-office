@@ -13,7 +13,7 @@ import { FinishError, buildHash, describeChange, finishJob, rollbackFinish } fro
 import { gateDecision, isRunning, runPipeline } from "@/lib/orchestrator";
 import type { Build } from "@/lib/schemas/team";
 import { comparisonsOf, evidenceText, explainRun } from "@/lib/self-fix/explain";
-import { MAX_FIX_TRIES, SELF_FIX_LIMIT_USD, SelfFixError, answerAsk, fixedIds, needsAnswers, ownerOnly, prepareAsk, runSelfFix, selfFixReportMd } from "@/lib/self-fix/loop";
+import { MAX_FIX_TRIES, RATE_LIMIT_WAITS_MS, SELF_FIX_LIMIT_USD, SelfFixError, answerAsk, fixedIds, needsAnswers, ownerOnly, prepareAsk, runSelfFix, selfFixReportMd } from "@/lib/self-fix/loop";
 import { makeTestCopy, markTestPayload, readsOnly, stepRole, unsafeNodes, type TestChannel } from "@/lib/test-run";
 import { SAMPLE_ARCHITECTURE, SAMPLE_BRIEF, SAMPLE_DOCS, SAMPLE_PROPOSAL, SAMPLE_QA_PASS, SAMPLE_REQUIREMENTS, SAMPLE_SECURITY } from "./fixtures";
 import { BROKEN_BUILD, LISTS as LISTS_FOR_CHECK, LOGINS, fakeN8n, fixedBuild } from "./handover-fixtures";
@@ -1067,7 +1067,7 @@ describe("the investigation: nobody is asked for a cause before the facts are re
 
     // What was checked is kept with the try and shown in the report and in Rosa's finding.
     expect(state.tries[0].checked).toContain(fact);
-    expect(selfFixReportMd(state)).toContain('  - What was checked at "Post New Lead":');
+    expect(selfFixReportMd(state)).toContain('  - What was checked:\n    - The step checked: "Post New Lead" (where the test failed).');
     expect(selfFixReportMd(state)).toContain(`    - ${fact}`);
     const finding = listRuns(db, job.id).find((r) => r.agent_id === "rosa" && (r.output_md ?? "").startsWith("# Why the test"))!;
     expect(finding.output_md).toContain(`**The facts this rests on:**\n- ${fact}`);
@@ -1105,6 +1105,46 @@ describe("the investigation: nobody is asked for a cause before the facts are re
     expect(lesson.node_type).toBe("n8n-nodes-base.notion");
     expect(lesson.fix).toContain("Do not rename it in the workflow.");
     expect(lesson.problem + lesson.cause + lesson.fix).not.toMatch(/Leads|Notion account|Loop Cafe/);
+  });
+});
+
+describe("n8n says \"too many requests\" when a test is started (seen in the drill of 2026-11-15)", () => {
+  it("waits and starts the same test again instead of ending the go, and counts it", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const office = fakeOffice(() => ALL_RAN);
+    const start = office.mcp.callTool;
+    let refused = 0;
+    office.mcp.callTool = async (name: string, args: Record<string, unknown>) => {
+      if (refused++ < 2) throw new Error("n8n is rate-limiting requests (HTTP 429). Wait a minute and try again.");
+      return start(name, args);
+    };
+    const waits: number[] = [];
+    const state = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office, { sleep: async (ms: number) => void waits.push(ms) }));
+    expect(state.status).toBe("passed");
+    expect(waits.filter((w) => w >= 20_000)).toEqual(RATE_LIMIT_WAITS_MS);
+    expect(office.log.started).toHaveLength(1); // one run was really started
+    expect(state.cantDo).toContain("n8n answered \"too many requests\"");
+    expect((db.prepare("SELECT message FROM job_events WHERE job_id = ? AND type = 'selffix'").all(job.id) as Array<{ message: string }>).map((e) => e.message)).toContain(
+      'n8n says "too many requests". Waiting 20 seconds, then starting "happy-path.json" again…',
+    );
+  });
+
+  it("gives up after the second wait, and any other refusal is not waited for", async () => {
+    const db = openDb(":memory:");
+    const busy = fakeOffice(() => ALL_RAN);
+    busy.mcp.callTool = async () => { throw new Error("HTTP 429: too many requests"); };
+    const waits: number[] = [];
+    const state = await runSelfFix(db, doneJob(db, goodBuild()).id, fakeModel({}).streamer, deps(busy, { sleep: async (ms: number) => void waits.push(ms) }));
+    expect(state.status).toBe("stopped");
+    expect(state.summary).toContain("could not be run");
+    expect(waits.filter((w) => w >= 20_000)).toEqual(RATE_LIMIT_WAITS_MS);
+
+    const broken = fakeOffice(() => ALL_RAN);
+    broken.mcp.callTool = async () => { throw new Error("The workflow has no trigger."); };
+    const none: number[] = [];
+    await runSelfFix(db, doneJob(db, goodBuild()).id, fakeModel({}).streamer, deps(broken, { sleep: async (ms: number) => void none.push(ms) }));
+    expect(none.filter((w) => w >= 20_000)).toEqual([]);
   });
 });
 

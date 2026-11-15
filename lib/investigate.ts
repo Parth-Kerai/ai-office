@@ -3,6 +3,7 @@ import { checkHandover, type HandoverKind, type HandoverTools } from "./handover
 import type { N8nExecution, N8nWorkflowInput } from "./n8n-client";
 import type { Build } from "./schemas/team";
 import { plainField } from "./self-fix/explain";
+import { SETUP_PREFIX } from "./test-run";
 
 /**
  * The investigation of ONE step after a run went wrong there (the owner's
@@ -241,6 +242,16 @@ export async function investigateStep(
 
   // 1. the run
   inv.facts.push(...fieldFacts(input.workflow, input.execution, input.step));
+  // The wrong name is often not at the step where it shows: any other step of this run that reads a field which is
+  // there only under a look-alike name (other capitals, spaces or underscores) is named too.
+  const elsewhere: string[] = [];
+  for (const other of input.workflow.nodes as Node[]) {
+    if (!other.name || other.name === input.step || other.name.startsWith(SETUP_PREFIX) || !runData[other.name]) continue;
+    for (const f of fieldFacts(input.workflow, input.execution, other.name)) {
+      if (f.includes("differs only in capitals")) elsewhere.push(`Elsewhere in this run, at the step "${other.name}": ${f.replace(/^The step reads/, "it reads")}`);
+    }
+  }
+  inv.facts.push(...elsewhere.slice(0, 4));
 
   // A step the copy changed for safety is not the step as built: what is checked below is what really ran.
   const built = (input.original?.nodes as Node[] | undefined)?.find((n) => n.name === input.step);
@@ -342,16 +353,30 @@ export function investigationBlock(inv: Investigation, reader: "explainer" | "bu
  * behind the login, or the thing is not shared with it. Null when the facts
  * do not show that (for example when the value came from the run's data).
  */
-export function ownerStepsFromFacts(e: { kind: string; category: string; step: string | null; error: string | null }, inv: Investigation | null): string[] | null {
+export function ownerStepsFromFacts(
+  e: { kind: string; category: string; step: string | null; error: string | null },
+  inv: Investigation | null,
+  /** The office's own test place for this run (the test spreadsheet): when THAT is what the login cannot see, the fix is in the office's settings, not in the workflow or the account. */
+  testPlace?: { id: string; setting: string } | null,
+): string[] | null {
   if (!inv || e.kind !== "error" || !["wrong_resource", "access"].includes(e.category)) return null;
   const f = inv.findings.find((x) => x.missing && !x.missing.fromRun);
   if (!f?.missing) return null;
   const m = f.missing;
+  if (testPlace && m.value === testPlace.id) {
+    return [
+      `In the [TEST] copy the step "${e.step}" writes to your test spreadsheet, not to the real one. The app answered: ${e.error}`,
+      `The office was told to use the test spreadsheet with the ID "${testPlace.id}" (${testPlace.setting} in .env). Through the login "${m.login}" no spreadsheet with that ID can be seen.`,
+      `Open your test spreadsheet in the browser and copy its ID from the address (the long part between "/d/" and "/edit"). Then run: notepad .env, put that ID after ${testPlace.setting}=, save, and start the app again.`,
+      `If the ID is right: the spreadsheet must belong to, or be shared with, the Google account behind the login "${m.login}" (in n8n: left menu "Credentials", open "${m.login}").`,
+      'Then press "Test and fix" again.',
+    ];
+  }
   if (m.loginSeesRest) {
     // The login reaches the rest of what the step uses: the account is right, the thing itself is not there under that name.
     return [
       `The step "${e.step}" points at "${m.name}", and the app answered: ${e.error}`,
-      `Through its login "${m.login}" the office can see ${m.sees.length ? quote(m.sees) : "nothing"}. "${m.name}" is not among them.`,
+      `Through its login "${m.login}" the office can see ${m.sees.length ? quote(m.sees, 8) : "nothing"}. "${m.name}" is not among them.`,
       `The same login does show the rest of what this step uses, so the account is the right one: "${m.name}" does not exist there under that name.`,
       `In the app itself: create "${m.name}", or rename the one you mean to exactly that. Or in n8n: open the workflow, double-click the step "${e.step}" and choose one from its list.`,
       'Then press "Test and fix" again.',
@@ -359,7 +384,7 @@ export function ownerStepsFromFacts(e: { kind: string; category: string; step: s
   }
   return [
     `The step "${e.step}" points at "${m.name}", and the app answered: ${e.error}`,
-    `Through its login "${m.login}" the office can see ${m.sees.length ? quote(m.sees) : "nothing"}. "${m.name}" is not among them.`,
+    `Through its login "${m.login}" the office can see ${m.sees.length ? quote(m.sees, 8) : "nothing"}. "${m.name}" is not among them.`,
     `So either the login "${m.login}" is connected to a different account or workspace than the one that has "${m.name}", or "${m.name}" is not shared with that login. In n8n: left menu "Credentials", open "${m.login}" and check which account or workspace it is connected to; reconnect it if it is the wrong one.`,
     `If the account is right: in the app itself, share "${m.name}" with that account (or add the app to it), or create it if it does not exist.`,
     'Then press "Test and fix" again.',

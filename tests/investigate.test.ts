@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fieldFacts, fieldReads, investigateStep, investigationBlock, investigationLines, ownerStepsFromFacts } from "@/lib/investigate";
 import type { N8nExecution, N8nWorkflowInput } from "@/lib/n8n-client";
+import { evidenceText, explainRun, traceToCause } from "@/lib/self-fix/explain";
 import { LISTS, fakeN8n, fixedBuild } from "./handover-fixtures";
 
 /**
@@ -10,11 +11,13 @@ import { LISTS, fakeN8n, fixedBuild } from "./handover-fixtures";
  * only, free, read-only, and never a guess.
  */
 
-type Out = Record<string, unknown> | "nothing" | { error: string };
+type Out = Record<string, unknown> | "nothing" | { error: string } | { carriedOn: string };
 function run(outcome: Record<string, Out>): N8nExecution {
   const runData: Record<string, unknown[]> = {};
   for (const [name, o] of Object.entries(outcome)) {
     if (o === "nothing") runData[name] = [{ data: { main: [[]] } }];
+    // A step set to carry on after an error is marked as fine by n8n: its failure only shows in the item it hands on.
+    else if (typeof (o as { carriedOn?: unknown }).carriedOn === "string") runData[name] = [{ data: { main: [[{ json: { error: (o as { carriedOn: string }).carriedOn } }]] } }];
     else if (typeof (o as { error?: unknown }).error === "string" && Object.keys(o).length === 1) runData[name] = [{ error: { message: (o as { error: string }).error } }];
     else runData[name] = [{ data: { main: [[{ json: o }]] } }];
   }
@@ -98,6 +101,12 @@ describe("investigation: n8n's definition of the step and the real data in the c
     expect(steps[1]).toBe('Through its login "Slack account" the office can see "all-new-leads", "social". "new-leads" is not among them.');
     expect(steps[2]).toContain('In n8n: left menu "Credentials", open "Slack account" and check which account or workspace it is connected to');
     expect(steps.at(-1)).toBe('Then press "Test and fix" again.');
+    // When the missing thing is the office's own test place, the fix is the office's setting, not the account or the workflow.
+    const own = ownerStepsFromFacts({ kind: "error", category: "wrong_resource", step: "Post New Lead", error: "channel_not_found" }, inv, { id: "new-leads", setting: "TEST_SHEET_ID" })!;
+    expect(own[1]).toBe('The office was told to use the test spreadsheet with the ID "new-leads" (TEST_SHEET_ID in .env). Through the login "Slack account" no spreadsheet with that ID can be seen.');
+    expect(own[2]).toContain("notepad .env, put that ID after TEST_SHEET_ID=");
+    expect(own.join(" ")).not.toContain("workspace");
+    expect(ownerStepsFromFacts({ kind: "error", category: "wrong_resource", step: "Post New Lead", error: "channel_not_found" }, inv, { id: "another-id", setting: "TEST_SHEET_ID" })![2]).toContain("check which account or workspace");
     // Not for other kinds of error, and not when nothing is missing.
     expect(ownerStepsFromFacts({ kind: "error", category: "node_config", step: "Post New Lead", error: "bad request" }, inv)).toBeNull();
     expect(ownerStepsFromFacts({ kind: "stopped_early", category: "wrong_resource", step: "Post New Lead", error: null }, inv)).toBeNull();
@@ -218,5 +227,54 @@ describe("investigation: n8n's definition of the step and the real data in the c
     const forRosa = investigationBlock(inv, "explainer");
     expect(forRosa).toContain("If the builder can settle it:");
     expect(forRosa).toContain("If only the owner can:");
+  });
+});
+
+describe("investigation: where the run ended is not always where it went wrong", () => {
+  const evidenceOf = (w: N8nWorkflowInput, ex: N8nExecution, failedNode: string) =>
+    traceToCause(w, ex, explainRun(w, ex, { test: "happy-path.json", message: "The run failed.", failedNode, nodesRun: [], status: "fail", executionId: "101" }));
+
+  it("moves the evidence to the first step that went wrong when the workflow carried on past its error", () => {
+    // The page step is set to carry on when it fails; the run only stops two steps later.
+    const w = wf();
+    (stepOf(w, "Create Lead Page") as unknown as { onError: string }).onError = "continueRegularOutput";
+    const ex = run({
+      "Booking Webhook": { body: { type: "discovery-call" } }, "Only Discovery Calls": { body: { type: "discovery-call" } },
+      "Create Lead Page": { carriedOn: "The resource you are requesting could not be found" }, "Post New Lead": { error: "Bad request - please check your parameters" },
+    });
+    const e = evidenceOf(w, ex, "Post New Lead");
+    expect(e).toMatchObject({ step: "Create Lead Page", endedAt: "Post New Lead", stepType: "n8n-nodes-base.notion", category: "wrong_resource", login: "Notion account" });
+    expect(e.error).toBe("The resource you are requesting could not be found");
+    expect(evidenceText(e)).toContain('The run ended at "Post New Lead", which only reported the failure. The first thing that went wrong was earlier, at the step "Create Lead Page": the workflow carried on past its error, which was: The resource you are requesting could not be found');
+    // What that first step received is what is shown, not what the last step received.
+    expect(JSON.stringify(e.received)).toContain("discovery-call");
+  });
+
+  it("leaves the evidence where it is when nothing went wrong earlier, and never blames the office's own helper steps or a step it left off", () => {
+    const w = wf();
+    const plain = run({ "Booking Webhook": { body: {} }, "Only Discovery Calls": { body: {} }, "Create Lead Page": { id: "p1" }, "Post New Lead": { error: "channel_not_found" } });
+    expect(evidenceOf(w, plain, "Post New Lead")).toMatchObject({ step: "Post New Lead" });
+    expect(evidenceOf(w, plain, "Post New Lead").endedAt).toBeUndefined();
+
+    // A helper step of the test copy whose error is carried on (its tab already exists), and a step switched off for the test.
+    const copy = wf();
+    (copy.nodes as unknown[]).unshift({ name: "[TEST setup] Create test tab", type: "n8n-nodes-base.googleSheets", typeVersion: 4.7, position: [0, 0], parameters: {}, onError: "continueRegularOutput" });
+    (copy.connections as Record<string, unknown>)["[TEST setup] Create test tab"] = { main: [[{ node: "Only Discovery Calls", type: "main", index: 0 }]] };
+    (stepOf(copy, "Create Lead Page") as unknown as { disabled: boolean }).disabled = true;
+    const ex = run({
+      "[TEST setup] Create test tab": { carriedOn: "A sheet with that name already exists" }, "Booking Webhook": { body: {} }, "Only Discovery Calls": { body: {} },
+      "Create Lead Page": { body: {} }, "Post New Lead": { error: "channel_not_found" },
+    });
+    expect(evidenceOf(copy, ex, "Post New Lead")).toMatchObject({ step: "Post New Lead" });
+  });
+
+  it("names a look-alike field name at another step of the run, because the wrong name is often not where the test fails", async () => {
+    const w = wf();
+    stepOf(w, "Create Lead Page").parameters.title = "={{ $json.body.Name }}";
+    const ex = run({ "Booking Webhook": { body: { name: "Jordan" } }, "Only Discovery Calls": { body: { name: "Jordan" } }, "Create Lead Page": { id: "p1" }, "Post New Lead": { ok: true } });
+    const inv = await investigateStep({ workflow: w, step: "Post New Lead", execution: ex }, null);
+    expect(inv.facts).toContain('Elsewhere in this run, at the step "Create Lead Page": it reads the field "body.Name" from the item it received, but in this run "body" in the item it received had no field "Name". It has "name", which differs only in capitals, spaces or underscores.');
+    // Only look-alikes are raised for other steps: an ordinary missing field elsewhere is not this step's business.
+    expect(inv.facts.filter((f) => f.startsWith("Elsewhere"))).toHaveLength(1);
   });
 });
