@@ -556,9 +556,19 @@ The owner's go-ahead: "Yes, step 1."
   - Before a build: 13 saved logins read and three Notion definitions fetched in 3 seconds; Kai's input no longer says "no definition" for Notion and names `dataSourceId` and the real login types.
 - A false alarm found by the dry run and fixed: a Switch step was judged by the definition of its other mode. A definition is now only trusted for setting names and lookups when it is for exactly that version and kind of step (`describesStep`).
 
+**The real proof: BrightPath rebuilt (2026-11-15, the owner's yes; `npm run rebuild:job`, US$0.42, the job is at $1.52 of $2.00)**
+- Backups first: `backups/ai-office-2026-11-15-before-rebuild.db` and `backups/projects-2026-11-15-before-rebuild/` (kept out of git).
+- **Kai's first build was right, so no pass to fill in findings was needed** (0 passes). With the saved logins and the three Notion definitions in his input he built: "Notion account" (`notionApi`, sign-in `apiKey`) on the four Notion steps; "Slack account" (`slackOAuth2Api`, sign-in `oAuth2`) on the five Slack steps; `dataSourceId` instead of the made-up `databaseId`; the data source and the channel given by name with an empty value, as his new rule says; no stand-in login left; two stand-ins, each explained.
+- **The check** (12 seconds, 18 steps): turned the 7 names into real IDs by itself ("Leads" twice, "all-new-leads" five times), confirmed 8 more values (every Notion field the two looked-up steps use, the time zone), sent nothing back to Kai, and left exactly two things on the owner's list: the secret token and the Cal.com event slug, each with Kai's note and where to click.
+- Rosa passed it in round 1 (14 criteria met, 2 partly; three minor notes about a real booking; 8 test cases, 7 payloads). She did not raise the two stand-ins.
+- Nothing was pushed: the job's n8n ids are unchanged, and none of the 10 workflows in the owner's n8n changed during the rebuild (read back afterwards). The live workflow was not touched.
+- Both office pages carry the check's line and the list (the served 2D page and the 3D page for this job were read; not looked at in a browser).
+- The job's `workflow.json` is now this rebuilt build, which is NOT what runs live in n8n (it has a new webhook path, for one). Omar's, Priya's and Leo's documents still describe the build of 2026-11-14.
+- Seen on the way, not acted on: Rosa's happy path still requires "Post New Lead" to run, which a [TEST] copy switches off (step 2: the test channel). The error workflow "BrightPath Leads - Error Alerts" in n8n was last changed when it was pushed without logins on 2026-11-14; it was not opened.
+
 **Not checked**
-- A real pass by Kai (it costs about US$0.30): that he applies the findings as told. The first new job, or a rebuild, is that check.
-- The check's lines on screen in Kai's panel (2D and 3D): they are ordinary runs of Kai with ordinary text, so they need no new screen code, but they were not looked at.
+- A pass in which Kai fills in findings, with the real Kai: the rebuild needed none. It is covered by tests with a stand-in model and by the dry run where the findings were applied by hand.
+- The check's lines in a browser: the served pages carry them (see above), but nobody looked at the panel.
 - Whether the sign-in setting Kai chooses really belongs to the login type: code cannot know that per app; a wrong one shows in the first test run (step 2).
 
 **Limits (told to the owner)**
