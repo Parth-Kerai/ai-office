@@ -40,6 +40,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     // Kai's check of every step (the owner's list, the address to paste) and the self-fix loop.
     handover: flow.handover ?? null,
     selfFix: { available: keyStatus(process.env).N8N_MCP_TOKEN, ask: flow.testAsk ?? null, answered: flow.testSetup ?? null, state: flow.selfFix ?? null },
+    // The finish line: the tested build in the real workflow (or why not yet), and the go-live list.
+    finish: flow.finish ?? null,
     testable,
     payloads: (files.qa?.payloads ?? []).map((p) => ({ fileName: p.fileName, description: p.description })),
     ownerEmailSet: keyStatus(process.env).OWNER_TEST_EMAIL,

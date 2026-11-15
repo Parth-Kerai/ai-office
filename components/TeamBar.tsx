@@ -40,6 +40,11 @@ export interface JobLive {
       tries: Array<{ test: string; run: number; status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; step?: string | null; cause?: string; fixBy?: string; fix?: string }>;
     };
   };
+  /** The finish line: the tested build in the real workflow (or why not yet), and the go-live list. */
+  finish?: null | {
+    status: "applied" | "needs_approval" | "not_pushed" | "rolled_back";
+    at: string; url: string | null; created: boolean; wasLive: boolean; reasons: string[]; changes: string[]; backups: Array<{ workflowId: string }>; list: string[];
+  };
   payloads: Array<{ fileName: string; description: string }>;
   ownerEmailSet: boolean;
   testSheetSet: boolean;

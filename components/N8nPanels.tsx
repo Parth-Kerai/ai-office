@@ -68,7 +68,7 @@ export function PushPanel({ jobId, live, onChanged }: { jobId: string; live: Job
             )}
           </p>
           <p className="text-xs text-muted">
-            Credentials are not attached: open each node with a credential and pick yours (list under “Credential placeholders” below). Pushed{" "}
+            Steps keep the saved logins of yours that the build names; a step with a stand-in login arrives without one (see “You must do this” in the notes below). Pushed{" "}
             {new Date(live.n8n.pushedAt).toLocaleString()}.
           </p>
         </div>

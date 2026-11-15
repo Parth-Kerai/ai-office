@@ -7,7 +7,8 @@ import { loadJobFiles } from "@/lib/agents/team";
 import { createClient, createJob, getFlow, getJob, insertRun, listRuns, openDb, setFlow, updateJob, type DB } from "@/lib/db";
 import { GENERATED_SECRET_STANDIN, checkHandover, renderHandoverMd, webhookUrl, withSecret } from "@/lib/handover/check";
 import { useHandoverTools } from "@/lib/handover/run";
-import type { N8nClient, N8nExecution, N8nWorkflow, N8nWorkflowInput } from "@/lib/n8n-client";
+import { N8nError, type N8nClient, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "@/lib/n8n-client";
+import { FinishError, buildHash, describeChange, finishJob, rollbackFinish } from "@/lib/self-fix/finish";
 import { gateDecision, isRunning, runPipeline } from "@/lib/orchestrator";
 import type { Build } from "@/lib/schemas/team";
 import { comparisonsOf, evidenceText, explainRun } from "@/lib/self-fix/explain";
@@ -77,7 +78,7 @@ const STOPS_AT_FILTER: Outcome = { "Booking Webhook": { body: { type: "discovery
 function fakeOffice(script: (n: number, wf: N8nWorkflow) => Outcome) {
   const workflows = new Map<string, N8nWorkflow>();
   const runs = new Map<string, N8nExecution>();
-  const log = { created: [] as string[], updated: [] as string[], deleted: [] as string[], started: [] as Array<Record<string, unknown>> };
+  const log = { created: [] as string[], updated: [] as string[], deleted: [] as string[], started: [] as Array<Record<string, unknown>>, realUpdates: [] as Array<{ id: string; publishIfActive: boolean }> };
   let ids = 0;
   const client = {
     baseUrl: "https://n8n.example.test",
@@ -85,14 +86,23 @@ function fakeOffice(script: (n: number, wf: N8nWorkflow) => Outcome) {
     listCredentials: async () => LOGINS,
     createWorkflow: async (wf: N8nWorkflowInput) => {
       const id = `t${++ids}`;
-      workflows.set(id, { ...structuredClone(wf), id, active: false, activeVersionId: null });
+      workflows.set(id, { ...structuredClone(wf), id, active: false, activeVersionId: null, versionId: `v${id}` });
       log.created.push(id);
       return workflows.get(id)!;
     },
     getWorkflow: async (id: string) => {
       const wf = workflows.get(id);
-      if (!wf) throw new Error("n8n could not find that (HTTP 404).");
+      if (!wf) throw new N8nError("n8n could not find that (HTTP 404).", 404);
       return structuredClone(wf);
+    },
+    // The one function that changes a real workflow (the finish line, after a backup).
+    updateWorkflow: async (id: string, wf: N8nWorkflow, opts: { publishIfActive: boolean }) => {
+      const current = workflows.get(id);
+      if (!current) throw new N8nError("n8n could not find that (HTTP 404).", 404);
+      const saved = { ...structuredClone(wf), id, active: current.active, activeVersionId: current.activeVersionId, versionId: `v${++ids}` } as N8nWorkflow;
+      workflows.set(id, saved);
+      log.realUpdates.push({ id, publishIfActive: opts.publishIfActive });
+      return saved;
     },
     updateTestWorkflow: async (id: string, wf: N8nWorkflowInput) => {
       const current = workflows.get(id);
@@ -727,5 +737,164 @@ describe("a secret the workflow itself checks", () => {
     expect(JSON.stringify(debug.requests)).not.toContain(secret);
     expect(JSON.stringify(debug.requests)).toContain("(this job's secret)");
     expect(JSON.stringify(stopped)).not.toContain(secret);
+  });
+});
+
+describe("the finish line", () => {
+  /** A finished job whose tests all passed in the office's own loop, and the stand-in for n8n they ran in. */
+  async function passedJob(build: unknown = goodBuild()) {
+    const db = openDb(":memory:");
+    const job = doneJob(db, build);
+    const office = fakeOffice(() => ALL_RAN);
+    const state = await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect(state.status).toBe("passed");
+    return { db, job, office };
+  }
+  /** The job's real workflow as it sits in n8n: an older build the office pushed, or one the owner changed. */
+  function realWorkflow(o: Awaited<ReturnType<typeof passedJob>>, opts: { active?: boolean; knownVersion?: boolean } = {}) {
+    const old = brokenFilter().workflow as unknown as N8nWorkflow;
+    o.office.workflows.set("real-1", { ...structuredClone(old), id: "real-1", active: opts.active === true, activeVersionId: opts.active ? "pub-1" : null, versionId: "v-old", staticData: { lastId: 7 }, settings: { executionOrder: "v1", timezone: "Australia/Sydney" } });
+    const flow = getFlow(o.db, o.job.id);
+    flow.n8n = { workflowId: "real-1", url: "https://n8n.example.test/workflow/real-1", errorWorkflowId: null, errorUrl: null, verified: true, pushedAt: "x", versionId: opts.knownVersion === false ? "v-older-still" : "v-old" };
+    setFlow(o.db, o.job.id, flow);
+  }
+  const real = (o: Awaited<ReturnType<typeof passedJob>>) => o.office.workflows.get("real-1")!;
+
+  it("only applies the build the tests passed on", async () => {
+    const db = openDb(":memory:");
+    const job = doneJob(db, goodBuild());
+    const office = fakeOffice(() => ALL_RAN);
+    await expect(finishJob(db, job.id, office.client)).rejects.toThrow(/tests have not all passed yet/);
+    await runSelfFix(db, job.id, fakeModel({}).streamer, deps(office));
+    expect(getFlow(db, job.id).selfFix!.passedBuild).toBe(buildHash(goodBuild() as unknown as Build));
+    // Kai builds again after the tests passed: what would go to n8n is no longer what was tested.
+    const later = goodBuild();
+    later.summary = "Changed something after the tests.";
+    (later.workflow.nodes[3].parameters as Record<string, unknown>).text = "=Another text";
+    insertRun(db, { job_id: job.id, agent_id: "kai", status: "done", output_json: JSON.stringify(later), finished_at: new Date().toISOString() });
+    await expect(finishJob(db, job.id, office.client)).rejects.toThrow(/build changed after the tests passed/);
+    expect(office.log.realUpdates).toEqual([]);
+  });
+
+  it("creates no real workflow by itself; when the owner asks, it is made switched off, with real logins, and the go-live list is written", async () => {
+    const o = await passedJob();
+    const waiting = await finishJob(o.db, o.job.id, o.office.client);
+    expect(waiting.status).toBe("not_pushed");
+    expect(o.office.log.created).toEqual(["t1"]); // only the [TEST] copy exists
+    expect(getFlow(o.db, o.job.id).n8n).toBeUndefined();
+
+    const done = await finishJob(o.db, o.job.id, o.office.client, { create: true });
+    expect(done).toMatchObject({ status: "applied", created: true, wasLive: false, backups: [] });
+    const made = o.office.workflows.get(done.workflowId!)!;
+    expect(made.name).toBe("Sample: bookings to Notion and Slack"); // the real one, not a [TEST] copy
+    expect(made.active).toBe(false);
+    expect((made.nodes.find((x) => x.name === "Post New Lead") as any).credentials).toEqual({ slackOAuth2Api: { id: "cred-slack", name: "Slack account" } });
+    // The real workflow posts to the real channel: the test channel is only ever in the [TEST] copy.
+    expect((made.nodes.find((x) => x.name === "Post New Lead") as any).parameters.channelId).toEqual({ __rl: true, mode: "name", value: "all-new-leads" });
+    expect(getFlow(o.db, o.job.id).n8n).toMatchObject({ workflowId: done.workflowId, versionId: made.versionId });
+
+    const list = done.list.join("\n");
+    expect(done.list[0]).toContain(`https://n8n.example.test/workflow/${done.workflowId}`);
+    expect(list).toContain('Switch it on yourself when you are ready');
+    expect(list).toContain("The office never does this.");
+    expect(list).toContain("Do one real test yourself: New booking. Send the sample booking You should see: A lead page and a Slack post");
+    expect(list).toContain('left records marked "[TEST]" in the real place');
+    const dir = path.join(tmp, (await import("@/lib/agents/team")).loadJobFiles(o.db, o.job.id).clientSlug, o.job.id);
+    expect(fs.readFileSync(path.join(dir, "go-live.md"), "utf8")).toContain("# Go-live list: Sample: bookings to Notion and Slack");
+  });
+
+  it("updates a real workflow that is switched off and untouched, after a backup, keeps it off, and can roll back", async () => {
+    const o = await passedJob();
+    realWorkflow(o);
+    const done = await finishJob(o.db, o.job.id, o.office.client);
+    expect(done).toMatchObject({ status: "applied", created: false, wasLive: false, workflowId: "real-1" });
+    expect(o.office.log.realUpdates).toEqual([{ id: "real-1", publishIfActive: false }]);
+    expect(real(o).active).toBe(false);
+    expect(JSON.stringify(real(o).nodes)).toContain("discovery-call");
+    expect(JSON.stringify(real(o).nodes)).not.toContain("REPLACE_WITH_EVENT_SLUG");
+    // What n8n keeps beside the steps is not lost.
+    expect(real(o).staticData).toEqual({ lastId: 7 });
+    expect(real(o).settings).toMatchObject({ timezone: "Australia/Sydney", executionOrder: "v1" });
+    expect(done.changes).toEqual(["Steps whose settings change: Only Discovery Calls."]);
+    expect(done.backups).toHaveLength(1);
+    expect(getFlow(o.db, o.job.id).n8n!.versionId).toBe(real(o).versionId);
+    // The copy made for tests was never the real one, and no real workflow was created.
+    expect(o.office.log.created).toEqual(["t1"]);
+
+    const back = await rollbackFinish(o.db, o.job.id, o.office.client);
+    expect(back.status).toBe("rolled_back");
+    expect(JSON.stringify(real(o).nodes)).toContain("REPLACE_WITH_EVENT_SLUG");
+    expect(real(o).active).toBe(false);
+    expect(o.office.log.realUpdates).toEqual([{ id: "real-1", publishIfActive: false }, { id: "real-1", publishIfActive: false }]);
+    await expect(rollbackFinish(o.db, o.job.id, o.office.client)).rejects.toThrow(FinishError);
+  });
+
+  it("does not touch a workflow that is switched on until the owner says yes", async () => {
+    const o = await passedJob();
+    realWorkflow(o, { active: true });
+    const before = JSON.stringify(real(o));
+    const asked = await finishJob(o.db, o.job.id, o.office.client);
+    expect(asked.status).toBe("needs_approval");
+    expect(asked.reasons.join(" ")).toContain("is switched on in n8n");
+    expect(asked.changes).toEqual(["Steps whose settings change: Only Discovery Calls."]);
+    expect(JSON.stringify(real(o))).toBe(before);
+    expect(o.office.log.realUpdates).toEqual([]);
+    expect(asked.backups).toEqual([]);
+
+    const done = await finishJob(o.db, o.job.id, o.office.client, { approve: true });
+    expect(done).toMatchObject({ status: "applied", wasLive: true });
+    expect(o.office.log.realUpdates).toEqual([{ id: "real-1", publishIfActive: true }]);
+    expect(done.backups).toHaveLength(1);
+    expect(done.list.join(" ")).toContain("the tested version is live now");
+    expect(done.list.join(" ")).not.toContain("Switch it on yourself");
+  });
+
+  it("does not overwrite what was changed in n8n by hand until the owner says yes, and warns when the webhook's address would change", async () => {
+    const o = await passedJob();
+    realWorkflow(o, { knownVersion: false });
+    (real(o).nodes[0] as any).parameters.path = "the-address-the-owner-pasted-somewhere";
+    const asked = await finishJob(o.db, o.job.id, o.office.client);
+    expect(asked.status).toBe("needs_approval");
+    expect(asked.reasons.join(" ")).toContain("was changed in n8n after the office saved it");
+    expect(asked.changes.join(" ")).toContain("The webhook's address changes from /webhook/the-address-the-owner-pasted-somewhere to /webhook/bookings");
+    expect(o.office.log.realUpdates).toEqual([]);
+
+    // A job pushed before the office kept versions is treated the same way: it cannot know, so it asks.
+    const flow = getFlow(o.db, o.job.id);
+    delete flow.n8n!.versionId;
+    setFlow(o.db, o.job.id, flow);
+    expect((await finishJob(o.db, o.job.id, o.office.client)).reasons.join(" ")).toContain("the office has no record of how it left it");
+  });
+
+  it("puts the job's secret into the real workflow and the address into the go-live list, and leaves a step with a stand-in login for the owner", async () => {
+    const b = goodBuild() as unknown as Build;
+    (b.workflow.nodes[1].parameters as any).conditions.conditions.push({ id: "c2", leftValue: "={{ $json.query.token }}", rightValue: "REPLACE_WITH_GENERATED_SECRET", operator: { type: "string", operation: "equals" } });
+    b.generatedSecrets = [{ webhookNode: "Booking Webhook", sentAs: "query", name: "token" }];
+    (b.workflow.nodes[2] as any).credentials = { notionApi: { id: "REPLACE_ME", name: "Notion (client)" } };
+    const db = openDb(":memory:");
+    const job = doneJob(db, b);
+    const flow = getFlow(db, job.id);
+    flow.webhookSecret = "s3cr3t-Value_1";
+    flow.handover = { pending: false, passes: 0, owner: [], addresses: [{ step: "Booking Webhook", method: "POST", url: "https://n8n.example.test/webhook/bookings?token=s3cr3t-Value_1", secret: { sentAs: "query", name: "token" } }] };
+    flow.selfFix = { status: "passed", startedAt: "x", finishedAt: "x", spentUsd: 0, limitUsd: 1.5, now: "", tries: [], ownerSteps: [], notTested: [], summary: "", passedBuild: buildHash(b) };
+    setFlow(db, job.id, flow);
+    const office = fakeOffice(() => ALL_RAN);
+    const done = await finishJob(db, job.id, office.client, { create: true });
+    const made = office.workflows.get(done.workflowId!)!;
+    expect(JSON.stringify(made.nodes)).toContain("s3cr3t-Value_1");
+    expect(JSON.stringify(made.nodes)).not.toContain("REPLACE_WITH_GENERATED_SECRET");
+    expect((made.nodes.find((x) => x.name === "Create Lead Page") as any).credentials).toBeUndefined();
+    const list = done.list.join("\n");
+    expect(list).toContain("Paste this address into the app that calls the workflow (step \"Booking Webhook\", POST): https://n8n.example.test/webhook/bookings?token=s3cr3t-Value_1");
+    expect(list).toContain('Choose a saved login in the step "Create Lead Page"');
+    // The stored build still holds the stand-in.
+    expect(JSON.stringify((await import("@/lib/agents/team")).loadJobFiles(db, job.id).build)).not.toContain("s3cr3t-Value_1");
+  });
+
+  it("describes a change in plain sentences", () => {
+    const now = { name: "W", nodes: [{ name: "A", type: "x", parameters: { a: 1 } }, { name: "Old", type: "x", parameters: {} }] };
+    const next = { name: "W", nodes: [{ name: "A", type: "x", parameters: { a: 2 } }, { name: "New", type: "x", parameters: {} }], connections: {} };
+    expect(describeChange(now as any, next as any)).toEqual(["Steps added: New.", "Steps removed: Old.", "Steps whose settings change: A."]);
+    expect(describeChange(now as any, { ...now, connections: {} } as any)).toEqual(["Nothing differs: the workflow in n8n already matches the tested build."]);
   });
 });

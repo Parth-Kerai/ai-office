@@ -354,7 +354,7 @@ function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: 
             )}
           </p>
           <p className="st-caption">
-            Credentials are not attached: open each node with a credential and pick yours (list under “Credential placeholders” below). Pushed {whenLabel(live.n8n.pushedAt)}.
+            Steps keep the saved logins of yours that the build names; a step with a stand-in login arrives without one (see “You must do this” in the notes below). Pushed {whenLabel(live.n8n.pushedAt)}.
           </p>
         </>
       ) : (

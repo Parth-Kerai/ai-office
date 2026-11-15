@@ -34,24 +34,61 @@ function validatedBuild(db: DB, jobId: string) {
 }
 
 /**
+ * A workflow as it goes to n8n: a step keeps a login only when it is one of
+ * the owner's real saved logins (same id and type). A stand-in login is
+ * taken off, so the owner picks one in n8n. Returns the steps left without.
+ */
+export function keepRealLogins(wf: N8nWorkflowInput, saved: N8nCredential[]): { workflow: N8nWorkflowInput; without: string[] } {
+  const copy = structuredClone(wf);
+  const without: string[] = [];
+  for (const n of copy.nodes as Array<{ name?: unknown; credentials?: Record<string, { id?: string; name?: string }> }>) {
+    if (!n.credentials) continue;
+    const real = Object.fromEntries(Object.entries(n.credentials).filter(([type, c]) => saved.some((k) => k.id === c?.id && k.type === type)));
+    if (Object.keys(real).length) n.credentials = real;
+    else {
+      delete n.credentials;
+      without.push(String(n.name ?? ""));
+    }
+  }
+  return { workflow: copy, without };
+}
+
+/** n8n's version of a workflow right now (null if it cannot be read). */
+export async function versionOf(client: N8nClient, id: string | null | undefined): Promise<string | null> {
+  if (!id) return null;
+  try {
+    return (await client.getWorkflow(id)).versionId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * "Push to my n8n": creates the validated workflow(s), reads them back to
- * confirm, and returns the links. Never activates anything.
+ * confirm, and returns the links. Never activates anything. Steps keep the
+ * owner's real saved logins the build carries (the owner's yes, 2026-11-15).
  */
 export async function pushJobToN8n(db: DB, jobId: string, client: N8nClient) {
   const files = validatedBuild(db, jobId);
   const build = files.build!;
 
-  // Credentials are placeholders: they are not attached; the owner picks real ones in n8n.
+  let saved: N8nCredential[] = [];
+  try {
+    saved = await client.listCredentials();
+  } catch {
+    /* without the list no login can be confirmed as real: none is attached, as before */
+  }
   let error: { id: string; url: string; verified: boolean } | null = null;
-  if (build.errorWorkflow) error = await pushAndVerify(client, build.errorWorkflow as N8nWorkflowInput, { stripCredentials: true });
+  if (build.errorWorkflow) error = await pushAndVerify(client, keepRealLogins(build.errorWorkflow as N8nWorkflowInput, saved).workflow);
 
-  const main = structuredClone(build.workflow) as N8nWorkflowInput;
+  const main = keepRealLogins(build.workflow as N8nWorkflowInput, saved).workflow;
   if (error) main.settings = { ...(main.settings ?? {}), errorWorkflow: error.id };
-  const pushed = await pushAndVerify(client, main, { stripCredentials: true });
+  const pushed = await pushAndVerify(client, main);
 
   const state = {
     workflowId: pushed.id, url: pushed.url, errorWorkflowId: error?.id ?? null, errorUrl: error?.url ?? null,
     verified: pushed.verified && (error?.verified ?? true), pushedAt: new Date().toISOString(),
+    versionId: await versionOf(client, pushed.id), errorVersionId: await versionOf(client, error?.id),
   };
   patch(db, jobId, (f) => { f.n8n = state; });
   addEvent(db, jobId, "kai", "push", `Pushed to n8n (inactive): ${pushed.url}${error ? ` + error workflow ${error.url}` : ""}`);

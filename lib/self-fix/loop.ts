@@ -17,6 +17,7 @@ import {
 } from "../test-run";
 import { validateWorkflows } from "../validator";
 import { evidenceText, explainRun, type RunEvidence } from "./explain";
+import { buildHash } from "./finish";
 
 /**
  * The self-fix loop (the owner's request of 2026-11-15). For a finished job:
@@ -621,6 +622,8 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     }
     const fixCount = [...fixes.values()].reduce((a, b) => a + b, 0);
     const offCount = state.notTested.length - setAside.size;
+    // The finish line only applies the build these tests passed on.
+    state.passedBuild = buildHash(loadJobFiles(db, jobId).build!);
     return end(
       "passed",
       (setAside.size === 0 ? `All ${passedNow.length} test${passedNow.length === 1 ? "" : "s"} pass in n8n` : `${passedNow.length} of ${list.length} tests pass in n8n, the main test among them`) +

@@ -52,6 +52,20 @@ export function SelfFixPanel({ jobId, live, onChanged }: { jobId: string; live: 
     }
   };
 
+  /** A finish-line action: apply, apply anyway, create, or roll back. */
+  const act = async (body: unknown) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await call(body);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  };
+
   const state = sf.state;
   const working = state?.status === "running" || live.running;
   const tag = state ? STATUS[state.status] : null;
@@ -182,7 +196,92 @@ export function SelfFixPanel({ jobId, live, onChanged }: { jobId: string; live: 
           </p>
         </div>
       )}
+      {state?.status === "passed" && <FinishLine live={live} busy={busy || working} act={act} />}
       {error && <p className="mt-2 whitespace-pre-line text-xs text-bad">{error}</p>}
     </section>
+  );
+}
+
+/**
+ * The finish line: the tested build goes into the real workflow in n8n, and
+ * the owner gets the go-live list. A workflow that is switched on, or that
+ * was changed in n8n by hand, is only changed after the owner says yes here.
+ * Nothing is ever switched on by the office.
+ */
+function FinishLine({ live, busy, act }: { live: JobLive; busy: boolean; act: (body: unknown) => void }) {
+  const f = live.finish;
+  const ask = (text: string, body: unknown) => {
+    if (window.confirm(text)) act(body);
+  };
+  return (
+    <div className="mt-3 space-y-2 rounded-lg border border-line bg-panel px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold">Finish line</span>
+        {f?.status === "applied" && <span className="rounded-md bg-ok/15 px-1.5 py-0.5 font-semibold text-ok">{f.created ? "REAL WORKFLOW CREATED" : "IN YOUR REAL WORKFLOW"}</span>}
+        {f?.status === "needs_approval" && <span className="rounded-md bg-warn/15 px-1.5 py-0.5 font-semibold text-warn">NOT CHANGED: YOUR YES NEEDED</span>}
+        {f?.status === "rolled_back" && <span className="rounded-md bg-line px-1.5 py-0.5 font-semibold text-muted">ROLLED BACK</span>}
+        <span className="ml-auto flex flex-wrap gap-2">
+          {(!f || f.status === "rolled_back") && (
+            <button type="button" className={primary} disabled={busy} onClick={() => act({ action: "finish" })}>
+              Put the tested build into my real workflow
+            </button>
+          )}
+          {f?.status === "not_pushed" && (
+            <button type="button" className={primary} disabled={busy} onClick={() => act({ action: "finish", create: true })}>
+              Create the real workflow in my n8n (switched off)
+            </button>
+          )}
+          {f?.status === "needs_approval" && (
+            <button
+              type="button"
+              className={btn}
+              disabled={busy}
+              onClick={() =>
+                ask(
+                  `Change the real workflow in n8n?\n\n${f.reasons.join("\n")}\n\n${f.changes.join("\n")}\n\nA backup is saved first, and "Roll back" puts the old workflow back.` +
+                    (f.wasLive ? "\n\nIt is switched on: the tested version goes live at once." : ""),
+                  { action: "finish", approve: true },
+                )
+              }
+            >
+              Apply anyway…
+            </button>
+          )}
+          {f?.status === "applied" && f.backups.length > 0 && (
+            <button type="button" className={btn} disabled={busy} onClick={() => ask("Put the real workflow back as it was before the finish?", { action: "rollback" })}>
+              Roll back…
+            </button>
+          )}
+        </span>
+      </div>
+      {!f && <p className="text-muted">All tests pass. The tested build is not in your real workflow yet. The office never switches a workflow on.</p>}
+      {f && f.reasons.length > 0 && (
+        <ul className="list-disc space-y-0.5 pl-5">
+          {f.reasons.map((r, i) => (
+            <li key={i}>{r}</li>
+          ))}
+        </ul>
+      )}
+      {f && f.changes.length > 0 && (
+        <details open={f.status === "needs_approval"}>
+          <summary className="cursor-pointer text-muted">{f.status === "applied" ? "What was changed in n8n" : "What applying would change"}</summary>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+            {f.changes.map((c, i) => (
+              <li key={i}>{c}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {f && f.list.length > 0 && (
+        <div>
+          <p className="font-semibold">{f.status === "applied" ? "Your go-live list" : "Your go-live list (once the build is in the real workflow)"}</p>
+          <ol className="mt-1 list-decimal space-y-0.5 break-words pl-5">
+            {f.list.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </div>
   );
 }

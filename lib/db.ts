@@ -437,7 +437,29 @@ export interface JobFlowState {
   /** A random secret the office made for this job's webhook (Kai never invents one). Made once; a rebuild keeps it. */
   webhookSecret?: string;
   /** Set after "Push to my n8n". The workflows are always created inactive. */
-  n8n?: { workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string };
+  n8n?: {
+    workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string;
+    /** n8n's version of each workflow as the office last saved it: a different version later means someone changed it in n8n. */
+    versionId?: string | null; errorVersionId?: string | null;
+  };
+  /**
+   * The finish line (lib/self-fix/finish.ts): the tested build put into the job's real workflow, and the go-live list.
+   * "needs_approval": nothing was changed, because the real workflow is switched on or was changed in n8n since the office saved it.
+   */
+  finish?: {
+    status: "applied" | "needs_approval" | "not_pushed" | "rolled_back";
+    at: string;
+    workflowId: string | null; url: string | null;
+    /** True when the finish created the workflow; false when it updated the one already there. */
+    created: boolean;
+    /** Why the owner is asked first, and what applying would change. */
+    reasons: string[]; changes: string[];
+    /** Backups taken before the change (Roll back puts them back). */
+    backups: Array<{ workflowId: string; backupId: string }>;
+    wasLive: boolean;
+    /** The owner's go-live list, in order. */
+    list: string[];
+  };
   /** Set after the [TEST] copy is uploaded; holds per-test pass/fail. */
   testRun?: {
     workflowId: string; url: string; trigger: "webhook" | "manual"; webhookPath: string | null; httpMethod: string;
@@ -477,6 +499,8 @@ export interface JobFlowState {
     /** Steps that were left off for safety, so no test covered them. */
     notTested: string[];
     summary: string;
+    /** Set when all tests passed: which build they passed on. The finish line refuses a build that changed since. */
+    passedBuild?: string;
   };
 }
 
