@@ -504,7 +504,7 @@ Asked for by the owner on 2026-11-15: the office should build, test, debug and f
 - Later Slack answered `channel_not_found`.
 - The owner uploaded the copy four times and clicked Execute for every try (12 failed or unheard tests in 45 minutes).
 
-### Step 0: connection check (2026-11-15, built; the office's own check waits for the owner's token)
+### Step 0: connection check (2026-11-15, done: all six parts pass from the office itself)
 - **New**: `lib/n8n-mcp.ts` (the office's line to n8n's "Instance-level MCP" address, `<N8N_BASE_URL>/mcp-server/http`, bearer token `N8N_MCP_TOKEN`), `scripts/check-mcp.ts` (`npm run check:mcp`), `tests/n8n-mcp.test.ts` (15 tests). `.env.example` and README gained the token line and the command. No agent, no pipeline file, no screen was changed.
 - **Safety in the file**: only six of n8n's tools can be called (`search_nodes`, `get_node_types`, `validate_node_config`, `list_credentials`, `explore_node_resources`, `execute_workflow`); any other name is refused before a request is sent (tested with publish, update, archive, create and restore). `execute_workflow` is only sent as a manual run, and `startTestRun` first reads the workflow and refuses unless its name starts with [TEST] and it is switched off. The token is never in a message or an error (tested). 30-second timeout.
 - **Checked on 2026-11-15, read-only, through Claude Code's own n8n connector** (the same n8n service the office will call; this proves what n8n can do, not yet that the office reaches it):
@@ -513,7 +513,18 @@ Asked for by the owner on 2026-11-15: the office should build, test, debug and f
   - Real lookups work: Slack channels (3, `all-new-leads` exists), Notion data sources ("Leads" with its ID), and the fields of "Leads" with their types (Booking ID, Call time, Company, Email, Name, Status as a select).
   - **n8n's step check is weaker than the plan assumed.** It refuses a missing required text, a wrong choice and an unknown operation. It accepted Kai's Notion step as built: it does not notice an empty chooser (`dataSourceId` is optional in n8n's own description) or a setting name the step does not have (`databaseId`). So step 1 cannot rely on it alone: the office compares each step with its definition itself (every chooser that has a lookup must be filled and found; setting names the definition does not list are reported).
 - **Tests**: 547 pass (15 new). Typecheck clean.
-- **Not checked yet**: the office's own connection with the owner's token (`npm run check:mcp`), in particular whether n8n accepts this client's way of speaking MCP; and part 6, starting a [TEST] run by itself (`npm run check:mcp -- --run-test`, which creates and deletes one throwaway [TEST] workflow: needs the owner's yes). Why `all-new-leads` exists but the run said `channel_not_found` is not known yet.
+- **The office's own check, with the owner's token** (`npm run check:mcp -- --run-test`, 2026-11-15, the owner said yes to the throwaway run). All six parts OK:
+  1. Connected: "n8n MCP Server 1.2.0", MCP version 2025-06-18. n8n offers 69 tools; the six the office uses are all there.
+  2. 13 saved logins read (id, name, type).
+  3. The Notion "create a page" definition read (12,263 characters; login types and choosers found in it).
+  4. n8n's step check refused a step with its message text missing and accepted the same step filled in.
+  5. A real list looked up: the Slack channels through "Slack account" (3 found).
+  6. A [TEST] run started by the office without anyone clicking "Execute workflow": the throwaway "[TEST] Office connection check" (a webhook and one Set step, switched off, `availableInMCP` on) was created with the public API, started through `startTestRun` with webhook data, run 222 ended "success" and its Set step held the data the office sent; the workflow was then deleted.
+- So the self-fix loop can run a test again by itself. Not yet tried: a run that takes long, a run that fails (reading it is the existing `getExecution`), a Manual or Schedule trigger, and a webhook test with query values.
+- **The `channel_not_found` cause, from the owner (2026-11-15)**: the Slack login in n8n was connected to a different Slack workspace. The owner reconnected it, and BrightPath is now live and working (a new booking and a cancellation were both tested by the owner). It is the owner's live workflow now: the office must not touch it.
+  - Saved as a lesson in Hana's lessons (tags `wrong_resource`, Slack step; taught by the owner; 17 lessons now): when an app says a channel, table, database, sheet, folder, calendar or list "is not found", first check which account or workspace the step's login is connected to. If it is the wrong one, that is a sign-in only the owner can do: stop and give the exact clicks, do not change the workflow. Only then look for a wrong name or ID.
+  - **For step 2**: "not found" answers go through this check before Kai is asked to change anything. A real lookup with the step's own login tells the two cases apart: if the lookup does not list the name either, the login is in the wrong place (needs the owner) or the name is wrong (Kai can fix it from the list).
+  - Step 6 ("BrightPath again as the proof") needs a new choice with the owner, because BrightPath is live: a fresh job from the same brief, or another example.
 
 ## Open questions for the user
 1. (Done: agency name and contact email are set in `config/agency.ts`.)
@@ -526,4 +537,4 @@ Nothing is open in the 2D office.
 
 3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. Still the owner's to decide: approving the 3D office as finished, making it the default, and merging `3d-office` into `main` (never without asking).
 
-Self-fix (branch `self-fix`): step 0 is built. Waiting for the owner to add `N8N_MCP_TOKEN` to `.env`, then `npm run check:mcp`, and a yes or no for the throwaway [TEST] run. After that the owner decides about step 1.
+Self-fix (branch `self-fix`): step 0 is done (the office reaches n8n's MCP access; all six parts of `npm run check:mcp -- --run-test` pass). Next is step 1 (Kai's check of every step, real logins, the "You must do this" list), a large step: waiting for the owner's yes.
