@@ -107,7 +107,7 @@ export async function setUpTables(db: DB, jobId: string, client: TableMaker, now
     if (p.do === "blocked") {
       out.problems.push(
         `The data table "${p.declared.name}" was not made: ${p.why}. ` +
-          (p.retry ? "Try again in a minute." : `In n8n: left menu "Data tables", remove the ones you no longer need, or tell Kai another name for this table with "Fix or change this job".`),
+          (p.retry ? "Try again in a minute." : `In n8n: open the "Data tables" tab of your project and remove the ones you no longer need, or tell Kai another name for this table with "Fix or change this job".`),
       );
       continue;
     }
@@ -119,7 +119,7 @@ export async function setUpTables(db: DB, jobId: string, client: TableMaker, now
           `Your data table "${p.table.name}" is used for this job: no other workflow uses it, and it has the columns the workflow needs.` +
             // The office writes first rows only into a table it has just made, and it never reads a row, so it cannot know what this one holds.
             (firstRows.length
-              ? ` The office did not write into it, because it only writes into a table it has just made. The workflow expects ${firstRows.length === 1 ? "this row" : "these rows"} in it: ${rowsAsText(firstRows)}. If the table does not hold ${firstRows.length === 1 ? "it" : "them"} yet, add ${firstRows.length === 1 ? "it" : "them"} in n8n (left menu "Data tables").` +
+              ? ` The office did not write into it, because it only writes into a table it has just made. The workflow expects ${firstRows.length === 1 ? "this row" : "these rows"} in it: ${rowsAsText(firstRows)}. If the table does not hold ${firstRows.length === 1 ? "it" : "them"} yet, add ${firstRows.length === 1 ? "it" : "them"} in n8n (the "Data tables" tab of your project).` +
                 (JSON.stringify(firstRows).includes(GENERATED_SECRET_STANDIN) ? SECRET_HINT : "")
               : ""),
         );
@@ -127,7 +127,7 @@ export async function setUpTables(db: DB, jobId: string, client: TableMaker, now
       if (p.missing.length) {
         out.problems.push(
           `The data table "${p.table.name}" has no column ${quote(p.missing)}, and the office never changes a table. ` +
-            `In n8n: left menu "Data tables", open "${p.table.name}", and add ${p.missing.length === 1 ? "that column" : "those columns"} with exactly ${p.missing.length === 1 ? "that name" : "those names"} (capitals included).`,
+            `In n8n: open the "Data tables" tab of your project, open "${p.table.name}", and add ${p.missing.length === 1 ? "that column" : "those columns"} with exactly ${p.missing.length === 1 ? "that name" : "those names"} (capitals included).`,
         );
       }
       continue;
@@ -144,12 +144,12 @@ export async function setUpTables(db: DB, jobId: string, client: TableMaker, now
       if (made.rowsProblem) {
         out.problems.push(
           `The data table "${table.name}" was made, but its first ${rows.length === 1 ? "row" : "rows"} could not be written (${made.rowsProblem.replace(/\.$/, "")}). ` +
-            `In n8n: left menu "Data tables", open "${table.name}", and add ${rows.length === 1 ? "this row" : "these rows"} by hand: ${rowsAsText(rows)}.` +
+            `In n8n: open the "Data tables" tab of your project, open "${table.name}", and add ${rows.length === 1 ? "this row" : "these rows"} by hand: ${rowsAsText(rows)}.` +
             (JSON.stringify(rows).includes(GENERATED_SECRET_STANDIN) ? SECRET_HINT : ""),
         );
       }
     } catch (err) {
-      out.problems.push(`The data table "${p.name}" could not be made (${short(err)}). In n8n: left menu "Data tables", make it by hand with the columns ${quote(p.declared.columns.map((c) => c.name))}, then press "Check again".`);
+      out.problems.push(`The data table "${p.name}" could not be made (${short(err)}). In n8n: open the "Data tables" tab of your project and make it by hand with the columns ${quote(p.declared.columns.map((c) => c.name))}, then press "Check again".`);
     }
   }
   return out;
@@ -436,7 +436,7 @@ export async function prepareTestTables(db: DB, jobId: string, client: TestTable
 
     const name = namesFor(`${TEST_TABLE_PREFIX}${d.name}`, tag).find((n) => !inN8n.some((t) => same(t.name, n)));
     if (!name) {
-      out.problems.push(`No test table was made for "${d.name}": every name the office would give it is taken in your n8n. The steps that use that table are switched off in this copy. In n8n: left menu "Data tables", remove the "[TEST] ..." tables you no longer need.`);
+      out.problems.push(`No test table was made for "${d.name}": every name the office would give it is taken in your n8n. The steps that use that table are switched off in this copy. In n8n: open the "Data tables" tab of your project and remove the "[TEST] ..." tables you no longer need.`);
       continue;
     }
     try {

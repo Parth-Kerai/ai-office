@@ -327,7 +327,7 @@ describe("Delete: the job's data tables stay in n8n (the owner's rule of 2026-12
     expect(p.tables).toEqual(["Sunrise Orders", "Sunrise Settings", "[TEST] Sunrise Orders"]);
     for (const question of [officeOnlyQuestion(p), n8nQuestion(p)]) {
       expect(question).toContain(stay);
-      expect(question).toContain("To remove one: in n8n, left menu “Data tables”, open its menu and choose “Delete”.");
+      expect(question).toContain("To remove one: in n8n, open the “Data tables” tab of your project and delete the table there.");
     }
     // Without n8n the tables are named all the same: they are on the job's own record.
     expect((await deletePreview(db, job.id, null)).tables).toEqual(p.tables);

@@ -159,7 +159,7 @@ async function main() {
     : undefined;
   if (!jobId) {
     const table = freeProofTable(tablesBefore.map((t) => t.name));
-    if (!table) throw new Error('Your n8n already has ten data tables named "Autofill proof orders ...". Delete the old ones first (left menu "Data tables").');
+    if (!table) throw new Error('Your n8n already has ten data tables named "Autofill proof orders ...". Delete the old ones first (the "Data tables" tab of your project).');
     const docs = proofJob(table);
     // The made-up documents must be ones the office itself accepts, before anything is paid for.
     const brief = BriefSchema.parse(docs.brief);
@@ -306,7 +306,7 @@ async function main() {
       const users = await n8n.dataTableUsers(t.id).catch(() => null);
       left.push(`"${there.name}" (${t.what}; columns ${there.columns.map((c) => c.name).join(", ")}; n8n names ${users ? (users.users.length ? `as using it: ${users.users.map((u) => `"${u.name}"`).join(", ")}` : "nothing that uses it") : "could not say what uses it"})`);
     }
-    out(left.length ? `  These data tables stay in your n8n. The office never deletes a table: delete them by hand (left menu "Data tables"):\n${left.map((l) => `    - ${l}`).join("\n")}` : "  No data table was made.");
+    out(left.length ? `  These data tables stay in your n8n. The office never deletes a table: delete them by hand (the "Data tables" tab of your project):\n${left.map((l) => `    - ${l}`).join("\n")}` : "  No data table was made.");
 
     // ---- proof that nothing else in n8n was touched ----
     const workflowsAfter = await workflowsNow(n8n);

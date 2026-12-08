@@ -102,7 +102,7 @@ export interface DeleteResult {
 export function tablesLeftLine(tables: TableLeft[] | undefined): string {
   if (!tables?.length) return "";
   const names = tables.map((t) => (typeof t === "string" ? `“${t}”` : `“${t.name}” (now used by ${t.usedBy}: do not delete this one while that workflow needs it)`));
-  return `${tables.length === 1 ? "This data table stays" : `These ${tables.length} data tables stay`} in your n8n, with ${tables.length === 1 ? "its" : "their"} rows: ${names.join(", ")}. The office never deletes a table. To remove one: in n8n, left menu “Data tables”, open its menu and choose “Delete”.`;
+  return `${tables.length === 1 ? "This data table stays" : `These ${tables.length} data tables stay`} in your n8n, with ${tables.length === 1 ? "its" : "their"} rows: ${names.join(", ")}. The office never deletes a table. To remove one: in n8n, open the “Data tables” tab of your project and delete the table there.`;
 }
 
 /** The workflows the n8n choice acts on, and the ones of those that are switched on. */

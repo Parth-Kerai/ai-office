@@ -96,7 +96,7 @@ export function tablesLine(tables: JobTableView[] | null | undefined): string | 
 }
 
 /** What the owner is told about the job's test tables, wherever they are listed. */
-export const TEST_TABLES_HINT = "Tests use them instead of your real tables. The office never deletes a table: when you no longer test this job, delete them yourself in n8n (left menu “Data tables”).";
+export const TEST_TABLES_HINT = "Tests use them instead of your real tables. The office never deletes a table: when you no longer test this job, delete them yourself in n8n (the “Data tables” tab of your project).";
 
 /**
  * The job's own "[TEST]" data tables in the owner's n8n, in one line for a

@@ -107,7 +107,7 @@ export function goLiveList(o: {
     const one = testTables.length === 1;
     list.push(
       `The office's tests used ${one ? "a data table" : "data tables"} of their own in your n8n, never a real one: ${testTables.map((n) => `"${n}"`).join(", ")}. ` +
-        `The office never deletes a table. When you no longer test this job, delete ${one ? "it" : "them"} yourself (n8n: left menu "Data tables").`,
+        `The office never deletes a table. When you no longer test this job, delete ${one ? "it" : "them"} yourself (n8n: the "Data tables" tab of your project).`,
     );
   }
   list.push("The security review, the guides and the proposal were written before the last fixes. Read them once against the workflow before you hand them over.");

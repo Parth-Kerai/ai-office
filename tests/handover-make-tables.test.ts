@@ -347,7 +347,7 @@ describe("Kai's check and the tables a build declares", () => {
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "unfilled", kai: null });
     expect(items[0].owner).toContain('The data table "Cafe Settings": row 2 holds the stand-in "REPLACE_WITH_MANAGER_EMAIL" in the column "value".');
-    expect(items[0].owner).toContain('In n8n: left menu "Data tables"');
+    expect(items[0].owner).toContain('In n8n: open the "Data tables" tab of your project');
   });
 });
 
@@ -438,7 +438,7 @@ describe("making a job's tables on the owner's click (setUpTables)", () => {
     expect(r2.made).toEqual([]);
     expect(r2.notes).toEqual([]);
     expect(r2.problems).toEqual([
-      'The data table "Cafe Orders" has no column "pickupTime", and the office never changes a table. In n8n: left menu "Data tables", open "Cafe Orders", and add that column with exactly that name (capitals included).',
+      'The data table "Cafe Orders" has no column "pickupTime", and the office never changes a table. In n8n: open the "Data tables" tab of your project, open "Cafe Orders", and add that column with exactly that name (capitals included).',
     ]);
     expect(has.calls.filter((c) => c.startsWith("create"))).toEqual([]);
     expect(has.tables.at(-1)!.columns).toEqual(ORDERS.columns);
@@ -466,7 +466,7 @@ describe("making a job's tables on the owner's click (setUpTables)", () => {
     expect(r.made.map((t) => t.name)).toEqual(["Cafe Settings"]);
     expect(getFlow(db, job.id).tables!.map((t) => t.name)).toEqual(["Cafe Settings"]);
     expect(r.problems).toEqual([
-      'The data table "Cafe Orders" could not be made (n8n returned HTTP 500). In n8n: left menu "Data tables", make it by hand with the columns "customer", "total", "paid", then press "Check again".',
+      'The data table "Cafe Orders" could not be made (n8n returned HTTP 500). In n8n: open the "Data tables" tab of your project and make it by hand with the columns "customer", "total", "paid", then press "Check again".',
     ]);
     // The next click makes only the one that is still missing.
     const next = await setUpTables(db, job.id, memoryTables({ tables: n8n.tables }).maker);
@@ -829,6 +829,18 @@ describe("who may make a table, and when (guards)", () => {
     for (const f of ["lib/handover/setup.ts", "lib/handover/save.ts"]) {
       expect(src(f)).not.toMatch(/execute_workflow|startTestRun|updateWorkflow|createWorkflow|deleteTestWorkflow|archiveWorkflow|callTool|"POST"|"PUT"|"DELETE"|"PATCH"/);
     }
+  });
+
+  it("tells the owner where data tables are in n8n as n8n's own documentation does", () => {
+    // n8n's documentation, read on 2026-12-08: "In your n8n project, select the Data tables tab." The office's
+    // first words said "left menu", which nobody had looked up (found right after the proof).
+    expect(using(/left menu\s*["“]Data tables/i)).toEqual([]);
+    expect(src("README.md")).not.toMatch(/left menu\s*["“]Data tables/i);
+    expect(using(/["“]Data tables["”] tab of your project/)).toEqual([
+      "lib/handover/run.ts", "lib/handover/setup.ts", "lib/job-tools.ts", "lib/save-words.ts", "lib/self-fix/finish.ts", "scripts/proof-autofill.ts",
+    ]);
+    // The documentation names no clicks for deleting a table, so the office names none either.
+    expect(src("lib/job-tools.ts")).toContain("open the “Data tables” tab of your project and delete the table there.");
   });
 
   it("the tables are made and the check repeated before the workflow leaves the office", () => {

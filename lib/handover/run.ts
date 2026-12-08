@@ -239,7 +239,7 @@ export function firstRowFindings(tables: DeclaredTable[], secret: string | undef
           kai: null,
           owner:
             `The data table "${t.name}": row ${r + 1} holds the stand-in "${found}" in the column "${column}". The office was not told this value and cannot look it up. ` +
-            `In n8n: left menu "Data tables", open the table (after the workflow was saved to n8n), and type the real value into that cell.`,
+            `In n8n: open the "Data tables" tab of your project, open the table (after the workflow was saved to n8n), and type the real value into that cell.`,
         });
       }
     });

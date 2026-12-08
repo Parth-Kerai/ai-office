@@ -1318,7 +1318,7 @@ describe("every [TEST] table the office made is shown to the owner, who deletes 
     expect(testTablesLine(["[TEST] Cafe Orders"])).toBe(`Test table the office made in your n8n for this job: “[TEST] Cafe Orders”. ${TEST_TABLES_HINT}`);
     expect(testTablesLine(["[TEST] A", "[TEST] B"])).toBe(`Test tables the office made in your n8n for this job: “[TEST] A”, “[TEST] B”. ${TEST_TABLES_HINT}`);
     expect(TEST_TABLES_HINT).toContain("The office never deletes a table");
-    expect(TEST_TABLES_HINT).toContain("delete them yourself in n8n (left menu “Data tables”)");
+    expect(TEST_TABLES_HINT).toContain("delete them yourself in n8n (the “Data tables” tab of your project)");
     expect(testTablesMd([])).toEqual([]);
     expect(testTablesMd(["[TEST] A"])).toEqual(["## [TEST] data tables of this job", "- [TEST] A", "", TEST_TABLES_HINT, ""]);
     // A table another workflow uses now is never among the ones to delete: it is said apart, with "do not delete".
@@ -1360,7 +1360,7 @@ describe("every [TEST] table the office made is shown to the owner, who deletes 
     } as JobFlowState;
     const list = goLiveList({ build: cafeBuild() as never, qa: null, flow, url: null, errorUrl: null, applied: true, wasLive: false, withoutLogin: [] });
     const line = list.find((x) => x.includes("[TEST] Cafe Orders"))!;
-    expect(line).toBe("The office's tests used a data table of their own in your n8n, never a real one: \"[TEST] Cafe Orders\". The office never deletes a table. When you no longer test this job, delete it yourself (n8n: left menu \"Data tables\").");
+    expect(line).toBe("The office's tests used a data table of their own in your n8n, never a real one: \"[TEST] Cafe Orders\". The office never deletes a table. When you no longer test this job, delete it yourself (n8n: the \"Data tables\" tab of your project).");
     expect(list.join(" ")).not.toContain("[TEST] Cafe Settings");
     expect(testTablesOf(flow)).toEqual(["[TEST] Cafe Orders"]);
     // One that a workflow uses now is never on the "delete it yourself" line: it gets its own line, "do not delete".
