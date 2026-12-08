@@ -105,6 +105,15 @@ export function renderBuildMd(b: Build): string {
     ...(b.errorWorkflow
       ? [`## Error workflow (${b.errorWorkflow.nodes.length} nodes) → error-workflow.json`, nodeTable(b.errorWorkflow), ""]
       : ["## Error workflow", "_Errors are handled inside the main workflow._", ""]),
+    // n8n's own data tables the workflow uses: the office makes each one that does not exist yet when the workflow is saved to n8n.
+    ...(b.dataTables?.length
+      ? [
+          "## Data tables",
+          "_The office makes each table that does not exist yet when you save the workflow to n8n, with exactly these columns._",
+          ...b.dataTables.map((t) => `- "${t.name}": ${t.columns.map((c) => `${c.name} (${c.type})`).join(", ")}${t.firstRows?.length ? `. ${t.firstRows.length} first row${t.firstRows.length === 1 ? "" : "s"}.` : ""}`),
+          "",
+        ]
+      : []),
     "## Credential placeholders",
     b.credentialPlaceholders.length
       ? b.credentialPlaceholders.map((c) => `- \`${c.credentialType}\` as "${c.placeholderName}" (used by ${c.usedByNodes.join(", ")})`).join("\n")

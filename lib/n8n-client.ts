@@ -26,7 +26,10 @@ import { cleanValue, n8nBaseUrl } from "./key-checks";
  * Data tables (the owner's yes of 2026-12-08): `listDataTables` and
  * `dataTableUsers` read a table's name, its columns and what uses it.
  * NEVER a row: there is no function here that reads rows, and none may be
- * added.
+ * added. `createDataTable` makes a NEW table and writes its first rows; its
+ * one caller is lib/handover/setup.ts, on the owner's click. Nothing here
+ * changes, renames or deletes a table, a column or a row that exists, and no
+ * such function may be added (the owner: "Never delete a table yourself").
  */
 
 export class N8nError extends Error {
@@ -114,6 +117,18 @@ export interface N8nTableUsers {
   users: Array<{ id: string; name: string; type: string }>;
   hidden: number;
 }
+
+/** A data table the office is about to make. */
+export interface N8nNewTable {
+  name: string;
+  columns: Array<{ name: string; type: string }>;
+  /** Its first rows: column name to value. */
+  rows?: Array<Record<string, unknown>>;
+}
+
+/** What n8n answers when a table is made, and when rows are added to it. */
+type TableReply = Record<string, unknown>;
+type RowsReply = { insertedRows?: number };
 
 export interface N8nExecution {
   id: string;
@@ -381,6 +396,30 @@ export function createN8nClient(o: N8nClientOptions) {
         cursor = res.nextCursor;
       }
       return { users, hidden };
+    },
+
+    /**
+     * Makes a NEW data table with its columns, then writes its first rows
+     * (the owner's yes of 2026-12-08: "create a data table with its first
+     * rows"). n8n refuses a name that is already taken, so this can never
+     * replace a table. If the rows cannot be written the table still exists:
+     * `rowsProblem` says so, and the caller tells the owner. Not retried: a
+     * second try could make a second table.
+     */
+    async createDataTable(t: N8nNewTable): Promise<{ table: N8nDataTable; rowsAdded: number; rowsProblem: string | null }> {
+      const made = await request<TableReply>("POST", "/data-tables", { body: { name: t.name, columns: t.columns.map((c) => ({ name: c.name, type: c.type })) } });
+      const table = tableOf(made);
+      if (!table.id) throw new N8nError("n8n did not return an id for the new data table.");
+      if (table.columns.length === 0) table.columns = t.columns.map((c) => ({ name: c.name, type: c.type }));
+      const rows = t.rows ?? [];
+      if (rows.length === 0) return { table, rowsAdded: 0, rowsProblem: null };
+      const id = table.id;
+      try {
+        const res = await request<RowsReply>("POST", `/data-tables/${encodeURIComponent(id)}/rows`, { body: { data: rows, returnType: "count" } });
+        return { table, rowsAdded: Number(res.insertedRows ?? rows.length) || 0, rowsProblem: null };
+      } catch (err) {
+        return { table, rowsAdded: 0, rowsProblem: err instanceof Error ? err.message : "n8n did not take the rows." };
+      }
     },
   };
 }

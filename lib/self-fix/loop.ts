@@ -5,6 +5,7 @@ import { addEvent, closeStaleRuns, getFlow, getJob, insertRun, setFlow, type DB,
 import { MAX_HANDOVER_PASSES, itemsForKai, ownerList, withSecret, type HandoverTools } from "../handover/check";
 import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, variantOfNode } from "../handover/definition";
 import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools, withOwnLists } from "../handover/run";
+import { setUpTables } from "../handover/setup";
 import { addLessonOnce, lessonsFor, relatedLessons, ready, type LessonRow } from "../hana/store";
 import { loadCatalog } from "../knowledge";
 import { kindsOfNotChecked, noteCantDo, noteNew, syncCantDoFile, type CantDoKind } from "../cant-do";
@@ -431,7 +432,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     const kai = async (doing: string, extra: InputExtra) =>
       (await runAgent({
         db, jobId, streamer, publish: pub, doing, spec: SPECS.kai as never, allowQuestion: false, evenWhenDone: true,
-        input: buildInput(db, "kai", loadJobFiles(db, jobId), { ...extra, facts: await gatherKaiFacts(first.architecture, tools) }),
+        input: buildInput(db, "kai", loadJobFiles(db, jobId), { ...extra, facts: await gatherKaiFacts(first.architecture, tools, { db, jobId }) }),
         finalize: ((b: never) => FINALIZE.kai(loadJobFiles(db, jobId), b)) as never,
       })) as RunResult<unknown>;
 
@@ -448,11 +449,25 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     // found before any test runs. It is free; Kai is only asked (paid) when the check found something it did not find last time.
     /** Kai changed the build before any test ran, because his check found something against the real n8n. Said in the summary: it is a fix too. */
     let correctedBeforeTests = false;
+    /**
+     * The data tables the build declares are made where they do not exist yet (the owner's yes of 2026-12-08), before
+     * the check that fills in their IDs. What could not be made is the owner's to do, and no test can run without it.
+     */
+    const tablesReady = async (): Promise<string[]> => {
+      const made = await setUpTables(db, jobId, deps.client);
+      for (const note of made.notes) say("kai", "thinking", note);
+      return made.problems;
+    };
     if (tools) {
       say("kai", "thinking", "Checking every step against your n8n before the tests…");
       const hashBefore = buildHash(loadJobFiles(db, jobId).build!);
       for (let pass = 0; ; pass++) {
         const known = JSON.stringify(getFlow(db, jobId).handover?.owner ?? null);
+        const notReady = await tablesReady();
+        if (notReady.length) {
+          state.ownerSteps = notReady;
+          return end("needs_owner", `The data tables this workflow needs are not ready in your n8n, so no test was run: ${notReady.length} thing${notReady.length === 1 ? "" : "s"} only you can do.`, "kai");
+        }
         const { report, runId } = await checkEveryStep(db, jobId, pub, tools);
         cantFromNotChecked(report.notChecked);
         const news = pass > 0 || report.changed.length > 0 || JSON.stringify(ownerList(report)) !== known;
@@ -949,8 +964,13 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         lessons: lessonLines(lessonsAbout(db, evidence)),
       };
       let stopped = await kai(`Fixing the build for "${t.name}" (fix ${done + 1} of ${MAX_FIX_TRIES})`, { repair });
-      // Kai's own check of every step, as after any build of his.
+      // Kai's own check of every step, as after any build of his. A table his fix declares is made first.
       for (let pass = 0; stopped.kind === "output"; pass++) {
+        const notReady = tools ? await tablesReady() : [];
+        if (notReady.length) {
+          state.ownerSteps = notReady;
+          return end("needs_owner", `Kai fixed the build, but the data tables it needs are not ready in your n8n: ${notReady.length} thing${notReady.length === 1 ? "" : "s"} only you can do.`, "kai");
+        }
         const { report, runId } = await checkEveryStep(db, jobId, pub, tools);
         const fill = itemsForKai(report).length > 0 && pass < MAX_HANDOVER_PASSES;
         closeCheck(db, jobId, runId, report, !fill, pub);

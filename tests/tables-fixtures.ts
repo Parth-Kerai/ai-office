@@ -1,5 +1,6 @@
 import type { HandoverTools, SavedLogin } from "@/lib/handover/check";
-import { tableLists, type TableSource } from "@/lib/handover/tables";
+import type { TableMaker } from "@/lib/handover/setup";
+import { tableLists, type TableJob, type TableSource } from "@/lib/handover/tables";
 import type { N8nDataTable, N8nTableUsers } from "@/lib/n8n-client";
 import type { Build } from "@/lib/schemas/team";
 
@@ -202,7 +203,7 @@ export function fakeTables(o: { tables?: N8nDataTable[] | Error; users?: Record<
 }
 
 /** A stand-in for the owner's n8n that knows the Data Table step and, when asked to, n8n's own tables. */
-export function fakeN8nWithTables(o: { source?: TableSource | null; logins?: SavedLogin[]; invalid?: Record<string, string[]>; defs?: Record<string, string> } = {}) {
+export function fakeN8nWithTables(o: { source?: TableSource | null; job?: TableJob; logins?: SavedLogin[]; invalid?: Record<string, string[]>; defs?: Record<string, string> } = {}) {
   const asked = { lookups: [] as Array<Record<string, unknown>>, definitions: [] as Array<Record<string, unknown>> };
   const tools: HandoverTools = {
     listCredentials: async () => o.logins ?? [],
@@ -221,9 +222,60 @@ export function fakeN8nWithTables(o: { source?: TableSource | null; logins?: Sav
       asked.lookups.push(q);
       throw new Error("explore_node_resources needs credentialType and credentialId");
     },
-    ...(o.source === null ? {} : { ownLists: tableLists(o.source ?? fakeTables().source) }),
+    ...(o.source === null ? {} : { ownLists: tableLists(o.source ?? fakeTables().source, o.job) }),
   };
   return { tools, asked };
+}
+
+/**
+ * An n8n whose data tables live in memory: the two reads, the optional look at every workflow, and the ONE function
+ * that makes a table. There is nothing here that could change or delete a table, as in the real client.
+ */
+export function memoryTables(
+  o: {
+    tables?: N8nDataTable[];
+    users?: Record<string, N8nTableUsers>;
+    workflows?: Array<{ id: string; name: string; nodes: Array<Record<string, unknown>> }>;
+    /** A reason why making this table fails, or null. */
+    failCreate?: (name: string) => string | null;
+    /** Why the first rows cannot be written (the table is still made). */
+    failRows?: string | null;
+  } = {},
+) {
+  const tables = structuredClone(o.tables ?? TABLES);
+  const rows = new Map<string, Array<Record<string, unknown>>>();
+  const calls: string[] = [];
+  let made = 0;
+  const maker: TableMaker = {
+    async listDataTables() {
+      calls.push("list");
+      return structuredClone(tables);
+    },
+    async dataTableUsers(id) {
+      calls.push(`users ${id}`);
+      return (o.users ?? USERS)[id] ?? { users: [], hidden: 0 };
+    },
+    ...(o.workflows
+      ? {
+          async listWorkflows() {
+            calls.push("workflows");
+            return { data: structuredClone(o.workflows!), nextCursor: null };
+          },
+        }
+      : {}),
+    async createDataTable(t) {
+      calls.push(`create ${t.name}`);
+      const why = o.failCreate?.(t.name);
+      if (why) throw new Error(why);
+      if (tables.some((x) => x.name === t.name)) throw new Error("n8n returned HTTP 409. A data table with this name already exists.");
+      const table: N8nDataTable = { id: `made${String(++made).padStart(12, "0")}`, name: t.name, columns: t.columns.map((c) => ({ ...c })) };
+      tables.push(table);
+      if (t.rows?.length && o.failRows) return { table: structuredClone(table), rowsAdded: 0, rowsProblem: o.failRows };
+      rows.set(table.id, structuredClone(t.rows ?? []));
+      return { table: structuredClone(table), rowsAdded: t.rows?.length ?? 0, rowsProblem: null };
+    },
+  };
+  return { maker, tables, rows, calls };
 }
 
 type Params = Record<string, unknown>;
@@ -239,6 +291,6 @@ export function tableBuild(nodes: Array<Record<string, unknown>>, over: Record<s
   return {
     summary: "Keeps the roster in n8n's own data tables.",
     workflow: { name: "Sample: roster", nodes, connections: {}, settings: { executionOrder: "v1" } },
-    errorWorkflow: null, credentialPlaceholders: [], uncertain: [], generatedSecrets: [], ...over,
+    errorWorkflow: null, credentialPlaceholders: [], uncertain: [], generatedSecrets: [], dataTables: [], ...over,
   } as unknown as Build;
 }

@@ -75,6 +75,11 @@ export interface DeletePreview {
   workflows: DeleteItem[];
   /** Null: n8n was read. Otherwise why the n8n choice is not offered. */
   n8nProblem: string | null;
+  /**
+   * n8n's data tables on the job's record, by name: the ones the office made or took for it, and its "[TEST]" tables.
+   * They always stay in n8n: the office never deletes a table (the owner's rule of 2026-12-08).
+   */
+  tables?: string[];
 }
 
 export interface DeleteResult {
@@ -83,6 +88,14 @@ export interface DeleteResult {
   backupDir: string;
   n8n: Array<{ id: string; name: string; did: "archived" | "deleted" }>;
   notes: string[];
+  /** The job's data tables, which stay in n8n. */
+  tables?: string[];
+}
+
+/** What the owner is told about the job's data tables: they stay, and how to remove them by hand. */
+export function tablesLeftLine(tables: string[] | undefined): string {
+  if (!tables?.length) return "";
+  return `${tables.length === 1 ? "This data table stays" : `These ${tables.length} data tables stay`} in your n8n, with ${tables.length === 1 ? "its" : "their"} rows: ${tables.map((t) => `“${t}”`).join(", ")}. The office never deletes a table. To remove one: in n8n, left menu “Data tables”, open its menu and choose “Delete”.`;
 }
 
 /** The workflows the n8n choice acts on, and the ones of those that are switched on. */
@@ -113,6 +126,7 @@ export function officeOnlyQuestion(p: DeletePreview): string {
     "The job, its chat, its documents in the office, its costs and its log are removed.",
     p.lastJobOfClient ? `It is the only job of ${p.client}, so the client leaves the list too.` : "",
     "Nothing is touched in n8n: every workflow stays exactly as it is. Hana keeps watching them, as “Not built by the office”.",
+    tablesLeftLine(p.tables),
     `A backup is saved first in ${p.backups} (a copy of the database, and the job's folder is moved there, not erased).`,
   ].filter(Boolean).join("\n\n");
 }
@@ -125,6 +139,7 @@ export function n8nQuestion(p: DeletePreview): string {
     act.map((i) => `- ${itemLine(i)}`).join("\n"),
     left.length ? `Not touched:\n${left.map((i) => `- ${itemLine(i)}`).join("\n")}` : "",
     "No other workflow in your n8n is touched.",
+    tablesLeftLine(p.tables),
     `A backup is saved first in ${p.backups}: a copy of the database, each of these workflows as a file, and the job's folder.`,
   ].filter(Boolean).join("\n\n");
 }
@@ -145,6 +160,7 @@ export function deletedMessage(r: DeleteResult): string {
   return [
     r.mode === "office" ? "The job was deleted from the office. Nothing was touched in n8n." : "The job was deleted from the office.",
     r.n8n.length ? `In n8n: ${r.n8n.map((d) => `“${d.name}” ${d.did}`).join(", ")}.` : "",
+    tablesLeftLine(r.tables),
     `The backup is in ${r.backupDir}.`,
     ...r.notes,
   ].filter(Boolean).join("\n\n");

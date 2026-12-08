@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import {
-  CHANGE_HELP, CHANGE_NOTE_MAX, CHANGE_NOTE_MIN, acting, changeLine, deletedMessage, itemLine, n8nQuestion, officeOnlyQuestion, switchedOn, switchedOnWarning,
+  CHANGE_HELP, CHANGE_NOTE_MAX, CHANGE_NOTE_MIN, acting, changeLine, deletedMessage, itemLine, n8nQuestion, officeOnlyQuestion, switchedOn, switchedOnWarning, tablesLeftLine,
   type DeletePreview, type DeleteResult,
 } from "@/lib/job-tools";
 import type { LiveJob } from "@/lib/studio/work";
@@ -159,6 +159,8 @@ export function JobTools({ jobId, live, onChanged, onConfirm }: { jobId: string;
                 </strong>{" "}
                 Choose one. A backup is always saved first in <code>{preview.backups}</code>.
               </p>
+              {/* The job's data tables stay in n8n whichever is chosen: the office never deletes a table. */}
+              {tablesLeftLine(preview.tables) && <p>{tablesLeftLine(preview.tables)}</p>}
               <div className="st-work-todo st-jobtools-box">
                 <div className="st-work-head">
                   <b>From the office only</b>

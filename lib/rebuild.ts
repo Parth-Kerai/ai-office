@@ -74,7 +74,7 @@ export async function rebuildWorkflow(
         (await runAgent({
           db, jobId, streamer, publish, doing,
           spec: SPECS.kai as never, allowQuestion: false, evenWhenDone: true,
-          input: buildInput(db, "kai", loadJobFiles(db, jobId), { ...extra, facts: await gatherKaiFacts(first.architecture) }),
+          input: buildInput(db, "kai", loadJobFiles(db, jobId), { ...extra, facts: await gatherKaiFacts(first.architecture, undefined, { db, jobId }) }),
           finalize: ((d: never) => FINALIZE.kai(loadJobFiles(db, jobId), d)) as never,
         })) as RunResult<unknown>;
       let kaiStopped = stop(await kai(

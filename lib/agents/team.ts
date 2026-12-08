@@ -213,6 +213,10 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
           )
         : "";
       const logins = extra.facts?.logins ?? null;
+      const tables = extra.facts?.tables;
+      // In a pass that changes his build he also gets the tables he declared, so they stay as they are.
+      const previous = check ? check.build : f.build;
+      const declared = fixes && previous?.dataTables?.length ? file("your previous dataTables (keep them unless the change is about a table)", previous.dataTables) : "";
       return join(
         `Job: ${f.jobTitle} (client: ${f.clientName})`,
         file("architecture.json", a),
@@ -229,9 +233,14 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
           "The owner's saved AI logins in n8n (use these exact credential types and names on the chat model node)",
           aiLogins.map((c) => `- ${c.nodeTypes.join(", ")}: "credentials": { "${c.credentialType}": { "id": "REPLACE_ME", "name": ${JSON.stringify(c.name)} } }`).join("\n"),
         ),
+        tables && text(
+          "n8n's own data tables this workflow may use, read just now (the owner's tables that no other workflow uses, and this job's own). Use one of these only when the job details name it, and declare it under dataTables with exactly these columns. Every other table the workflow needs is a new one: declare it, and the office makes it",
+          tables.length ? tables.map((t) => `- "${t.name}": ${t.columns.map((c) => `${c.name} (${c.type})`).join(", ") || "(no columns yet)"}`).join("\n") : "(none: declare every table the workflow needs under dataTables)",
+        ),
         ((ex) => ex && text("Real nodes from the owner's own workflows (copy their parameter style where it fits)", ex))(exampleNodesFor(types)),
         lessonsBlock(db, types),
         fixes,
+        declared,
         notes,
       );
     }
@@ -244,6 +253,8 @@ export function buildInput(db: DB, agent: keyof typeof SPECS, f: JobFiles, extra
         file("architecture.json (plan)", { steps: f.architecture!.steps, errorHandling: f.architecture!.errorHandling, retries: f.architecture!.retries }),
         file("workflow.json", b.workflow),
         b.errorWorkflow ? file("error-workflow.json", b.errorWorkflow) : "",
+        // The tables Kai declared: what the Data Table steps read and write, so the review and the sample data fit their columns.
+        b.dataTables?.length ? file("data tables Kai declared (n8n's own tables; the office makes each one when the workflow is saved to n8n, with exactly these columns and first rows)", b.dataTables) : "",
         text("Kai is not sure about", b.uncertain.length ? b.uncertain.map((u) => `- ${u}`).join("\n") : "(nothing listed)"),
         text("Automatic checks", "All structural checks already passed in code (valid JSON, catalog node types, unique names, connections, trigger, no secrets, expression references, no unconnected nodes, sticky notes, error handling). Review the logic."),
         ((h) => h?.checkedAt && text(

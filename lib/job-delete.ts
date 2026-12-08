@@ -65,6 +65,15 @@ export function officeRecord(flow: JobFlowState): Array<{ id: string; kind: Kind
   return out;
 }
 
+/**
+ * n8n's data tables on the job's record, by name: what the office made or took for the job, and every "[TEST]" table
+ * it made for the job's test copies. They are only ever NAMED here: the office never deletes a table (the owner's rule
+ * of 2026-12-08), so they stay in n8n and the owner is told which ones.
+ */
+export function tablesOnRecord(flow: JobFlowState): string[] {
+  return [...new Set([...(flow.tables ?? []), ...(flow.testTables ?? [])].map((t) => t.name).filter(Boolean))];
+}
+
 /** Workflow ids on the record of any OTHER job: those are never removed with this one. */
 function onOtherJobs(db: DB, jobId: string): Set<string> {
   const ids = new Set<string>();
@@ -123,7 +132,8 @@ function officePart(db: DB, jobId: string) {
  */
 export async function deletePreview(db: DB, jobId: string, client: N8nClient | null, noClientReason = "N8N_API_KEY is not set, so n8n cannot be read."): Promise<DeletePreview> {
   const o = officePart(db, jobId);
-  const base = { title: o.job.title, client: o.client.name, lastJobOfClient: o.lastJobOfClient, folder: o.folder, backups: deletedRoot() };
+  const tables = tablesOnRecord(getFlow(db, jobId));
+  const base = { title: o.job.title, client: o.client.name, lastJobOfClient: o.lastJobOfClient, folder: o.folder, backups: deletedRoot(), ...(tables.length ? { tables } : {}) };
   const record = officeRecord(getFlow(db, jobId));
   if (record.length === 0) return { ...base, workflows: [], n8nProblem: "The office has no record of making a workflow in n8n for this job, so there is nothing to remove there." };
   if (!client) return { ...base, workflows: [], n8nProblem: noClientReason };
@@ -153,6 +163,9 @@ export async function deleteJob(db: DB, jobId: string, ask: DeleteAsk, client: N
   if (o.job.status !== "done") throw new DeleteError("Only a finished job can be deleted here. This job is still with the team.");
   const release = holdJob(jobId);
   if (!release) throw new DeleteError("The team is still working on this job. Wait until it has finished.");
+  // The job's data tables stay in n8n whatever is chosen: they are written down, so the owner can find them later.
+  const jobFlow = getFlow(db, jobId);
+  const tables = tablesOnRecord(jobFlow);
   try {
     // ---- the list, read again now: it must be exactly what the owner was shown ----
     let found: Found[] = [];
@@ -184,6 +197,11 @@ export async function deleteJob(db: DB, jobId: string, ask: DeleteAsk, client: N
       client: { id: o.client.id, name: o.client.name, slug: o.client.slug, removedWithJob: o.lastJobOfClient },
       n8n: [] as DeleteResult["n8n"],
       leftAloneInN8n: found.filter((f) => f.item.action === "none").map((f) => ({ id: f.item.id, name: f.item.name, why: f.item.note })),
+      // Never deleted by the office: the owner removes them by hand in n8n ("Data tables") when they are no longer needed.
+      dataTablesLeftInN8n: [
+        ...(jobFlow.tables ?? []).map((t) => ({ id: t.id, name: t.name, what: t.made ? "made by the office for this job" : "your own table, used by this job" })),
+        ...(jobFlow.testTables ?? []).map((t) => ({ id: t.id, name: t.name, what: "a [TEST] table the office made for this job's test copies" })),
+      ],
       notes: [] as string[],
     };
     const writeRecord = () => fs.writeFileSync(path.join(dir, "deleted.json"), JSON.stringify(record, null, 2) + "\n", "utf8");
@@ -237,7 +255,7 @@ export async function deleteJob(db: DB, jobId: string, ask: DeleteAsk, client: N
       }
     }
     writeRecord();
-    return { deleted: true, mode: ask.mode, backupDir: dir, n8n: record.n8n, notes: record.notes };
+    return { deleted: true, mode: ask.mode, backupDir: dir, n8n: record.n8n, notes: record.notes, ...(tables.length ? { tables } : {}) };
   } finally {
     release();
   }
@@ -258,7 +276,7 @@ function howToRestore(mode: DeleteAsk["mode"]): string {
     "This folder is the backup of a job that was deleted from the AI Office.",
     "",
     "What is here",
-    "- deleted.json: which job it was, when, and what was removed in n8n.",
+    "- deleted.json: which job it was, when, what was removed in n8n, and which data tables of the job stay in n8n (the office never deletes a table).",
     "- ai-office.db: a copy of the whole office database, taken just before the delete.",
     "- folder: the job's own folder (workflow.json, guides, proposal, test data), moved here.",
     ...(mode === "office_and_n8n" ? ["- n8n: each workflow that was removed in n8n, as a file, exactly as n8n had it."] : []),

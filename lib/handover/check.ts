@@ -50,9 +50,25 @@ export interface HandoverTools {
   ownLists?: OwnLists;
 }
 
+/**
+ * One entry of a list. `later`: it does not exist yet, and the office makes it when the workflow is saved to n8n
+ * (the text says so): the step keeps its name, and nobody has anything to do. `called`: its real name, when the
+ * build knows it under another.
+ */
+export interface ListEntry {
+  name: string;
+  value: string;
+  later?: string;
+  called?: string;
+}
+
 export interface OwnLists {
   /** The list a field of the step offers. Null: not a list that can be read outside n8n's editor. */
-  list(q: { nodeType: string; version: number; methodName: string; methodType: "listSearch" | "loadOptions"; currentNodeParameters?: Record<string, unknown> }): Promise<Array<{ name: string; value: string }> | null>;
+  list(q: { nodeType: string; version: number; methodName: string; methodType: "listSearch" | "loadOptions"; currentNodeParameters?: Record<string, unknown> }): Promise<ListEntry[] | null>;
+  /** What Kai is told he can do when the thing a step needs is not there, or another workflow uses it: the office can make one. */
+  makes?: string;
+  /** The same for a part of such a thing that is not there (a column of a table). */
+  makesPart?: string;
   /** Every workflow that uses one entry of such a list, as n8n lists them. Null: n8n cannot say. */
   usedBy(q: { nodeType: string; methodName: string; value: string }): Promise<Array<{ id: string; name: string }> | null>;
 }
@@ -98,6 +114,8 @@ export interface HandoverReport {
   changed: string[];
   /** What was confirmed against the real accounts. */
   confirmed: string[];
+  /** What the office makes itself when the workflow is saved to n8n: nothing for anyone to do. */
+  later: string[];
   items: HandoverItem[];
   /** What could not be checked, and why. */
   notChecked: string[];
@@ -135,8 +153,11 @@ const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v ==
 const same = (a: string, b: string) => a.trim().replace(/^#/, "").toLowerCase() === b.trim().replace(/^#/, "").toLowerCase();
 const quote = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
-const listed = (list: Array<{ name: string; value: string }>, max = 30) =>
-  list.length === 0 ? "- (nothing yet)" : list.slice(0, max).map((x) => `- "${x.name}" (value "${x.value}")`).join("\n") + (list.length > max ? `\n- ... and ${list.length - max} more` : "");
+const listed = (list: ListEntry[], max = 30) =>
+  list.length === 0
+    ? "- (nothing yet)"
+    : list.slice(0, max).map((x) => (x.later ? `- "${x.name}" (not there yet: ${x.later}; name it and leave the value empty)` : `- "${x.name}" (value "${x.value}")`)).join("\n") +
+      (list.length > max ? `\n- ... and ${list.length - max} more` : "");
 const named = (list: Array<{ name: string }>, max = 12) => list.slice(0, max).map((x) => x.name).join(", ") + (list.length > max ? `, and ${list.length - max} more` : "");
 
 interface Hit {
@@ -186,6 +207,14 @@ const ownNotFoundLesson = (nodeType: string, path: string): NonNullable<Handover
   fix: "Name the thing exactly as it is called in n8n and leave the ID empty: the office looks the name up and fills in the ID. Never copy an ID from an example: it belongs to another workflow.",
 });
 
+/** What the office learns when a step points at something of n8n's own that another workflow uses. */
+const takenLesson = (nodeType: string, path: string): NonNullable<HandoverItem["lesson"]> => ({
+  errorType: "shared_resource", nodeType,
+  problem: `A step of this kind pointed at something ("${path}") that another workflow of the owner already uses.`,
+  cause: "The name or ID was taken from an example or from another workflow, so two workflows would have read and written the same thing.",
+  fix: "Give every job its own: declare what the workflow needs (its name and its exact columns) and let the office make it. Never point a new workflow at something another workflow uses unless the owner asked for exactly that.",
+});
+
 async function inBatches<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
   for (let i = 0; i < items.length; i += size) out.push(...(await Promise.all(items.slice(i, i + size).map(fn))));
@@ -229,7 +258,7 @@ export async function checkHandover(
   const out = structuredClone(build);
   const report: HandoverReport = {
     checkedAt: (opts.now ?? new Date()).toISOString(), live: tools !== null, steps: 0, build: out,
-    changed: [], confirmed: [], items: [], notChecked: [], definitions: [], addresses: [],
+    changed: [], confirmed: [], later: [], items: [], notChecked: [], definitions: [], addresses: [],
   };
 
   // ---- a secret the workflow itself checks: the office makes it, Kai never invents one ----
@@ -505,7 +534,7 @@ export async function checkHandover(
   // ---- 1 and 5. unfilled values, and what the step points at ----
   const max = opts.maxLookups ?? 40;
   let asked = 0;
-  type Found = { ok: true; list: Array<{ name: string; value: string }> } | { ok: false; why: string };
+  type Found = { ok: true; list: ListEntry[] } | { ok: false; why: string };
   const cache = new Map<string, Promise<Found>>();
   /**
    * `search`: only what matches this text. A long list comes one page at a time, so a name that is not on the first page is searched for.
@@ -541,6 +570,9 @@ export async function checkHandover(
    * that is this job's own). Null: n8n could not say. Asked once per thing.
    */
   const owns = opts.owns ?? { workflows: [], things: [] };
+  /** What Kai is told the office can make, for a thing n8n keeps itself (empty when it cannot make any). */
+  const makes = live?.ownLists?.makes ?? "";
+  const makesPart = live?.ownLists?.makesPart ?? "";
   const usage = new Map<string, Promise<string[] | null>>();
   const usedByOthers = (node: WfNode, look: FieldLookup, value: string): Promise<string[] | null> => {
     if (owns === "not judged" || owns.things.includes(value)) return Promise.resolve([]);
@@ -601,6 +633,13 @@ export async function checkHandover(
   const noWay: Array<{ step: string; field: string }> = [];
   /** Steps whose own chooser (the table, the sheet, the database it works on) is still open. */
   const openChoosers = new Set<WfNode>();
+  /** What the office makes itself when the workflow is saved, and the steps that wait for it: one line per thing. */
+  const waiting = new Map<string, string[]>();
+  const madeLater = (step: string, what: string) => {
+    const steps = waiting.get(what) ?? [];
+    if (!steps.includes(step)) steps.push(step);
+    waiting.set(what, steps);
+  };
 
   for (const { where, node } of all) {
     const step = label(where, node.name);
@@ -682,20 +721,36 @@ export async function checkHandover(
             problem: others === null
               ? `In the step "${step}", ${hit.at} names "${name}", and n8n could not say whether another workflow already uses it.`
               : `The step "${step}" names "${name}" (${hit.at}), which ${plural(others.length, "the workflow", "the workflows")} ${quote(others)} already ${plural(others.length, "uses", "use")}.`,
-            kai: null,
+            // Kai can settle it where the office can make one for this job.
+            kai: others !== null && makes
+              ? `In "${node.name}", ${hit.at} names "${name}", which ${plural(others.length, "the owner's workflow", "the owner's workflows")} ${quote(others)} already ${plural(others.length, "uses", "use")}. A job never shares such a thing by itself. ${makes}`
+              : null,
+            ...(others !== null && makes ? { lesson: takenLesson(node.type, look.path) } : {}),
             owner: others === null
               ? `The step "${step}": "${hit.at}" names "${name}", but n8n could not say whether another workflow already uses it, so the office left it for you. In n8n: open the workflow, double-click the step, and choose it yourself if it is the right one.`
               : `The step "${step}" should use "${name}" (${hit.at}), but ${plural(others.length, "your workflow", "your workflows")} ${quote(others)} already ${plural(others.length, "uses", "use")} it, and the office never points a job at something another workflow uses. ` +
                 `In n8n: make one for this job under another name and choose it in the step. If you really want both workflows to share it, open the step and choose it yourself.`,
           });
 
-          if (standIn) {
+          // An ID that is not in the list, with the name of something that is (an ID copied from an example, or of a thing
+          // that was replaced): the name is what was meant. Only for what n8n keeps itself, where a name is one thing.
+          const stale = !standIn && self && rl !== null && v.name !== "" && !standInValue(v.name) && !list.some((x) => x.value !== "" && x.value === v.text) && list.filter((x) => same(x.name, v.name)).length === 1;
+          if (standIn || stale) {
             // A chooser given by name only: the name resolves to the real ID.
             let byName = v.name && !standInValue(v.name) ? list.filter((x) => same(x.name, v.name)) : [];
             // Not on the first page of a long list: search for the name itself.
             if (login && rl && byName.length === 0 && v.name && !standInValue(v.name) && look.kind === "listSearch") {
               const searched = await readList(node, look, login, v.name);
               if (searched.ok) byName = searched.list.filter((x) => same(x.name, v.name));
+            }
+            if (rl && byName.length === 1 && byName[0].later) {
+              // It does not exist yet and the office makes it when the workflow is saved: the name stays, and nothing is open.
+              if (stale) {
+                hit.holder[hit.key] = { __rl: true, mode: look.modes.includes("list") || look.modes.length === 0 ? "list" : "id", value: "", cachedResultName: byName[0].name };
+                report.changed.push(`"${step}": ${hit.at} held an ID that is not this job's "${byName[0].name}"; the step now names it, and the real ID is filled in when the workflow is saved to n8n.`);
+              }
+              madeLater(step, byName[0].later);
+              continue;
             }
             if (rl && byName.length === 1) {
               // Something n8n keeps itself is only taken when no other workflow uses it (the owner's rule of 2026-12-08).
@@ -704,11 +759,12 @@ export async function checkHandover(
                 raise(taken(byName[0].name, others));
                 continue;
               }
-              hit.holder[hit.key] = { __rl: true, mode: look.modes.includes("list") || look.modes.length === 0 ? "list" : "id", value: byName[0].value, cachedResultName: byName[0].name };
+              const real = byName[0].called ?? byName[0].name;
+              hit.holder[hit.key] = { __rl: true, mode: look.modes.includes("list") || look.modes.length === 0 ? "list" : "id", value: byName[0].value, cachedResultName: real };
               report.changed.push(
                 login
-                  ? `"${step}": "${byName[0].name}" (${hit.at}) was found through your login "${login.name}" and its real ID was filled in.`
-                  : `"${step}": "${byName[0].name}" (${hit.at}) was found in your n8n and its real ID was filled in.`,
+                  ? `"${step}": "${real}" (${hit.at}) was found through your login "${login.name}" and its real ID was filled in.`
+                  : `"${step}": "${real}" (${hit.at}) was found in your n8n and its real ID was filled in.`,
               );
               continue;
             }
@@ -720,7 +776,7 @@ export async function checkHandover(
               ...(wrongName && login ? { missing: { path: hit.at, value: v.name, name: v.name, login: login.name, sees: list.slice(0, 40).map((x) => x.name || x.value) } } : {}),
               kai:
                 `In "${node.name}", ${hit.at} is not filled in.${wrongName} What really exists there (read ${viaThe}):\n${listed(list)}\n` +
-                `Use the one the plan and the job details mean, and ${howToWrite}. If none of them is it, leave a REPLACE_WITH_ stand-in.`,
+                `Use the one the plan and the job details mean, and ${howToWrite}. ${self && makes ? makes : "If none of them is it, leave a REPLACE_WITH_ stand-in."}`,
               owner: login
                 ? `The step "${step}": "${hit.at}" is not chosen.${wrongName} The account behind your login "${login.name}" has: ${named(list)}. ` +
                   `In n8n: open the workflow, double-click the step, and choose the right one in that field. If it is missing from the list, check which account or workspace the login "${login.name}" is connected to (Credentials, open the login).`
@@ -744,6 +800,12 @@ export async function checkHandover(
             const searched = await readList(node, look, login, v.name && !standInValue(v.name) ? v.name : v.text);
             if (searched.ok) match = searched.list.find((x) => x.value === v.text || same(x.name, v.text));
           }
+          // Named outright (by its name, not by an ID), and not there yet: the office makes it when the workflow is saved.
+          if (match?.later) {
+            if (rl) hit.holder[hit.key] = { __rl: true, mode: look.modes.includes("list") || look.modes.length === 0 ? "list" : "id", value: "", cachedResultName: match.name };
+            madeLater(step, match.later);
+            continue;
+          }
           // A drop-down holds the entry's value. Written as the entry's name, or with other capitals, and exactly one
           // entry is meant: there is no choice to make, so the real value is written (a column "staffname" for "staffName").
           if (match && !rl && typeof hit.value === "string" && match.value !== v.text && list.filter((x) => same(x.name, v.text) || same(x.value, v.text)).length === 1) {
@@ -765,7 +827,7 @@ export async function checkHandover(
               report.changed.push(`"${step}": "${match.name}" (${hit.at}) was found in your n8n and its real ID was filled in.`);
               continue;
             }
-            report.confirmed.push(`"${step}": ${hit.at} "${match.name}" exists (read ${via}).`);
+            report.confirmed.push(`"${step}": ${hit.at} "${match.called ?? match.name}" exists (read ${via}).`);
             continue;
           }
           wantsDefinition.add(node);
@@ -775,7 +837,7 @@ export async function checkHandover(
             ...(login ? { missing: { path: hit.at, value: v.text, name: v.name && !standInValue(v.name) ? v.name : v.text, login: login.name, sees: list.slice(0, 40).map((x) => x.name || x.value) } } : {}),
             kai:
               `In "${node.name}", ${hit.at} is "${v.text}", but that does not exist in ${place}. What exists there:\n${listed(list)}\n` +
-              `Use the right one from this list (${howToWrite}). If the plan really means "${v.text}" and it is not in the list, keep it and say so under "uncertain".`,
+              `Use the right one from this list (${howToWrite}). ${self && (isChooser ? makes : makesPart) ? (isChooser ? makes : makesPart) : `If the plan really means "${v.text}" and it is not in the list, keep it and say so under "uncertain".`}`,
             owner: login
               ? `The step "${step}" uses "${v.text}" (${hit.at}), but the account behind your login "${login.name}" has nothing with that name or ID. It has: ${named(list)}. ` +
                 `Either the name is wrong, or the login is connected to a different account or workspace. In n8n: Credentials, open "${login.name}", and check which account or workspace it is connected to; reconnect it if it is the wrong one. ` +
@@ -876,7 +938,7 @@ export async function checkHandover(
           problem: `The step "${step}" ${what}.`,
           kai:
             `"${node.name}" ${what}. ${shown}\nUse the real column names exactly as written (in ${path}.value, ${path}.schema and ${path}.matchingColumns). ` +
-            `If the plan needs a column that is not there, keep it and say so under "uncertain": the owner must add that column.`,
+            (self && makesPart ? makesPart : `If the plan needs a column that is not there, keep it and say so under "uncertain": the owner must add that column.`),
           owner:
             `The step "${step}" ${what}. ${shown} In n8n: open the workflow, double-click the step and map to the real columns under "Columns"` +
             `${needsMatch || badMatch.length ? ', and choose the "Column to match on"' : ""}. If a column the workflow needs is missing, add it in the app first.`,
@@ -920,6 +982,7 @@ export async function checkHandover(
     );
   }
   if (asked >= max) report.notChecked.push(`Only the first ${max} real lists were read; anything after that was not looked up.`);
+  for (const [what, steps] of waiting) report.later.push(`${what.charAt(0).toUpperCase()}${what.slice(1)} (${plural(steps.length, "the step", "the steps")} ${quote(steps)} ${plural(steps.length, "uses", "use")} it).`);
 
   // The exact definitions Kai needs for what was found (not the whole build's).
   const sent = new Set<string>();
@@ -948,7 +1011,9 @@ export function handoverSummary(report: HandoverReport, final: boolean): string 
   const open = report.items.length;
   const base = `Checked all ${report.steps} steps${report.live ? " against your n8n" : " (your n8n was not asked)"}`;
   const did = report.changed.length + report.confirmed.length;
-  return `${base}: ${did ? `${did} ${plural(did, "value", "values")} confirmed or filled in. ` : ""}${open === 0 ? "Nothing is left for you." : `${open} ${plural(open, "thing is", "things are")} on your "You must do this" list.`}`;
+  // What the office makes itself when the workflow is saved (a data table the build declares) is said, so "nothing left" is not read as "all there".
+  const later = report.later.length ? ` The office makes ${report.later.length} ${plural(report.later.length, "thing", "things")} itself when you save the workflow to n8n.` : "";
+  return `${base}: ${did ? `${did} ${plural(did, "value", "values")} confirmed or filled in. ` : ""}${open === 0 ? "Nothing is left for you." : `${open} ${plural(open, "thing is", "things are")} on your "You must do this" list.`}${later}`;
 }
 
 /** The owner's list, as numbered plain-English steps. */
@@ -993,6 +1058,7 @@ export function renderHandoverMd(report: HandoverReport, access: { baseUrl: stri
     owner.length ? owner.map((o, i) => `${i + 1}. ${o}`).join("\n") : "_Nothing. Every value, login and name is filled in._",
     "",
     ...renderAddressesMd(report, access),
+    ...(report.later.length ? ["### The office does this when you save the workflow to n8n", ...report.later.map((c) => `- ${c}`), ""] : []),
     ...(report.changed.length ? ["### Filled in by the check", ...report.changed.map((c) => `- ${c}`), ""] : []),
     ...(report.confirmed.length ? ["### Confirmed in your real accounts", ...report.confirmed.slice(0, 40).map((c) => `- ${c}`), ...(report.confirmed.length > 40 ? [`- ... and ${report.confirmed.length - 40} more`] : []), ""] : []),
     ...(report.notChecked.length ? ["### Could not be checked", ...report.notChecked.map((c) => `- ${c}`), ""] : []),
@@ -1012,6 +1078,7 @@ export function renderOwnerListMd(report: HandoverReport, workflowName: string, 
     ...owner.map((o, i) => `${i + 1}. ${o}`),
     "",
     ...renderAddressesMd(report, access),
+    ...(report.later.length ? ["## The office does this when you save the workflow to n8n", ...report.later.map((c) => `- ${c}`), ""] : []),
     ...(report.notChecked.length ? ["## Could not be checked", ...report.notChecked.map((c) => `- ${c}`), ""] : []),
   ].join("\n");
 }

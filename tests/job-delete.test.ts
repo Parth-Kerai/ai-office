@@ -308,3 +308,62 @@ describe("Delete from the office AND n8n", () => {
     expect(getJob(db, job.id)).toBeDefined();
   });
 });
+
+describe("Delete: the job's data tables stay in n8n (the owner's rule of 2026-12-08: never delete a table)", () => {
+  const withTables = {
+    tables: [
+      { id: "tblMade000000001", name: "Sunrise Orders", declared: "Sunrise Orders", made: true, at: "2026-12-08T03:00:00.000Z" },
+      { id: "tblYours00000002", name: "Sunrise Settings", declared: "Sunrise Settings", made: false, at: "2026-12-08T03:00:00.000Z" },
+    ],
+    testTables: [{ id: "tblTest000000003", name: "[TEST] Sunrise Orders", of: "tblMade000000001", at: "2026-12-08T03:10:00.000Z" }],
+  } as Partial<JobFlowState>;
+  const stay = "These 3 data tables stay in your n8n, with their rows: “Sunrise Orders”, “Sunrise Settings”, “[TEST] Sunrise Orders”. The office never deletes a table.";
+
+  it("names them before anything is deleted, in both questions, and says how to remove one by hand", async () => {
+    const db = openDb(":memory:");
+    const { job } = doneJob(db, "Sunrise Cafe", { ...n8nState("w1"), ...withTables });
+    const n8n = fakeN8n({ w1: wf("Sunrise Cafe: enquiries") });
+    const p = await deletePreview(db, job.id, n8n.client);
+    expect(p.tables).toEqual(["Sunrise Orders", "Sunrise Settings", "[TEST] Sunrise Orders"]);
+    for (const question of [officeOnlyQuestion(p), n8nQuestion(p)]) {
+      expect(question).toContain(stay);
+      expect(question).toContain("To remove one: in n8n, left menu “Data tables”, open its menu and choose “Delete”.");
+    }
+    // Without n8n the tables are named all the same: they are on the job's own record.
+    expect((await deletePreview(db, job.id, null)).tables).toEqual(p.tables);
+    // A job without tables says nothing about them.
+    const plain = await deletePreview(db, doneJob(db, "Plain Cafe").job.id, null);
+    expect(plain.tables).toBeUndefined();
+    expect(officeOnlyQuestion(plain)).not.toContain("data table");
+    // Looking sent nothing to n8n about a table.
+    expect(n8n.calls.filter((c) => c.includes("data-tables"))).toEqual([]);
+  });
+
+  it("deletes the job from the office and n8n without one call about a table, and writes down which tables are left", async () => {
+    const db = openDb(":memory:");
+    const { job } = doneJob(db, "Sunrise Cafe", { ...n8nState("w1"), ...testCopy("t1"), ...withTables });
+    const n8n = fakeN8n({ w1: wf("Sunrise Cafe: enquiries"), t1: wf("[TEST] Sunrise Cafe: enquiries") });
+    const r = await deleteJob(db, job.id, { mode: "office_and_n8n", workflows: ["w1", "t1"], switchedOn: [] }, n8n.client);
+    expect(r.tables).toEqual(["Sunrise Orders", "Sunrise Settings", "[TEST] Sunrise Orders"]);
+    expect(deletedMessage(r)).toContain(stay);
+    // Only the two workflows were touched: the real one archived, the [TEST] copy deleted. Nothing about a table.
+    expect(n8n.changes()).toEqual(["DELETE /workflows/t1", "POST /workflows/w1/archive"]);
+    expect(n8n.calls.filter((c) => c.includes("data-tables"))).toEqual([]);
+    const record = JSON.parse(fs.readFileSync(path.join(r.backupDir, "deleted.json"), "utf8"));
+    expect(record.dataTablesLeftInN8n).toEqual([
+      { id: "tblMade000000001", name: "Sunrise Orders", what: "made by the office for this job" },
+      { id: "tblYours00000002", name: "Sunrise Settings", what: "your own table, used by this job" },
+      { id: "tblTest000000003", name: "[TEST] Sunrise Orders", what: "a [TEST] table the office made for this job's test copies" },
+    ]);
+    expect(fs.readFileSync(path.join(r.backupDir, "HOW-TO-BRING-IT-BACK.txt"), "utf8")).toContain("which data tables of the job stay in n8n (the office never deletes a table)");
+  });
+
+  it("the office-only delete says the same, and the delete code has no way to reach a table", async () => {
+    const db = openDb(":memory:");
+    const { job } = doneJob(db, "Sunrise Cafe", withTables);
+    const r = await deleteJob(db, job.id, { mode: "office" }, null);
+    expect(deletedMessage(r)).toContain(stay);
+    const code = fs.readFileSync(path.join(process.cwd(), "lib/job-delete.ts"), "utf8");
+    expect(code).not.toMatch(/DataTable|data-tables|setUpTables|clearTestTable/);
+  });
+});

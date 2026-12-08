@@ -137,6 +137,36 @@ function refineWorkflow(wf: z.infer<typeof WorkflowJsonSchema> | null, path: str
   }
 }
 
+/** What a cell of a data table's first row may hold. */
+const TableCellSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+
+/** The columns n8n gives every data table itself: a build never declares or writes them. */
+const TABLE_SYSTEM_COLUMNS = ["id", "createdat", "updatedat"];
+
+/**
+ * One of n8n's own data tables that the workflow uses (the owner's rule of
+ * 2026-12-08). Kai declares it; the office makes it in the owner's n8n when
+ * the workflow is saved there, if it does not exist yet (lib/handover/setup.ts).
+ */
+export const DataTableSchema = z.object({
+  name: str().max(100).describe("The table's exact name: the same text, capitals and spaces in every Data Table step that uses it."),
+  columns: z
+    .array(
+      z.object({
+        name: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, "A column name starts with a letter and has only letters, numbers and _ (no spaces).").max(63).describe("The exact column name, with the capitals every step writes."),
+        type: z.enum(["string", "number", "boolean", "date"]),
+      }),
+    )
+    .min(1)
+    .describe("Every column the workflow reads or writes. Not id, createdAt or updatedAt: n8n makes those itself."),
+  firstRows: z
+    .array(z.record(z.string(), TableCellSchema))
+    .max(50)
+    .default([])
+    .describe("Rows the table must hold before the workflow's first run (a settings row, a starting counter): column name to value. Usually empty. Never a real person's data."),
+});
+export type DataTableSpec = z.infer<typeof DataTableSchema>;
+
 export const BuildSchema = z
   .object({
     summary,
@@ -160,10 +190,34 @@ export const BuildSchema = z
       )
       .default([])
       .describe('Only when the workflow itself checks a secret the caller sends (a token in a webhook address). Write the secret as the exact text REPLACE_WITH_GENERATED_SECRET wherever the workflow compares it; the office makes the real value. One entry per webhook that expects it.'),
+    dataTables: z
+      .array(DataTableSchema)
+      .max(20)
+      .default([])
+      .describe("Only when the workflow uses n8n's own data tables (Data Table steps): every table it uses, with its exact columns. The office makes a table that does not exist yet when the workflow is saved to n8n, and fills its ID into every step that names it. Empty when the workflow uses no data table."),
   })
   .superRefine((b, ctx) => {
     refineWorkflow(b.workflow, "workflow", ctx, true);
     refineWorkflow(b.errorWorkflow, "errorWorkflow", ctx, false);
+    const seen = new Set<string>();
+    b.dataTables.forEach((t, i) => {
+      const key = t.name.toLowerCase();
+      if (seen.has(key)) ctx.addIssue({ code: "custom", path: ["dataTables", i, "name"], message: `The table "${t.name}" is declared twice. Declare each table once.` });
+      seen.add(key);
+      // "[TEST]" is how the office names the tables of its own test copies.
+      if (/^\[test\]/i.test(t.name)) ctx.addIssue({ code: "custom", path: ["dataTables", i, "name"], message: 'A table name must not start with "[TEST]": the office uses that for its own test tables.' });
+      const columns = new Set<string>();
+      t.columns.forEach((c, k) => {
+        const name = c.name.toLowerCase();
+        if (TABLE_SYSTEM_COLUMNS.includes(name)) ctx.addIssue({ code: "custom", path: ["dataTables", i, "columns", k, "name"], message: `Do not declare the column "${c.name}": n8n makes id, createdAt and updatedAt itself.` });
+        if (columns.has(name)) ctx.addIssue({ code: "custom", path: ["dataTables", i, "columns", k, "name"], message: `The column "${c.name}" is declared twice in the table "${t.name}" (names that differ only in capitals count as the same).` });
+        columns.add(name);
+      });
+      t.firstRows.forEach((row, r) => {
+        const unknown = Object.keys(row).filter((k) => !t.columns.some((c) => c.name === k));
+        if (unknown.length) ctx.addIssue({ code: "custom", path: ["dataTables", i, "firstRows", r], message: `A first row of the table "${t.name}" names ${unknown.map((u) => `"${u}"`).join(", ")}, which ${unknown.length === 1 ? "is not one of its columns" : "are not columns of it"}. Use the exact column names.` });
+      });
+    });
   });
 export type Build = z.infer<typeof BuildSchema>;
 

@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import type { OfficeEvent } from "../agents/runner";
 import { loadJobFiles } from "../agents/team";
 import { addEvent, getFlow, insertRun, setFlow, updateRun, type DB, type JobFlowState } from "../db";
+import { standInValue } from "../hana/audit";
 import { addLessonOnce, ready } from "../hana/store";
 import { n8nBaseUrl } from "../key-checks";
 import { lacksDoc, saveFetchedDoc } from "../knowledge";
@@ -15,7 +16,7 @@ import {
   type HandoverReport, type HandoverTools, type OwnLists, type SavedLogin,
 } from "./check";
 import { cutDefinition, hasDefinition, variantKey, variantOfPlanStep } from "./definition";
-import { tableLists } from "./tables";
+import { DATA_TABLE, tableLists, tableReader, type DeclaredTable, type TableJob, type TableSource } from "./tables";
 
 /**
  * Kai's check of every step, as the build step of the pipeline and the
@@ -44,39 +45,66 @@ export function handoverTools(): HandoverTools | null {
   }
 }
 
+let tableSource: TableSource | null | undefined;
+
+/** Tests give a stand-in for n8n's data tables (or null for "cannot be read"); undefined puts .env back in charge. */
+export function useTableSource(source: TableSource | null | undefined): void {
+  tableSource = source;
+}
+
 /**
- * The lists n8n keeps itself (its data tables), read with the API key from
- * .env: lib/handover/tables.ts. Undefined when the key is not set, and under
- * tests, which give their own stand-in.
+ * Where n8n's own data tables are read from: the n8n client with the API key
+ * from .env (lib/handover/tables.ts uses its reads only). Null when the key
+ * is not set, and under tests that gave no stand-in.
  */
-function ownListsFromEnv(): OwnLists | undefined {
-  if (process.env.VITEST) return undefined;
+export function sourceOfTables(): TableSource | null {
+  if (tableSource !== undefined) return tableSource;
+  if (process.env.VITEST) return null;
   try {
-    return tableLists(n8nFromEnv());
+    return n8nFromEnv();
   } catch {
-    return undefined;
+    return null;
   }
 }
 
-/** The same line to n8n, with the lists n8n keeps itself added when the line has none. A fresh read of n8n per call. */
-export function withOwnLists(tools: HandoverTools | null): HandoverTools | null {
-  if (!tools || tools.ownLists) return tools;
-  const own = ownListsFromEnv();
-  return own ? { ...tools, ownLists: own } : tools;
+/**
+ * The same line to n8n, with the lists n8n keeps itself. Without `job` they
+ * are added when the line has none (a look at a workflow as it is). With
+ * `job` they are read for that job: its declared tables and its record. A
+ * fresh read of n8n per call.
+ */
+export function withOwnLists(tools: HandoverTools | null, job?: TableJob): HandoverTools | null {
+  if (!tools || (tools.ownLists && !job)) return tools;
+  const source = sourceOfTables();
+  return source ? { ...tools, ownLists: tableLists(source, job) } : tools;
 }
 
 /**
  * What is this job's own in n8n, for the check: every workflow on the job's
  * record (the same places lib/job-delete.ts reads; a test keeps the two the
- * same). A thing n8n keeps itself that any other workflow uses is never
- * filled into this job's build.
+ * same) and the data tables on its record. A thing n8n keeps itself that any
+ * other workflow uses is never filled into this job's build.
  */
 export function ownedBy(flow: JobFlowState): { workflows: string[]; things: string[] } {
   const ids = [
     flow.n8n?.workflowId, flow.n8n?.errorWorkflowId, flow.finish?.created ? flow.finish.workflowId : null, flow.testRun?.workflowId,
     ...(flow.earlierPushes ?? []).flatMap((p) => [p.workflowId, p.errorWorkflowId]),
   ];
-  return { workflows: [...new Set(ids.filter((id): id is string => typeof id === "string" && id !== ""))], things: [] };
+  return { workflows: [...new Set(ids.filter((id): id is string => typeof id === "string" && id !== ""))], things: (flow.tables ?? []).map((t) => t.id) };
+}
+
+/**
+ * What the reader of n8n's data tables must know about a job: the tables its
+ * build declares, the tables on its record, its own workflows, and the
+ * tables on the record of every other job (those are never used for this one).
+ */
+export function tableJob(db: DB, jobId: string, build: { dataTables?: DeclaredTable[] } | null | undefined): TableJob {
+  const flow = getFlow(db, jobId);
+  const elsewhere: TableJob["elsewhere"] = [];
+  for (const row of db.prepare("SELECT id, title FROM jobs WHERE id != ?").all(jobId) as Array<{ id: string; title: string }>) {
+    for (const t of getFlow(db, row.id).tables ?? []) elsewhere.push({ id: t.id, job: row.title });
+  }
+  return { declared: build?.dataTables ?? [], record: flow.tables ?? [], tag: jobId.slice(0, 4), workflows: ownedBy(flow).workflows, elsewhere };
 }
 
 // ---------- what Kai is told before he builds ----------
@@ -84,6 +112,11 @@ export function ownedBy(flow: JobFlowState): { workflows: string[]; things: stri
 export interface KaiFacts {
   /** The owner's real saved logins (id, name, type). Null when n8n could not be asked. */
   logins: SavedLogin[] | null;
+  /**
+   * n8n's own data tables a build of this job may use: the job's own, and those no other workflow or job uses.
+   * Names and columns only. Left out when the plan uses no data table, or n8n's tables could not be read.
+   */
+  tables?: Array<{ name: string; columns: Array<{ name: string; type: string }> }>;
 }
 
 /**
@@ -91,13 +124,25 @@ export interface KaiFacts {
  * definition of every planned kind of step the office has no definition for
  * yet (kept in knowledge/node-types/fetched for his input). Never fails.
  */
-export async function gatherKaiFacts(architecture: Architecture | null, tools: HandoverTools | null = handoverTools()): Promise<KaiFacts> {
+export async function gatherKaiFacts(
+  architecture: Architecture | null,
+  tools: HandoverTools | null = handoverTools(),
+  /** The job, when Kai should be told which of n8n's data tables he may use. */
+  job?: { db: DB; jobId: string },
+): Promise<KaiFacts> {
   if (!tools) return { logins: null };
   let logins: SavedLogin[] | null = null;
   try {
     logins = await tools.listCredentials();
   } catch {
     return { logins: null };
+  }
+  // Only for a plan that keeps something in n8n's own tables: which ones exist that this job may use.
+  let tables: KaiFacts["tables"];
+  const source = job && architecture?.steps.some((s) => s.nodeType === DATA_TABLE) ? sourceOfTables() : null;
+  if (job && source) {
+    const usable = await tableReader(source, tableJob(job.db, job.jobId, null)).usable();
+    if (usable) tables = usable.map((t) => ({ name: t.name, columns: t.columns }));
   }
   if (override === undefined && architecture) {
     const planned = [...new Map(architecture.steps.map(variantOfPlanStep).map((v) => [variantKey(v), v])).values()];
@@ -114,7 +159,7 @@ export async function gatherKaiFacts(architecture: Architecture | null, tools: H
       }),
     );
   }
-  return { logins };
+  return { logins, ...(tables ? { tables } : {}) };
 }
 
 // ---------- one check ----------
@@ -156,7 +201,7 @@ export async function checkEveryStep(db: DB, jobId: string, publish: (e: OfficeE
   const keep = override === undefined;
   let report: HandoverReport;
   try {
-    report = await checkHandover(build, withOwnLists(tools), {
+    report = await checkHandover(build, withOwnLists(tools, tableJob(db, jobId, build)), {
       secret,
       owns: ownedBy(getFlow(db, jobId)),
       onDefinition: (v, text) => {
@@ -171,7 +216,35 @@ export async function checkEveryStep(db: DB, jobId: string, publish: (e: OfficeE
     report = await checkHandover(build, null, { secret });
     report.notChecked.unshift(`The check against your n8n stopped early (${err instanceof Error ? err.message.slice(0, 200) : "error"}), so only the build itself was checked.`);
   }
+  report.items.push(...firstRowFindings(build.dataTables ?? [], secret));
   return { report, runId };
+}
+
+/**
+ * A stand-in left in a first row of a declared table: a value nobody told
+ * the office. The table is still made; the owner types the value into the
+ * cell. The office's own secret is not one: it is filled in when the table is made.
+ */
+export function firstRowFindings(tables: DeclaredTable[], secret: string | undefined): HandoverReport["items"] {
+  const items: HandoverReport["items"] = [];
+  for (const t of tables) {
+    (t.firstRows ?? []).forEach((row, r) => {
+      for (const [column, value] of Object.entries(row)) {
+        if (typeof value !== "string") continue;
+        const found = standInValue(secret ? value.split(GENERATED_SECRET_STANDIN).join("x") : value);
+        if (!found) continue;
+        items.push({
+          kind: "unfilled", workflow: "main", steps: [],
+          problem: `A first row of the data table "${t.name}" still holds the stand-in "${found}" (column "${column}").`,
+          kai: null,
+          owner:
+            `The data table "${t.name}": row ${r + 1} holds the stand-in "${found}" in the column "${column}". The office was not told this value and cannot look it up. ` +
+            `In n8n: left menu "Data tables", open the table (after the workflow was saved to n8n), and type the real value into that cell.`,
+        });
+      }
+    });
+  }
+  return items;
 }
 
 /**
@@ -200,7 +273,7 @@ export function closeCheck(db: DB, jobId: string, runId: string, report: Handove
     const flow = getFlow(db, jobId);
     flow.handover = {
       pending: false, passes: flow.handover?.passes ?? 0, checkedAt: report.checkedAt, live: report.live, steps: report.steps,
-      owner: ownerList(report), changed: report.changed, confirmed: report.confirmed.length, notChecked: report.notChecked,
+      owner: ownerList(report), changed: report.changed, confirmed: report.confirmed.length, notChecked: report.notChecked, later: report.later,
       addresses: report.addresses.map((a) => ({ step: a.step, method: a.method, url: webhookUrl(a, access.baseUrl, access.secret), secret: a.secret })),
     };
     setFlow(db, jobId, flow);

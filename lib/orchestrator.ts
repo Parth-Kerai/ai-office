@@ -196,7 +196,7 @@ export async function runPipeline(db: DB, jobId: string, streamer: ModelStreamer
         const round = flow.qaLoops + 1;
         if (!flow.rosaPending && !flow.handover?.pending) {
           // Kai is told the owner's real saved logins, and gets the exact definition of every planned kind of step.
-          const facts = await gatherKaiFacts(files.architecture);
+          const facts = await gatherKaiFacts(files.architecture, undefined, { db, jobId });
           const k = await run("kai", round === 1 ? "Building the workflow" : `Fixing the workflow (round ${round})`, (d) => FINALIZE.kai(loadJobFiles(db, jobId), d), { qaRound: round, facts });
           if (!settle(db, jobId, "kai", k)) { stopNote = "Stopped at build."; break; }
           patchFlow(db, jobId, (f) => { f.handover = { ...(f.handover ?? {}), pending: true, passes: 0 }; });
@@ -208,7 +208,7 @@ export async function runPipeline(db: DB, jobId: string, streamer: ModelStreamer
           const { report, runId } = await checkEveryStep(db, jobId, pub);
           if (itemsForKai(report).length > 0 && passes < MAX_HANDOVER_PASSES) {
             closeCheck(db, jobId, runId, report, false, pub);
-            const facts = await gatherKaiFacts(files.architecture);
+            const facts = await gatherKaiFacts(files.architecture, undefined, { db, jobId });
             const k = await run("kai", `Filling in what the check found (pass ${passes + 1})`, (d) => FINALIZE.kai(loadJobFiles(db, jobId), d), { handover: report, facts });
             if (!settle(db, jobId, "kai", k)) { stopNote = "Stopped at build."; break; }
             patchFlow(db, jobId, (f) => { f.handover = { ...(f.handover ?? {}), pending: true, passes: passes + 1 }; });

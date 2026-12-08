@@ -86,7 +86,17 @@ describe("n8n client", () => {
     const source = readFileSync(path.join(process.cwd(), "lib/n8n-client.ts"), "utf8");
     expect([...source.matchAll(/request<[^>]+>\("(POST|PUT|DELETE|PATCH)", ["`]([^"`]*)["`]/g)].map((m) => `${m[1]} ${m[2]}`)).toEqual([
       "POST /workflows", "DELETE /workflows/${encodeURIComponent(id)}", "POST /workflows/${encodeURIComponent(id)}/archive", "PUT /workflows/${encodeURIComponent(id)}", "PUT /workflows/${encodeURIComponent(id)}",
+      // The owner's yes of 2026-12-08 ("Create a data table with its first rows. Never change, rename or delete a table, a column or an existing row."):
+      "POST /data-tables", "POST /data-tables/${encodeURIComponent(id)}/rows",
     ]);
+    // Everything the client can do with a data table, by name: two reads, and making a new one.
+    expect(Object.keys(c).filter((k) => /table|row|column/i.test(k)).sort()).toEqual(["createDataTable", "dataTableUsers", "listDataTables"]);
+    // No changing call is written in a way the list above could miss (the list reads `request<Type>("METHOD", "address"`).
+    expect(source.match(/"(POST|PUT|DELETE|PATCH)", ["`]/g)?.length).toBe(7);
+    // Nothing changes, renames or deletes a table, a column or a row that exists ("Never delete a table yourself").
+    expect(source).not.toMatch(/"(PUT|PATCH|DELETE)", ["`]\/data-tables/);
+    expect(source).not.toMatch(/\/columns|rows\/(upsert|update|delete|clear)/);
+    expect(source).not.toMatch(/"PATCH"/);
   });
 
   it("archiveWorkflow archives only the workflow the owner was shown, never deletes, and has one caller: the job delete", async () => {

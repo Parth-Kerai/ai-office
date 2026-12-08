@@ -447,11 +447,25 @@ export interface JobFlowState {
     /** The owner's "You must do this" list: one plain-English step each. */
     owner?: string[];
     changed?: string[]; confirmed?: number; notChecked?: string[];
+    /** What the office makes itself when the workflow is saved to n8n (a data table that does not exist yet). */
+    later?: string[];
     /** The job's webhooks: the full address to paste into the calling app (with the job's secret when it travels in the address). */
     addresses?: Array<{ step: string; method: string; url: string; secret: { sentAs: "query" | "header"; name: string } | null }>;
   };
   /** A random secret the office made for this job's webhook (Kai never invents one). Made once; a rebuild keeps it. */
   webhookSecret?: string;
+  /**
+   * n8n's own data tables of this job (lib/handover/setup.ts): for each table the build declares, the table in n8n
+   * that stands for it. `made`: the office made it for this job; otherwise it was the owner's and no workflow used it.
+   * The office never changes or deletes one.
+   */
+  tables?: Array<{ id: string; name: string; declared: string; made: boolean; at: string }>;
+  /**
+   * Every "[TEST]" data table the office made for this job's test copies (the owner's rule of 2026-12-08: "keep a
+   * list of every [TEST] table the office creates, and show it in the job's report so I can delete old ones by
+   * hand. Never delete a table yourself."). `of`: the declared table it stands in for. Entries are never taken off.
+   */
+  testTables?: Array<{ id: string; name: string; of: string; at: string }>;
   /** Set after "Push to my n8n". The workflows are always created inactive. */
   n8n?: {
     workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string;

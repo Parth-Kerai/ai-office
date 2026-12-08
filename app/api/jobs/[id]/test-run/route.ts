@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { getDb, getJob } from "@/lib/db";
+import { prepareSave } from "@/lib/handover/save";
 import { forbidden, isSameOrigin } from "@/lib/http";
 import { n8nFromEnv } from "@/lib/n8n-client";
 import { N8nError, TestRunError, createTestCopy, ownerTestEmail, runTest } from "@/lib/n8n-jobs";
+import { publish } from "@/lib/orchestrator";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +32,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   try {
     const email = ownerTestEmail();
     const client = n8nFromEnv();
-    if (body.data.action === "create") return Response.json({ testRun: await createTestCopy(db, id, client, email) });
+    if (body.data.action === "create") {
+      // As before any save to n8n: the tables the build declares are made, and everything that can be filled in is filled in.
+      const prepared = await prepareSave(db, id, client, (e) => publish(id, e));
+      return Response.json({ testRun: await createTestCopy(db, id, client, email), prepared });
+    }
     return Response.json({ result: await runTest(db, id, client, email, body.data.test) });
   } catch (err) {
     if (err instanceof TestRunError) return Response.json({ error: err.message }, { status: 409 });
