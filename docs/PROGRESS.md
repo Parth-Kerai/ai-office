@@ -989,6 +989,26 @@ The owner: "all self-fix work is done and reviewed. Merge into main, asking me b
 - The first push failed once ("Invalid username or token": an old saved sign-in); the second asked the owner to sign in and went through.
 - Rule from now on (`CLAUDE.md`): push only when the owner asks. How to push is in `README.md` ("The code on GitHub").
 
+## After the merge: the owner's requests of 2026-12-08
+Since the merge the owner has used the office by themselves; no code changed between 2026-11-15 and 2026-12-08. On 2026-12-08 the owner asked for the two things below. Nothing paid was run and n8n was not contacted for either.
+
+### The Timesheet job was finished by hand in n8n: do not change it
+- **The job**: "Photo timesheet to weekly Word timesheet email (TEST)" (job cd44369b), made by the owner on 2026-11-16. What the office has on record: done; pushed to n8n that day (workflow `v69BnXkjCWcvyNx8`, error workflow `T5JuAhm7gmxMCjJC`); a [TEST] copy for testing by hand (`cKdGosy0b8Olnmai`, three hand tests passed); 16 items on Kai's "You must do this" list; "Test and fix" never run.
+- **From the owner (2026-12-08)**: the "You must do this" items were fixed by hand in n8n on 2026-11-16: the tables, the Doc, the logins, the webhooks switched on, and published. The live [TEST] Timesheet app works.
+- **The owner's rule: do not change it.** It is the owner's own live workflow now, as BrightPath is.
+- **What follows from the rule** (Claude Code's reading, not the owner's words): for this job nothing is pushed, tested, changed or removed in n8n without asking the owner first. That covers all three workflows above and every button that writes to n8n: "Push again", "Upload [TEST] copy / Replace", "Test and fix", "Fix or change this job", "Apply anyway", Delete "from the office AND n8n", and an approved fix by Hana.
+- **A caution, read from the code**: the office treats `cKdGosy0b8Olnmai` as its own throwaway test copy. Three buttons replace or remove a job's test copy: "Upload [TEST] copy / Replace", "Test and fix", and Delete "from the office AND n8n". They only ever delete a workflow whose name starts with [TEST] and that is switched off (`deleteTestWorkflow`). So if the live app is that copy, it is safe from them only while it stays switched on: switched off, any of the three would delete it. Told to the owner, with two ways to close the gap (a name in n8n that does not start with [TEST], or taking the copy off the job's record); neither was done, because neither was asked.
+- The office still shows the 16 items, because it cannot know what was done by hand: they are done. The job's files (`workflow.json`, the guides, `you-must-do-this.md`) describe the build as Kai made it, not the workflow as the owner finished it.
+- **Not checked**: n8n was not read for this note (the owner: "nothing in n8n"), so which of the three workflows is the live one is not known here.
+
+### The empty "New job" of 6 December was deleted
+- The owner's words: "Delete the empty "New job" from 6 Dec (back up first). Nothing else."
+- **What it was** (job 8b5e9a6a, client "New client"): a job that never got past Maya: one message from the owner, one answer, US$0.01; no folder, no workflow in n8n, nothing of Hana's pointing at it.
+- **How**: the office's own Delete only takes finished jobs, so it was removed by a one-off script that follows the office's "from the office only" delete: a checked backup first, then the job's row and its placeholder client "New client" (it had no other job) in one step that undoes itself if anything is unexpected. The job's 2 messages, 1 run and 1 cost line went with it.
+- **The backup**: `backups\deleted-jobs\2026-12-08T02-18-53-new-client-8b5e9a6a\` (the whole database as it was just before, made and checked with the office's own `backupDatabase`; `deleted.json`; how to bring it back).
+- **Checked**: before the delete, that the copy holds the job and its rows. After it: only those rows are gone (jobs 6 to 5, clients 6 to 5, messages 60 to 58, runs 88 to 87, cost lines 86 to 85); Hana's tables, the log and the "Can't do yet" list have the same number of rows as before; the database passes its check and no row points at something missing. The app was not running during the delete.
+- No code was changed: an unfinished job still cannot be deleted from inside the office.
+
 ## Can't do yet
 <!-- cant-do-yet:start -->
 _The office keeps this list itself. Each time "Test and fix" meets something it cannot handle, it is counted here; something new is added with a suggested upgrade. Do not edit between the two markers: the office rewrites this part. To see it fresh: `npm run cant-do`._
