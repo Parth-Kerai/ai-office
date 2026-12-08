@@ -351,7 +351,8 @@ export async function investigateStep(
     workflow: { name: "one step", nodes: [{ ...kind.node, disabled: false }], connections: {}, settings: {} },
   } as unknown as Build;
   try {
-    const report = await checkHandover(one, tools, { maxLookups: opts.maxLookups ?? 12, onDefinition: (_v, text) => { inv.definition = text.slice(0, 7_000); } });
+    // "not judged": this looks at one step of a workflow that is already in n8n. Which workflow uses a thing n8n keeps is not its question.
+    const report = await checkHandover(one, tools, { maxLookups: opts.maxLookups ?? 12, owns: "not judged", onDefinition: (_v, text) => { inv.definition = text.slice(0, 7_000); } });
     inv.live = report.live;
     const login = Object.values(node.credentials ?? {})[0]?.name;
     const kinds = new Set(report.items.map((i) => i.kind));

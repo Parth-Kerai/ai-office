@@ -4,7 +4,7 @@ import { FINALIZE, SPECS, buildInput, loadJobFiles, type InputExtra } from "../a
 import { addEvent, closeStaleRuns, getFlow, getJob, insertRun, setFlow, type DB, type JobFlowState } from "../db";
 import { MAX_HANDOVER_PASSES, itemsForKai, ownerList, withSecret, type HandoverTools } from "../handover/check";
 import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, variantOfNode } from "../handover/definition";
-import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools } from "../handover/run";
+import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools, withOwnLists } from "../handover/run";
 import { addLessonOnce, lessonsFor, relatedLessons, ready, type LessonRow } from "../hana/store";
 import { loadCatalog } from "../knowledge";
 import { kindsOfNotChecked, noteCantDo, noteNew, syncCantDoFile, type CantDoKind } from "../cant-do";
@@ -367,7 +367,8 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
   const release = holdJob(jobId);
   if (!release) throw new SelfFixError("The team is still working on this job.");
 
-  const tools = deps.tools === undefined ? handoverTools() : deps.tools;
+  // With n8n's own lists (its data tables) added, so the check and the investigation can read them too.
+  const tools = withOwnLists(deps.tools === undefined ? handoverTools() : deps.tools);
   const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const limit = deps.limitUsd ?? loopLimit(getFlow(db, jobId));
   const sheet = deps.sheet ?? undefined;

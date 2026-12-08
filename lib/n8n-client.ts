@@ -22,6 +22,11 @@ import { cleanValue, n8nBaseUrl } from "./key-checks";
  * deletes it for good. Its one caller is lib/job-delete.ts ("Delete from the
  * office AND n8n"): only workflows on the deleted job's own record, only
  * after the owner saw the exact list.
+ *
+ * Data tables (the owner's yes of 2026-12-08): `listDataTables` and
+ * `dataTableUsers` read a table's name, its columns and what uses it.
+ * NEVER a row: there is no function here that reads rows, and none may be
+ * added.
  */
 
 export class N8nError extends Error {
@@ -94,6 +99,20 @@ export interface N8nCredential {
   id: string;
   name: string;
   type: string;
+}
+
+/** One of n8n's own data tables: its name and its columns. The office never reads a row. */
+export interface N8nDataTable {
+  id: string;
+  name: string;
+  columns: Array<{ name: string; type: string }>;
+  createdAt?: string;
+}
+
+/** Who uses a data table, by n8n's own answer. `hidden`: users this API key is not allowed to see. */
+export interface N8nTableUsers {
+  users: Array<{ id: string; name: string; type: string }>;
+  hidden: number;
 }
 
 export interface N8nExecution {
@@ -329,6 +348,50 @@ export function createN8nClient(o: N8nClientOptions) {
     getExecution(id: string) {
       return request<N8nExecution>("GET", `/executions/${encodeURIComponent(id)}`, { query: { includeData: "true" } });
     },
+
+    /** n8n's own data tables: id, name and columns. Read-only, and never a row. */
+    async listDataTables(): Promise<N8nDataTable[]> {
+      const out: N8nDataTable[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page++) {
+        const res = await request<{ data: Array<Record<string, unknown>>; nextCursor?: string | null }>("GET", "/data-tables", { query: { limit: 100, cursor } });
+        for (const t of res.data ?? []) out.push(tableOf(t));
+        if (!res.nextCursor) break;
+        cursor = res.nextCursor;
+      }
+      return out;
+    },
+
+    /**
+     * The workflows (and anything else) that use a data table, as n8n itself
+     * lists them. n8n also names archived workflows here and does not say
+     * whether one is switched on. Read-only.
+     */
+    async dataTableUsers(id: string): Promise<N8nTableUsers> {
+      const users: N8nTableUsers["users"] = [];
+      let hidden = 0;
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page++) {
+        const res = await request<{ data?: Array<Record<string, unknown>>; nextCursor?: string | null; inaccessibleCount?: number }>(
+          "GET", `/data-tables/${encodeURIComponent(id)}/dependencies`, { query: { limit: 100, cursor } },
+        );
+        for (const d of res.data ?? []) users.push({ id: String(d.id ?? ""), name: String(d.name ?? ""), type: String(d.type ?? "") });
+        hidden = Math.max(hidden, Number(res.inaccessibleCount ?? 0) || 0);
+        if (!res.nextCursor) break;
+        cursor = res.nextCursor;
+      }
+      return { users, hidden };
+    },
+  };
+}
+
+/** A data table as the office keeps it: nothing but its id, name and columns. */
+function tableOf(t: Record<string, unknown>): N8nDataTable {
+  const columns = Array.isArray(t.columns) ? (t.columns as Array<Record<string, unknown>>) : [];
+  return {
+    id: String(t.id ?? ""), name: String(t.name ?? ""),
+    columns: [...columns].sort((a, b) => Number(a.index ?? 0) - Number(b.index ?? 0)).map((c) => ({ name: String(c.name ?? ""), type: String(c.type ?? "string") })),
+    ...(typeof t.createdAt === "string" ? { createdAt: t.createdAt } : {}),
   };
 }
 

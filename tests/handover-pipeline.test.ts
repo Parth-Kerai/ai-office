@@ -225,7 +225,8 @@ describe("what Kai is told before he builds", () => {
   it("only ever reads from n8n: the check uses four of the office's six allowed tools, none of which changes anything", () => {
     const used = ["list_credentials", "get_node_types", "validate_node_config", "explore_node_resources"];
     expect(used.every((t) => (MCP_TOOLS as readonly string[]).includes(t))).toBe(true);
-    const source = fs.readFileSync(path.join(process.cwd(), "lib/handover/check.ts"), "utf8") + fs.readFileSync(path.join(process.cwd(), "lib/handover/run.ts"), "utf8");
+    // lib/handover/tables.ts (n8n's own data tables, 2026-12-08) reads through the public API: names, columns and who uses a table.
+    const source = ["check", "run", "tables"].map((f) => fs.readFileSync(path.join(process.cwd(), `lib/handover/${f}.ts`), "utf8")).join("\n");
     expect(source).not.toMatch(/execute_workflow|startTestRun|updateWorkflow|createWorkflow|deleteTestWorkflow|callTool/);
   });
 });

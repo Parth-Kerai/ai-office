@@ -1,19 +1,21 @@
-import { randomBytes } from "node:crypto";
+import { randomInt } from "node:crypto";
 import type { OfficeEvent } from "../agents/runner";
 import { loadJobFiles } from "../agents/team";
-import { addEvent, getFlow, insertRun, setFlow, updateRun, type DB } from "../db";
+import { addEvent, getFlow, insertRun, setFlow, updateRun, type DB, type JobFlowState } from "../db";
 import { addLessonOnce, ready } from "../hana/store";
 import { n8nBaseUrl } from "../key-checks";
 import { lacksDoc, saveFetchedDoc } from "../knowledge";
+import { n8nFromEnv } from "../n8n-client";
 import { mcpFromEnv, mcpTokenSet } from "../n8n-mcp";
 import { writeJobFile } from "../project-files";
 import { renderBuildMd } from "../render";
 import type { Architecture } from "../schemas/team";
 import {
   GENERATED_SECRET_STANDIN, checkHandover, handoverSummary, itemsForKai, ownerList, renderHandoverMd, renderOwnerListMd, webhookUrl, withSecret,
-  type HandoverReport, type HandoverTools, type SavedLogin,
+  type HandoverReport, type HandoverTools, type OwnLists, type SavedLogin,
 } from "./check";
 import { cutDefinition, hasDefinition, variantKey, variantOfPlanStep } from "./definition";
+import { tableLists } from "./tables";
 
 /**
  * Kai's check of every step, as the build step of the pipeline and the
@@ -36,10 +38,45 @@ export function handoverTools(): HandoverTools | null {
   if (override !== undefined) return override;
   if (!mcpTokenSet()) return null;
   try {
-    return mcpFromEnv();
+    return withOwnLists(mcpFromEnv());
   } catch {
     return null;
   }
+}
+
+/**
+ * The lists n8n keeps itself (its data tables), read with the API key from
+ * .env: lib/handover/tables.ts. Undefined when the key is not set, and under
+ * tests, which give their own stand-in.
+ */
+function ownListsFromEnv(): OwnLists | undefined {
+  if (process.env.VITEST) return undefined;
+  try {
+    return tableLists(n8nFromEnv());
+  } catch {
+    return undefined;
+  }
+}
+
+/** The same line to n8n, with the lists n8n keeps itself added when the line has none. A fresh read of n8n per call. */
+export function withOwnLists(tools: HandoverTools | null): HandoverTools | null {
+  if (!tools || tools.ownLists) return tools;
+  const own = ownListsFromEnv();
+  return own ? { ...tools, ownLists: own } : tools;
+}
+
+/**
+ * What is this job's own in n8n, for the check: every workflow on the job's
+ * record (the same places lib/job-delete.ts reads; a test keeps the two the
+ * same). A thing n8n keeps itself that any other workflow uses is never
+ * filled into this job's build.
+ */
+export function ownedBy(flow: JobFlowState): { workflows: string[]; things: string[] } {
+  const ids = [
+    flow.n8n?.workflowId, flow.n8n?.errorWorkflowId, flow.finish?.created ? flow.finish.workflowId : null, flow.testRun?.workflowId,
+    ...(flow.earlierPushes ?? []).flatMap((p) => [p.workflowId, p.errorWorkflowId]),
+  ];
+  return { workflows: [...new Set(ids.filter((id): id is string => typeof id === "string" && id !== ""))], things: [] };
 }
 
 // ---------- what Kai is told before he builds ----------
@@ -91,9 +128,23 @@ export function jobSecret(db: DB, jobId: string, build: unknown): string | null 
   const flow = getFlow(db, jobId);
   if (flow.webhookSecret) return flow.webhookSecret;
   if (!JSON.stringify(build ?? "").includes(GENERATED_SECRET_STANDIN)) return null;
-  flow.webhookSecret = randomBytes(24).toString("base64url");
+  flow.webhookSecret = newSecret();
   setFlow(db, jobId, flow);
   return flow.webhookSecret;
+}
+
+const SECRET_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/**
+ * A new random secret: 32 letters and numbers, nothing else (the owner's rule
+ * of 2026-12-08). It travels inside a web address, in a header or in a table
+ * cell, so it must need no escaping anywhere: no "?", "@", "&", "-", "_" or
+ * space. About 190 bits of randomness, from the system's secure generator.
+ */
+export function newSecret(): string {
+  let out = "";
+  for (let i = 0; i < 32; i++) out += SECRET_LETTERS[randomInt(SECRET_LETTERS.length)];
+  return out;
 }
 
 /** Runs the check on the job's newest build. Kai shows as working while it runs. Never fails: a broken line to n8n becomes a note. */
@@ -105,8 +156,9 @@ export async function checkEveryStep(db: DB, jobId: string, publish: (e: OfficeE
   const keep = override === undefined;
   let report: HandoverReport;
   try {
-    report = await checkHandover(build, tools, {
+    report = await checkHandover(build, withOwnLists(tools), {
       secret,
+      owns: ownedBy(getFlow(db, jobId)),
       onDefinition: (v, text) => {
         try {
           if (keep && lacksDoc(v)) saveFetchedDoc(v, text);

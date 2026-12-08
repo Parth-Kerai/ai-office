@@ -43,9 +43,25 @@ export interface HandoverTools {
     /** Search text for a chooser's list (a long list comes one page at a time). */
     filter?: string;
   }): Promise<Array<{ name: string; value: string }>>;
+  /**
+   * Lists n8n keeps itself, for a step that takes no login (`lookup` above only reads through a login). Optional:
+   * without it the values of such a step are not looked up. lib/handover/tables.ts provides it; it only reads.
+   */
+  ownLists?: OwnLists;
 }
 
-export type HandoverKind = "unfilled" | "login" | "switched_off" | "setting" | "not_found" | "n8n_check";
+export interface OwnLists {
+  /** The list a field of the step offers. Null: not a list that can be read outside n8n's editor. */
+  list(q: { nodeType: string; version: number; methodName: string; methodType: "listSearch" | "loadOptions"; currentNodeParameters?: Record<string, unknown> }): Promise<Array<{ name: string; value: string }> | null>;
+  /** Every workflow that uses one entry of such a list, as n8n lists them. Null: n8n cannot say. */
+  usedBy(q: { nodeType: string; methodName: string; value: string }): Promise<Array<{ id: string; name: string }> | null>;
+}
+
+/**
+ * "taken": the step points at something n8n keeps itself that another workflow already uses (the owner's rule of
+ * 2026-12-08: never reuse a table that another workflow uses).
+ */
+export type HandoverKind = "unfilled" | "login" | "switched_off" | "setting" | "not_found" | "n8n_check" | "taken";
 
 export interface HandoverItem {
   kind: HandoverKind;
@@ -120,7 +136,7 @@ const same = (a: string, b: string) => a.trim().replace(/^#/, "").toLowerCase() 
 const quote = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 const listed = (list: Array<{ name: string; value: string }>, max = 30) =>
-  list.slice(0, max).map((x) => `- "${x.name}" (value "${x.value}")`).join("\n") + (list.length > max ? `\n- ... and ${list.length - max} more` : "");
+  list.length === 0 ? "- (nothing yet)" : list.slice(0, max).map((x) => `- "${x.name}" (value "${x.value}")`).join("\n") + (list.length > max ? `\n- ... and ${list.length - max} more` : "");
 const named = (list: Array<{ name: string }>, max = 12) => list.slice(0, max).map((x) => x.name).join(", ") + (list.length > max ? `, and ${list.length - max} more` : "");
 
 interface Hit {
@@ -162,11 +178,26 @@ const notFoundLesson = (nodeType: string, path: string): NonNullable<HandoverIte
   fix: "Take the name or ID from the list read from the real account. If it is not in the list, check which account or workspace the saved login is connected to before changing the workflow: reconnecting a login is for the owner, not for the builder.",
 });
 
+/** The same for a step without a login: what it points at is kept by n8n itself, so there is no account to be wrong. */
+const ownNotFoundLesson = (nodeType: string, path: string): NonNullable<HandoverItem["lesson"]> => ({
+  errorType: "wrong_resource", nodeType,
+  problem: `A step of this kind pointed at something ("${path}") that does not exist in the owner's n8n.`,
+  cause: "The name or ID was assumed instead of read from n8n. A step of this kind takes no login: what it works on is kept by n8n itself.",
+  fix: "Name the thing exactly as it is called in n8n and leave the ID empty: the office looks the name up and fills in the ID. Never copy an ID from an example: it belongs to another workflow.",
+});
+
 async function inBatches<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
   for (let i = 0; i < items.length; i += size) out.push(...(await Promise.all(items.slice(i, i + size).map(fn))));
   return out;
 }
+
+/** What is really wrong when n8n's check misses the parts of an AI step and none is connected. */
+const NO_PART =
+  'No chat model (or other part) is connected to this step. In workflow JSON a part is its own step, connected FROM the part TO this step by a connection of its kind ("ai_languageModel" for a chat model); there is no "subnodes" setting';
+
+/** Why a value of a step without a login was not looked up, when n8n has no way to read its list. */
+const NO_WAY = "n8n shows this list only inside its editor";
 
 /** An error as one short sentence. n8n wraps a lookup's own message as {"error":"..."}: that inner message is what helps. */
 const why = (err: unknown) => {
@@ -186,6 +217,13 @@ export async function checkHandover(
     onDefinition?: (variant: Variant, text: string) => void;
     /** This job's own random secret: put wherever Kai wrote GENERATED_SECRET_STANDIN. Without it the stand-in stays, for the owner. */
     secret?: string;
+    /**
+     * What is this job's own in n8n: its workflows (the real one, its test copy) and the things made or taken for it.
+     * Something n8n keeps itself that any OTHER workflow uses is never filled in, and a step that points at one is a
+     * finding. Left out, nothing is this job's own, so every use counts. "not judged": the check only looks (the
+     * investigation of one step of a workflow that is already in n8n), and who uses what is not its question.
+     */
+    owns?: { workflows: string[]; things: string[] } | "not judged";
   } = {},
 ): Promise<HandoverReport> {
   const out = structuredClone(build);
@@ -218,6 +256,15 @@ export async function checkHandover(
   report.steps = all.length;
   const label = (where: Where, name: string) => (where === "error" ? `${name} (error workflow)` : name);
   const add = (i: HandoverItem) => report.items.push(i);
+  /** Does another step plug into this one as a part (any connection that is not the main path)? */
+  const hasPart = (where: Where, name: string) => {
+    const connections: unknown = (where === "main" ? out.workflow : out.errorWorkflow)?.connections ?? {};
+    return Object.values(isPlain(connections) ? connections : {}).some(
+      (byType) => isPlain(byType) && Object.entries(byType).some(
+        ([type, outs]) => type !== "main" && Array.isArray(outs) && outs.some((links) => Array.isArray(links) && links.some((l) => isPlain(l) && l.node === name)),
+      ),
+    );
+  };
 
   // ---- 3. switched off without a reason ----
   for (const { where, node } of all) {
@@ -294,6 +341,8 @@ export async function checkHandover(
   // ---- 2. logins ----
   /** The login to read real lists with: the one on the step, or the one the step is about to get. */
   const loginFor = new Map<WfNode, SavedLogin>();
+  /** Steps that take no login at all: what they work on is kept by n8n itself. */
+  const noLogin = new Set<WfNode>();
   if (live && logins) {
     const saved = logins;
     const attached = new Map<string, string[]>();
@@ -303,7 +352,10 @@ export async function checkHandover(
       const def = defOf(node)?.def ?? null;
       const own = Object.entries(node.credentials ?? {});
       const accepted = def && def.credentialTypes.length ? def.credentialTypes : own.map(([t]) => t);
-      if (accepted.length === 0) continue; // the step uses no login
+      if (accepted.length === 0) {
+        noLogin.add(node); // the step uses no login
+        continue;
+      }
       const real = own.map(([type, c]) => saved.find((l) => l.id === c.id && l.type === type)).find((l) => l && accepted.includes(l.type));
       if (real) {
         loginFor.set(node, real);
@@ -424,15 +476,20 @@ export async function checkHandover(
           checked.forEach((c, k) => {
             const node = part.find((n) => n.name === c.name) ?? part[k];
             if (c.valid || !node || c.errors.length === 0) return;
+            // n8n's definition lists the parts of an AI step under "subnodes". In workflow JSON a part is its own
+            // step, connected to this one: there is no such setting. With a part connected the complaint is a false
+            // alarm (seen 2026-11-16: it made Kai add a setting that does not exist); with none, the real fault is said.
+            const errors = c.errors.flatMap((e) => (!/\bsubnodes\b/i.test(e) ? [e] : hasPart(where, node.name) ? [] : [NO_PART]));
+            if (errors.length === 0) return;
             wantsDefinition.add(node);
             add({
               kind: "n8n_check", workflow: where, steps: [node.name],
-              problem: `n8n's own check of the step "${label(where, node.name)}" says: ${c.errors.join("; ")}`,
-              kai: `n8n's own check of "${node.name}" says: ${c.errors.join("; ")}. Change the step so that it passes (its exact definition is below).`,
-              owner: `n8n's check of the step "${label(where, node.name)}" still reports: ${c.errors.join("; ")}. In n8n: open the workflow and double-click the step; the field is marked there.`,
+              problem: `n8n's own check of the step "${label(where, node.name)}" says: ${errors.join("; ")}`,
+              kai: `n8n's own check of "${node.name}" says: ${errors.join("; ")}. Change the step so that it passes (its exact definition is below).`,
+              owner: `n8n's check of the step "${label(where, node.name)}" still reports: ${errors.join("; ")}. In n8n: open the workflow and double-click the step; the field is marked there.`,
               lesson: {
                 errorType: "node_config", nodeType: node.type,
-                problem: `n8n's own check refused a step of this kind: ${c.errors.join("; ")}`,
+                problem: `n8n's own check refused a step of this kind: ${errors.join("; ")}`,
                 cause: "A setting the step requires was missing, or held a value of a kind the step does not accept.",
                 fix: "Fill every setting the step's definition marks as required, with a value of the kind the definition names, before handing the build over.",
               },
@@ -450,18 +507,51 @@ export async function checkHandover(
   let asked = 0;
   type Found = { ok: true; list: Array<{ name: string; value: string }> } | { ok: false; why: string };
   const cache = new Map<string, Promise<Found>>();
-  /** `search`: only what matches this text. A long list comes one page at a time, so a name that is not on the first page is searched for. */
-  const readList = (node: WfNode, look: FieldLookup, login: SavedLogin, search?: string): Promise<Found> => {
-    const key = `${node.type}|${node.typeVersion}|${look.kind}|${look.method}|${login.id}|${search ?? ""}|${JSON.stringify(node.parameters)}`;
+  /**
+   * `search`: only what matches this text. A long list comes one page at a time, so a name that is not on the first page is searched for.
+   * `login` null: a step that takes no login. Its list is one n8n keeps itself, read whole (so never searched), and
+   * it does not count towards the limit: one read of n8n serves every such step.
+   */
+  const readList = (node: WfNode, look: FieldLookup, login: SavedLogin | null, search?: string): Promise<Found> => {
+    const own = login ? null : (live?.ownLists ?? null);
+    if (!login && !own) return Promise.resolve({ ok: false, why: NO_WAY });
+    const key = `${node.type}|${node.typeVersion}|${look.kind}|${look.method}|${login ? login.id : "(n8n itself)"}|${login ? (search ?? "") : ""}|${JSON.stringify(node.parameters)}`;
     let p = cache.get(key);
     if (!p) {
-      if (asked >= max) return Promise.resolve({ ok: false, why: `the check reads at most ${max} lists per build` });
-      asked++;
-      p = live!
-        .lookup({ nodeType: node.type, version: node.typeVersion, methodName: look.method, methodType: look.kind, credentialType: login.type, credentialId: login.id, currentNodeParameters: node.parameters, ...(search ? { filter: search } : {}) })
-        .then((list): Found => (list.length ? { ok: true, list } : { ok: false, why: "the list came back empty" }))
-        .catch((err): Found => ({ ok: false, why: why(err) }));
+      if (own) {
+        p = own
+          .list({ nodeType: node.type, version: node.typeVersion, methodName: look.method, methodType: look.kind, currentNodeParameters: node.parameters })
+          .then((list): Found => (list === null ? { ok: false, why: NO_WAY } : { ok: true, list }))
+          .catch((err): Found => ({ ok: false, why: why(err) }));
+      } else {
+        if (asked >= max) return Promise.resolve({ ok: false, why: `the check reads at most ${max} lists per build` });
+        asked++;
+        p = live!
+          .lookup({ nodeType: node.type, version: node.typeVersion, methodName: look.method, methodType: look.kind, credentialType: login!.type, credentialId: login!.id, currentNodeParameters: node.parameters, ...(search ? { filter: search } : {}) })
+          .then((list): Found => (list.length ? { ok: true, list } : { ok: false, why: "the list came back empty" }))
+          .catch((err): Found => ({ ok: false, why: why(err) }));
+      }
       cache.set(key, p);
+    }
+    return p;
+  };
+
+  /**
+   * The OTHER workflows that use something n8n keeps itself (never this job's own workflows, and never for a thing
+   * that is this job's own). Null: n8n could not say. Asked once per thing.
+   */
+  const owns = opts.owns ?? { workflows: [], things: [] };
+  const usage = new Map<string, Promise<string[] | null>>();
+  const usedByOthers = (node: WfNode, look: FieldLookup, value: string): Promise<string[] | null> => {
+    if (owns === "not judged" || owns.things.includes(value)) return Promise.resolve([]);
+    const key = `${node.type}|${look.method}|${value}`;
+    let p = usage.get(key);
+    if (!p) {
+      p = live!.ownLists!
+        .usedBy({ nodeType: node.type, methodName: look.method, value })
+        .then((users) => (users === null ? null : [...new Set(users.filter((u) => !owns.workflows.includes(u.id)).map((u) => u.name))]))
+        .catch(() => null);
+      usage.set(key, p);
     }
     return p;
   };
@@ -494,7 +584,7 @@ export async function checkHandover(
     }
     return p;
   };
-  const readColumns = async (node: WfNode, def: StepDefinition, login: SavedLogin): Promise<Found> => {
+  const readColumns = async (node: WfNode, def: StepDefinition, login: SavedLogin | null): Promise<Found> => {
     const method = await columnMethod(node, def);
     if (!method) return { ok: false, why: "n8n offers no list of this step's columns" };
     return readList(node, method, login);
@@ -507,14 +597,27 @@ export async function checkHandover(
     g.fields.push(field);
     notLooked.set(`${step}|${reason}`, g);
   };
+  /** Values of steps without a login whose list n8n shows only in its editor: one line for all of them. */
+  const noWay: Array<{ step: string; field: string }> = [];
+  /** Steps whose own chooser (the table, the sheet, the database it works on) is still open. */
+  const openChoosers = new Set<WfNode>();
 
   for (const { where, node } of all) {
     const step = label(where, node.name);
     const d = live ? exactDef(node) : null;
     const covered = new Set<string>();
-    const login = loginFor.get(node);
+    const login = loginFor.get(node) ?? null;
+    /** A step that takes no login: what it points at is kept by n8n itself. */
+    const self = !login && noLogin.has(node);
+    const via = login ? `through your login "${login.name}"` : "from your n8n";
+    const viaThe = login ? `through the login "${login.name}"` : "from the owner's n8n";
+    const place = login ? `the account behind the login "${login.name}"` : "the owner's n8n";
 
+    // A definition can describe the same field twice (the first entry of a list, then "the rest"): looked at once.
+    const looked = new Set<string>();
     for (const look of d?.def.lookups ?? []) {
+      if (looked.has(`${look.path}|${look.kind}|${look.method}`)) continue;
+      looked.add(`${look.path}|${look.kind}|${look.method}`);
       const top = !look.path.includes(".");
       const hits: Hit[] = [];
       collect(node.parameters, look.path.split("."), "", hits);
@@ -535,13 +638,18 @@ export async function checkHandover(
           if (isExpression(v.text)) continue; // worked out when the workflow runs
           const standIn = v.text.trim() === "" || standInValue(v.text) !== null;
           const isChooser = rl !== null || hit.value === undefined;
+          /** A finding about a chooser leaves the thing the step works on open: its columns cannot be read yet. */
+          const raise = (i: HandoverItem) => {
+            add(i);
+            if (isChooser) openChoosers.add(node);
+          };
           if (!standIn && rl && String(rl.mode ?? "") === "url") continue; // an address: nothing to compare it with
           if (standIn && !isChooser && v.text.trim() === "") continue; // an empty drop-down is an optional field left alone
           covered.add(hit.at);
 
-          if (!login) {
+          if (!login && !self) {
             if (standIn) {
-              add({
+              raise({
                 kind: "unfilled", workflow: where, steps: [node.name],
                 problem: `In the step "${step}", ${hit.at} is not filled in.`,
                 kai: null,
@@ -553,47 +661,73 @@ export async function checkHandover(
           const found = await readList(node, look, login);
           if (!found.ok) {
             if (standIn) {
-              add({
+              raise({
                 kind: "unfilled", workflow: where, steps: [node.name],
                 problem: `In the step "${step}", ${hit.at} is not filled in.`,
                 kai: null,
                 owner: `The step "${step}": "${hit.at}" is not chosen, and n8n could not list the choices (${found.why}). In n8n: open the workflow, double-click the step, and choose the value in that field from its list.`,
               });
-            } else skipLookup(step, found.why, hit.at);
+            } else if (found.why === NO_WAY) noWay.push({ step, field: hit.at });
+            // With the step's own chooser still open (said above), what depends on it cannot be read: not said again per field.
+            else if (!(self && openChoosers.has(node))) skipLookup(step, found.why, hit.at);
             continue;
           }
           const list = found.list;
           const howToWrite = isChooser
             ? `write it as { "__rl": true, "mode": "${look.modes.includes("list") || look.modes.length === 0 ? "list" : "id"}", "value": "<value>", "cachedResultName": "<name>" }`
             : "write its value exactly as shown";
+          /** The step points at something n8n keeps itself that another workflow uses: never chosen by the office, never kept quietly. */
+          const taken = (name: string, others: string[] | null): HandoverItem => ({
+            kind: "taken", workflow: where, steps: [node.name],
+            problem: others === null
+              ? `In the step "${step}", ${hit.at} names "${name}", and n8n could not say whether another workflow already uses it.`
+              : `The step "${step}" names "${name}" (${hit.at}), which ${plural(others.length, "the workflow", "the workflows")} ${quote(others)} already ${plural(others.length, "uses", "use")}.`,
+            kai: null,
+            owner: others === null
+              ? `The step "${step}": "${hit.at}" names "${name}", but n8n could not say whether another workflow already uses it, so the office left it for you. In n8n: open the workflow, double-click the step, and choose it yourself if it is the right one.`
+              : `The step "${step}" should use "${name}" (${hit.at}), but ${plural(others.length, "your workflow", "your workflows")} ${quote(others)} already ${plural(others.length, "uses", "use")} it, and the office never points a job at something another workflow uses. ` +
+                `In n8n: make one for this job under another name and choose it in the step. If you really want both workflows to share it, open the step and choose it yourself.`,
+          });
 
           if (standIn) {
             // A chooser given by name only: the name resolves to the real ID.
             let byName = v.name && !standInValue(v.name) ? list.filter((x) => same(x.name, v.name)) : [];
             // Not on the first page of a long list: search for the name itself.
-            if (rl && byName.length === 0 && v.name && !standInValue(v.name) && look.kind === "listSearch") {
+            if (login && rl && byName.length === 0 && v.name && !standInValue(v.name) && look.kind === "listSearch") {
               const searched = await readList(node, look, login, v.name);
               if (searched.ok) byName = searched.list.filter((x) => same(x.name, v.name));
             }
             if (rl && byName.length === 1) {
+              // Something n8n keeps itself is only taken when no other workflow uses it (the owner's rule of 2026-12-08).
+              const others = self ? await usedByOthers(node, look, byName[0].value) : [];
+              if (others === null || others.length > 0) {
+                raise(taken(byName[0].name, others));
+                continue;
+              }
               hit.holder[hit.key] = { __rl: true, mode: look.modes.includes("list") || look.modes.length === 0 ? "list" : "id", value: byName[0].value, cachedResultName: byName[0].name };
-              report.changed.push(`"${step}": "${byName[0].name}" (${hit.at}) was found through your login "${login.name}" and its real ID was filled in.`);
+              report.changed.push(
+                login
+                  ? `"${step}": "${byName[0].name}" (${hit.at}) was found through your login "${login.name}" and its real ID was filled in.`
+                  : `"${step}": "${byName[0].name}" (${hit.at}) was found in your n8n and its real ID was filled in.`,
+              );
               continue;
             }
             wantsDefinition.add(node);
             const wrongName = v.name && !standInValue(v.name) ? ` Kai named "${v.name}", which is not in the list.` : "";
-            add({
+            raise({
               kind: wrongName ? "not_found" : "unfilled", workflow: where, steps: [node.name],
               problem: `In the step "${step}", ${hit.at} is not filled in.${wrongName}`,
-              ...(wrongName ? { missing: { path: hit.at, value: v.name, name: v.name, login: login.name, sees: list.slice(0, 40).map((x) => x.name || x.value) } } : {}),
+              ...(wrongName && login ? { missing: { path: hit.at, value: v.name, name: v.name, login: login.name, sees: list.slice(0, 40).map((x) => x.name || x.value) } } : {}),
               kai:
-                `In "${node.name}", ${hit.at} is not filled in.${wrongName} What really exists there (read through the login "${login.name}"):\n${listed(list)}\n` +
+                `In "${node.name}", ${hit.at} is not filled in.${wrongName} What really exists there (read ${viaThe}):\n${listed(list)}\n` +
                 `Use the one the plan and the job details mean, and ${howToWrite}. If none of them is it, leave a REPLACE_WITH_ stand-in.`,
-              owner:
-                `The step "${step}": "${hit.at}" is not chosen.${wrongName} The account behind your login "${login.name}" has: ${named(list)}. ` +
-                `In n8n: open the workflow, double-click the step, and choose the right one in that field. If it is missing from the list, check which account or workspace the login "${login.name}" is connected to (Credentials, open the login).`,
+              owner: login
+                ? `The step "${step}": "${hit.at}" is not chosen.${wrongName} The account behind your login "${login.name}" has: ${named(list)}. ` +
+                  `In n8n: open the workflow, double-click the step, and choose the right one in that field. If it is missing from the list, check which account or workspace the login "${login.name}" is connected to (Credentials, open the login).`
+                : `The step "${step}": "${hit.at}" is not chosen.${wrongName} Your n8n has: ${named(list) || "nothing of that kind yet"}. ` +
+                  `In n8n: open the workflow, double-click the step, and choose the right one in that field. If it does not exist yet, make it in n8n first.`,
               lesson: wrongName
-                ? notFoundLesson(node.type, look.path)
+                ? login ? notFoundLesson(node.type, look.path) : ownNotFoundLesson(node.type, look.path)
                 : {
                     errorType: "placeholder", nodeType: node.type,
                     problem: `A step of this kind was handed over with its chooser "${look.path}" empty or holding a stand-in.`,
@@ -606,27 +740,49 @@ export async function checkHandover(
 
           let match = list.find((x) => x.value === v.text || same(x.name, v.text));
           // Not on the first page of a long list: search for it by the name the build gives, or by the value itself.
-          if (!match && look.kind === "listSearch") {
+          if (!match && login && look.kind === "listSearch") {
             const searched = await readList(node, look, login, v.name && !standInValue(v.name) ? v.name : v.text);
             if (searched.ok) match = searched.list.find((x) => x.value === v.text || same(x.name, v.text));
           }
+          // A drop-down holds the entry's value. Written as the entry's name, or with other capitals, and exactly one
+          // entry is meant: there is no choice to make, so the real value is written (a column "staffname" for "staffName").
+          if (match && !rl && typeof hit.value === "string" && match.value !== v.text && list.filter((x) => same(x.name, v.text) || same(x.value, v.text)).length === 1) {
+            hit.holder[hit.key] = match.value;
+            report.changed.push(`"${step}": ${hit.at} "${v.text}" is really written "${match.value}" there, and was corrected.`);
+            continue;
+          }
           if (match) {
-            report.confirmed.push(`"${step}": ${hit.at} "${match.name}" exists (read through your login "${login.name}").`);
+            // A thing n8n keeps itself that another workflow uses is a finding even when the build names it outright:
+            // an ID can come from an example, and the owner's rule is that a job never shares such a thing by itself.
+            const others = self && look.kind === "listSearch" ? await usedByOthers(node, look, match.value) : [];
+            if (others === null || others.length > 0) {
+              raise(taken(match.name || match.value, others));
+              continue;
+            }
+            // Named by its name only (n8n would look the name up on every run): the real ID is filled in, so a later rename cannot break the step.
+            if (self && rl && String(rl.mode ?? "") === "name" && look.modes.includes("list") && match.value !== v.text) {
+              hit.holder[hit.key] = { __rl: true, mode: "list", value: match.value, cachedResultName: match.name };
+              report.changed.push(`"${step}": "${match.name}" (${hit.at}) was found in your n8n and its real ID was filled in.`);
+              continue;
+            }
+            report.confirmed.push(`"${step}": ${hit.at} "${match.name}" exists (read ${via}).`);
             continue;
           }
           wantsDefinition.add(node);
-          add({
+          raise({
             kind: "not_found", workflow: where, steps: [node.name],
-            problem: `The step "${step}" points at "${v.text}" (${hit.at}), which the account behind the login "${login.name}" does not have.`,
-            missing: { path: hit.at, value: v.text, name: v.name && !standInValue(v.name) ? v.name : v.text, login: login.name, sees: list.slice(0, 40).map((x) => x.name || x.value) },
+            problem: `The step "${step}" points at "${v.text}" (${hit.at}), which ${login ? place : "your n8n"} does not have.`,
+            ...(login ? { missing: { path: hit.at, value: v.text, name: v.name && !standInValue(v.name) ? v.name : v.text, login: login.name, sees: list.slice(0, 40).map((x) => x.name || x.value) } } : {}),
             kai:
-              `In "${node.name}", ${hit.at} is "${v.text}", but that does not exist in the account behind the login "${login.name}". What exists there:\n${listed(list)}\n` +
+              `In "${node.name}", ${hit.at} is "${v.text}", but that does not exist in ${place}. What exists there:\n${listed(list)}\n` +
               `Use the right one from this list (${howToWrite}). If the plan really means "${v.text}" and it is not in the list, keep it and say so under "uncertain".`,
-            owner:
-              `The step "${step}" uses "${v.text}" (${hit.at}), but the account behind your login "${login.name}" has nothing with that name or ID. It has: ${named(list)}. ` +
-              `Either the name is wrong, or the login is connected to a different account or workspace. In n8n: Credentials, open "${login.name}", and check which account or workspace it is connected to; reconnect it if it is the wrong one. ` +
-              `If the account is right, create "${v.text}" in the app, or open the step and choose another one.`,
-            lesson: notFoundLesson(node.type, look.path),
+            owner: login
+              ? `The step "${step}" uses "${v.text}" (${hit.at}), but the account behind your login "${login.name}" has nothing with that name or ID. It has: ${named(list)}. ` +
+                `Either the name is wrong, or the login is connected to a different account or workspace. In n8n: Credentials, open "${login.name}", and check which account or workspace it is connected to; reconnect it if it is the wrong one. ` +
+                `If the account is right, create "${v.text}" in the app, or open the step and choose another one.`
+              : `The step "${step}" uses "${v.text}" (${hit.at}), but your n8n has nothing with that name or ID. It has: ${named(list) || "nothing of that kind yet"}. ` +
+                `In n8n: open the workflow, double-click the step and choose the right one, or make "${v.text}" in n8n first.`,
+            lesson: login ? notFoundLesson(node.type, look.path) : ownNotFoundLesson(node.type, look.path),
           });
         }
       }
@@ -644,12 +800,12 @@ export async function checkHandover(
       const needsMatch = /update|upsert/i.test(String(node.parameters.operation ?? "")) && matching.length === 0;
       if (auto && !needsMatch && matching.length === 0) continue; // "Map automatically": the columns come from the data when the workflow runs
       // The table or sheet itself is still open (reported above): its columns cannot be read yet. An empty mapping is reported all the same.
-      const tableOpen = report.items.some((i) => i.workflow === where && i.steps.includes(node.name) && (i.kind === "unfilled" || i.kind === "not_found"));
-      const cols: Found = !login ? { ok: false, why: "the step has no saved login yet" } : tableOpen ? { ok: false, why: "the table or sheet it writes to is not chosen yet" } : await readColumns(node, d!.def, login);
+      const tableOpen = openChoosers.has(node);
+      const cols: Found = !login && !self ? { ok: false, why: "the step has no saved login yet" } : tableOpen ? { ok: false, why: "the table or sheet it writes to is not chosen yet" } : await readColumns(node, d!.def, login);
       const real = cols.ok ? cols.list : [];
       const realNames = real.map((c) => c.name || c.value);
       const isReal = (name: string) => real.some((c) => c.value === name || c.name === name);
-      const shown = cols.ok ? `The real columns there (read through the login "${login!.name}"): ${quote(realNames.slice(0, 60))}.` : `The real columns could not be read (${cols.why}).`;
+      const shown = cols.ok ? `The real columns there (read ${viaThe}): ${quote(realNames.slice(0, 60))}.` : `The real columns could not be read (${cols.why}).`;
       const mapperLesson = {
         errorType: "column_mapping", nodeType: node.type,
         problem: "A step that writes rows was handed over with its column mapping empty, or mapped to columns the real table or sheet does not have.",
@@ -727,7 +883,7 @@ export async function checkHandover(
           lesson: mapperLesson,
         });
       } else {
-        report.confirmed.push(`"${step}": ${mapped.length ? `the ${mapped.length} mapped ${plural(mapped.length, "column", "columns")} exist` : "the column to match on exists"} there (read through your login "${login!.name}").`);
+        report.confirmed.push(`"${step}": ${mapped.length ? `the ${mapped.length} mapped ${plural(mapped.length, "column", "columns")} exist` : "the column to match on exists"} there (read ${via}).`);
       }
     }
 
@@ -755,6 +911,13 @@ export async function checkHandover(
   for (const g of notLooked.values()) {
     const shown = g.fields.slice(0, 3).join(", ") + (g.fields.length > 3 ? `, and ${g.fields.length - 3} more` : "");
     report.notChecked.push(`"${g.step}": ${g.fields.length} ${plural(g.fields.length, "value", "values")} could not be looked up (${shown}): ${g.reason}.`);
+  }
+  if (noWay.length) {
+    const steps = [...new Set(noWay.map((x) => x.step))];
+    report.notChecked.push(
+      `${noWay.length} ${plural(noWay.length, "value", "values")} of ${plural(steps.length, "the step", "the steps")} ${quote(steps.slice(0, 3))}${steps.length > 3 ? ` and ${steps.length - 3} more` : ""} ` +
+      `could not be looked up (for example ${noWay[0].field}): ${plural(steps.length, "it takes", "they take")} no login, and ${NO_WAY}.`,
+    );
   }
   if (asked >= max) report.notChecked.push(`Only the first ${max} real lists were read; anything after that was not looked up.`);
 
@@ -800,7 +963,7 @@ export function ownerList(report: HandoverReport): string[] {
  */
 export function withSecret<T>(value: T, secret: string | null | undefined): T {
   if (!secret || value == null) return value;
-  // base64url text needs no escaping inside JSON.
+  // A secret is letters and numbers only (older jobs: base64url text): neither needs escaping inside JSON.
   return JSON.parse(JSON.stringify(value).split(GENERATED_SECRET_STANDIN).join(secret)) as T;
 }
 
