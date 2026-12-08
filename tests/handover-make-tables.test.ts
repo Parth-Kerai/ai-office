@@ -837,7 +837,7 @@ describe("who may make a table, and when (guards)", () => {
     expect(using(/left menu\s*["“]Data tables/i)).toEqual([]);
     expect(src("README.md")).not.toMatch(/left menu\s*["“]Data tables/i);
     expect(using(/["“]Data tables["”] tab of your project/)).toEqual([
-      "lib/handover/run.ts", "lib/handover/setup.ts", "lib/job-tools.ts", "lib/save-words.ts", "lib/self-fix/finish.ts", "scripts/proof-autofill.ts",
+      "lib/handover/run.ts", "lib/handover/setup.ts", "lib/handover/tables.ts", "lib/job-tools.ts", "lib/save-words.ts", "lib/self-fix/finish.ts", "scripts/proof-autofill.ts",
     ]);
     // The documentation names no clicks for deleting a table, so the office names none either.
     expect(src("lib/job-tools.ts")).toContain("open the “Data tables” tab of your project and delete the table there.");

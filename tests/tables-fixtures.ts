@@ -166,11 +166,68 @@ ${COLUMNS}
     dryRun?: boolean | Expression<boolean>;
   };`);
 
+/** A condition of the two steps that only ask whether a row is there: a column and a value, no kind of comparison. */
+const MATCH_CONDITION = `      /** Choose from the list, or specify using an &lt;a href="https://docs.n8n.io/code/expressions/"&gt;expression&lt;/a&gt;
+       * @loadOptionsMethod getDataTableColumns
+       * @default id
+       */
+      keyName?: string | Expression<string>;
+      /** Value
+       * @displayOptions.hide { condition: ["isEmpty", "isNotEmpty", "isTrue", "isFalse"] }
+       */
+      keyValue?: string | Expression<string>;`;
+
+/** "Row exists" and "row does not exist", exactly as the owner's n8n gives them (knowledge/node-types/fetched): they have no output type. */
+const matchDef = (operation: string, Name: string, says: string) => `## n8n-nodes-base.dataTable (v11)
+
+${fence}typescript
+/**
+ * Data table Node - Version 1.1
+ * Discriminator: resource=row, operation=${operation}
+ */
+
+
+/** ${says} */
+export type DataTableV11Row${Name}Params = {
+  resource: 'row';
+  operation: '${operation}';
+${CHOOSER}
+/**
+ * Must Match
+ * @default anyCondition
+ */
+    matchType?: 'anyCondition' | 'allConditions' | Expression<string>;
+/**
+ * Filter to decide which rows get
+ * @default {}
+ */
+    filters: {
+        /** Conditions
+     * @minItems 1
+     */
+    conditions: [{
+${MATCH_CONDITION}
+    }, ...Array<{
+${MATCH_CONDITION}
+    }>];
+  };
+};
+
+export type DataTableV11Row${Name}Node = {
+  type: 'n8n-nodes-base.dataTable';
+  version: 1.1;
+  config: NodeConfig<DataTableV11Row${Name}Params>;
+};
+${fence}`;
+
+export const TABLE_ROW_EXISTS_DEF = matchDef("rowExists", "RowExists", "Match input items that are in the data table");
+export const TABLE_ROW_NOT_EXISTS_DEF = matchDef("rowNotExists", "RowNotExists", "Match input items that are not in the data table");
+
 /** What n8n answers when the step type is asked for without naming a kind. */
 export const TABLE_KINDS =
   "\n\n# Errors\n\nError: Node 'n8n-nodes-base.dataTable' requires resource and operation discriminators. Available resource (operations): row (delete_rows, get, insert, row_exists, row_not_exists, update, upsert); table (clear, create, delete, list, update).";
 
-const TABLE_DEFS: Record<string, string> = { get: TABLE_GET_DEF, insert: TABLE_INSERT_DEF, upsert: TABLE_UPSERT_DEF };
+const TABLE_DEFS: Record<string, string> = { get: TABLE_GET_DEF, insert: TABLE_INSERT_DEF, upsert: TABLE_UPSERT_DEF, rowExists: TABLE_ROW_EXISTS_DEF, rowNotExists: TABLE_ROW_NOT_EXISTS_DEF };
 
 export const TABLES: N8nDataTable[] = [
   { id: "tblSettings00001", name: "Roster Settings", columns: [{ name: "setting", type: "string" }, { name: "value", type: "string" }] },

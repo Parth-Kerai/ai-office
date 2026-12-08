@@ -64,8 +64,8 @@ export const KNOWN = {
   },
   missing_not_made: {
     title: "Something missing in another app is not made by the office",
-    now: "The office makes one of n8n's own data tables when the build declares it and it does not exist. A file, folder, sheet, channel or database that does not exist in another app, and a table the build does not declare, is not made: it goes on the owner's list with the exact clicks, and the next check fills it in once it exists.",
-    upgrade: "Where the kind of step itself can make the thing (its definition from n8n has a create operation), make it once through the owner's saved login in a switched-off test workflow, with the owner's yes for that job, and fill in the new ID.",
+    now: "The office makes one of n8n's own data tables when it does not exist and the build says exactly what it is: the build declares it, or the build's own steps name every column with its kind. A file, folder, sheet, channel or database that does not exist in another app, and a data table whose columns the build does not fully give, is not made: it goes on the owner's list once, with what is missing and the exact clicks, and the next check fills it in once it exists.",
+    upgrade: "Where the kind of step itself can make the thing (its definition from n8n has a create operation), make it once through the owner's saved login in a switched-off test workflow, with the owner's yes for that job, and fill in the new ID. For a data table the build does not fully describe, have the builder declare it in one short paid pass, with the owner's yes.",
   },
   sub_workflow_off: {
     title: "A step that runs another workflow, or a command, is never run in a test",

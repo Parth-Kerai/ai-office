@@ -71,6 +71,11 @@ export interface OwnLists {
   makesPart?: string;
   /** Every workflow that uses one entry of such a list, as n8n lists them. Null: n8n cannot say. */
   usedBy(q: { nodeType: string; methodName: string; value: string }): Promise<Array<{ id: string; name: string }> | null>;
+  /**
+   * For a thing steps name that is not in the list: why the office does not make it itself (it makes some), and how
+   * the owner makes it by hand. Said once for all the steps that name it. Null: nothing to add.
+   */
+  whyNotMade?(q: { nodeType: string; methodName: string; name: string }): string | null;
 }
 
 /**
@@ -640,6 +645,11 @@ export async function checkHandover(
     if (!steps.includes(step)) steps.push(step);
     waiting.set(what, steps);
   };
+  /**
+   * A thing n8n keeps itself that steps name and that is not there: ONE finding for all the steps that name it, at
+   * the place of the first (the owner's request of 2026-12-08: five of seven open things were the same missing table).
+   */
+  const absent = new Map<string, { item: HandoverItem; labels: string[]; say: (labels: string[], names: string[]) => Pick<HandoverItem, "problem" | "kai" | "owner"> }>();
 
   for (const { where, node } of all) {
     const step = label(where, node.name);
@@ -770,6 +780,34 @@ export async function checkHandover(
             }
             wantsDefinition.add(node);
             const wrongName = v.name && !standInValue(v.name) ? ` Kai named "${v.name}", which is not in the list.` : "";
+            if (self && rl && wrongName) {
+              // Named, and not there. Every step that names the same thing shares one finding.
+              const key = `${node.type}|${look.method}|${hit.at}|${v.name.trim().toLowerCase()}`;
+              const known = absent.get(key);
+              if (known) {
+                known.labels.push(step);
+                known.item.steps.push(node.name);
+                Object.assign(known.item, known.say(known.labels, known.item.steps));
+                openChoosers.add(node);
+                continue;
+              }
+              /** Why the office does not make it itself, and how the owner does: only where the office makes things of this kind. */
+              const whyNot = live?.ownLists?.whyNotMade?.({ nodeType: node.type, methodName: look.method, name: v.name }) ?? null;
+              const at = hit.at;
+              const say = (labels: string[], names: string[]) => ({
+                problem: `In ${plural(labels.length, "the step", "the steps")} ${quote(labels)}, ${at} is not filled in.${wrongName}`,
+                kai:
+                  `In ${quote(names)}, ${at} is not filled in.${wrongName} What really exists there (read ${viaThe}):\n${listed(list)}\n` +
+                  `Use the one the plan and the job details mean, and ${howToWrite}. ${makes ? makes : "If none of them is it, leave a REPLACE_WITH_ stand-in."}`,
+                owner:
+                  `${plural(labels.length, "The step", "The steps")} ${quote(labels)}: "${at}" is not chosen.${wrongName} Your n8n has: ${named(list) || "nothing of that kind yet"}. ` +
+                  (whyNot ?? `In n8n: open the workflow, double-click ${plural(labels.length, "the step", "each step")}, and choose the right one in that field. If it does not exist yet, make it in n8n first.`),
+              });
+              const item: HandoverItem = { kind: "not_found", workflow: where, steps: [node.name], ...say([step], [node.name]), lesson: ownNotFoundLesson(node.type, look.path) };
+              absent.set(key, { item, labels: [step], say });
+              raise(item);
+              continue;
+            }
             raise({
               kind: wrongName ? "not_found" : "unfilled", workflow: where, steps: [node.name],
               problem: `In the step "${step}", ${hit.at} is not filled in.${wrongName}`,

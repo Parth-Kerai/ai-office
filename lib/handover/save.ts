@@ -13,8 +13,8 @@ import { setUpTables, type TableMaker, type TableSetup } from "./setup";
  * every data table, file, folder, sheet, channel and login by name in my real
  * n8n and fill in the real ID"):
  *
- *  1. The data tables the build declares are made where they do not exist yet
- *     (./setup.ts).
+ *  1. The data tables the build declares, and the ones only its own steps
+ *     fully describe, are made where they do not exist yet (./setup.ts).
  *  2. Kai's check of every step runs again against n8n as it is NOW (free, no
  *     AI), so whatever can be filled in today is filled in, also what did not
  *     exist yet when the team built. The checked build becomes the job's

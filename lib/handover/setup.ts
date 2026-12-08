@@ -3,7 +3,7 @@ import { addEvent, getFlow, setFlow, type DB } from "../db";
 import { isLive, type N8nDataTable, type N8nNewTable, type N8nTableUsers } from "../n8n-client";
 import { GENERATED_SECRET_STANDIN, withSecret } from "./check";
 import type { TestTableTwin } from "../test-run";
-import { jobSecret, tableJob } from "./run";
+import { buildTables, jobSecret, tableJob } from "./run";
 import { DATA_TABLE, TEST_TABLE_PREFIX, missingColumns, namesFor, planNote, tableChoice, tableReader, type DeclaredTable, type JobTable, type TableSource, type TestTableEntry } from "./tables";
 
 export { testTableIds, testTablesOf, testTablesUsed } from "./tables";
@@ -18,7 +18,9 @@ export { testTableIds, testTablesOf, testTablesUsed } from "./tables";
  * the owner saves the job's workflow to n8n ("Push to my n8n", "Upload [TEST]
  * copy", "Test and fix"), never while the team builds. What is to happen with
  * each declared table is decided by `planTables` in ./tables.ts (pure); this
- * file only carries it out and keeps the job's record.
+ * file only carries it out and keeps the job's record. A table the build does
+ * not declare but its own steps fully describe counts as declared (the
+ * owner's request of 2026-12-08, for all jobs, old and new: `buildTables`).
  *
  * The owner's rules, all kept here:
  * - Only ever MAKE a table, with its first rows. Never change, rename or
@@ -83,7 +85,8 @@ const rowsAsText = (rows: Array<Record<string, unknown>>) => rows.map((r) => Obj
 export async function setUpTables(db: DB, jobId: string, client: TableMaker, now: Date = new Date()): Promise<TableSetup> {
   const out: TableSetup = { made: [], notes: [], problems: [] };
   const build = loadJobFiles(db, jobId).build;
-  const declared = build?.dataTables ?? [];
+  // The tables Kai declares, and the ones only the build's own steps describe (a build made before Kai declared tables).
+  const declared = buildTables(db, jobId, build).tables;
   if (!build || declared.length === 0) return out;
 
   let plans: Awaited<ReturnType<ReturnType<typeof tableReader>["plan"]>>;
@@ -139,7 +142,10 @@ export async function setUpTables(db: DB, jobId: string, client: TableMaker, now
       put(table);
       out.made.push(table);
       const what = `${p.declared.columns.length} column${p.declared.columns.length === 1 ? "" : "s"}${made.rowsAdded ? ` and ${made.rowsAdded} first row${made.rowsAdded === 1 ? "" : "s"}` : ""}`;
-      out.notes.push(`${planNote(p)} The office made "${table.name}" in your n8n with ${what}.`);
+      // A table the build does not declare: where its columns came from is said.
+      const from = p.declared.fromSteps;
+      const read = from ? ` Its columns were read from ${from.length === 1 ? "the step" : "the steps"} ${quote(from)} of this build.` : "";
+      out.notes.push(`${planNote(p)} The office made "${table.name}" in your n8n with ${what}.${read}`);
       addEvent(db, jobId, "kai", "tables", `Made the data table "${table.name}" in n8n (${what}).`);
       if (made.rowsProblem) {
         out.problems.push(
@@ -367,7 +373,8 @@ export async function testTablesTaken(
 export async function prepareTestTables(db: DB, jobId: string, client: TestTableKeeper, now: Date = new Date()): Promise<TestTables> {
   const out: TestTables = { twins: [], notes: [], problems: [] };
   const build = loadJobFiles(db, jobId).build;
-  const declared: DeclaredTable[] = build?.dataTables ?? [];
+  // One rule for every job (the owner's yes of 2026-12-08): also a table only the build's own steps describe gets a test table.
+  const declared: DeclaredTable[] = buildTables(db, jobId, build).tables;
   if (!build || declared.length === 0) return out;
 
   let inN8n: N8nDataTable[];

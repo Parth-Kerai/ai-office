@@ -16,7 +16,7 @@ import {
   type HandoverReport, type HandoverTools, type OwnLists, type SavedLogin,
 } from "./check";
 import { cutDefinition, hasDefinition, variantKey, variantOfPlanStep } from "./definition";
-import { DATA_TABLE, tableLists, tableReader, type DeclaredTable, type TableJob, type TableSource } from "./tables";
+import { DATA_TABLE, tableLists, tableReader, tablesOf, type BuildOfSteps, type DeclaredTable, type OpenTable, type TableJob, type TableSource } from "./tables";
 
 /**
  * Kai's check of every step, as the build step of the pipeline and the
@@ -94,17 +94,30 @@ export function ownedBy(flow: JobFlowState): { workflows: string[]; things: stri
 }
 
 /**
- * What the reader of n8n's data tables must know about a job: the tables its
- * build declares, the tables on its record, its own workflows, and the
- * tables on the record of every other job (those are never used for this one).
+ * The data tables of a job's build as the office knows them: the ones Kai
+ * declares, and the ones only the build's own steps describe (a build made
+ * before Kai declared tables, or a table he forgot). `open`: tables the steps
+ * name that the office cannot make by itself, with the reason. Reads nothing
+ * but the build and the job's own record (./tables.ts, `tablesOf`).
  */
-export function tableJob(db: DB, jobId: string, build: { dataTables?: DeclaredTable[] } | null | undefined): TableJob {
+export function buildTables(db: DB, jobId: string, build: BuildOfSteps | null | undefined): { tables: DeclaredTable[]; open: OpenTable[] } {
+  return tablesOf(build, { isStandIn: (text) => standInValue(text) !== null, record: getFlow(db, jobId).tables ?? [] });
+}
+
+/**
+ * What the reader of n8n's data tables must know about a job: the tables its
+ * build declares or its steps describe, the tables on its record, its own
+ * workflows, and the tables on the record of every other job (those are
+ * never used for this one).
+ */
+export function tableJob(db: DB, jobId: string, build: BuildOfSteps | null | undefined): TableJob {
   const flow = getFlow(db, jobId);
   const elsewhere: TableJob["elsewhere"] = [];
   for (const row of db.prepare("SELECT id, title FROM jobs WHERE id != ?").all(jobId) as Array<{ id: string; title: string }>) {
     for (const t of getFlow(db, row.id).tables ?? []) elsewhere.push({ id: t.id, job: row.title });
   }
-  return { declared: build?.dataTables ?? [], record: flow.tables ?? [], tag: jobId.slice(0, 4), workflows: ownedBy(flow).workflows, elsewhere };
+  const known = buildTables(db, jobId, build);
+  return { declared: known.tables, open: known.open, record: flow.tables ?? [], tag: jobId.slice(0, 4), workflows: ownedBy(flow).workflows, elsewhere };
 }
 
 // ---------- what Kai is told before he builds ----------

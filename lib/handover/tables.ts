@@ -28,6 +28,14 @@ import type { OwnLists } from "./check";
  *   is made for the job, under a name of its own.
  * - A table is never changed: where an existing one lacks a column, a new
  *   one is made (or, for the job's own table, the owner is told).
+ *
+ * A table the build does not declare (the owner's request of 2026-12-08, for
+ * all jobs, old and new: a build made before Kai declared tables named a
+ * table in five steps, listed its columns in one of them, and the office
+ * told the owner to make it by hand). `tablesFromSteps` reads such a table
+ * from the build's own Data Table steps, and it then counts like a declared
+ * one. Only when every column has a name and a kind: nothing is guessed, and
+ * a table the steps do not fully describe stays the owner's, with the reason.
  */
 
 export const DATA_TABLE = "n8n-nodes-base.dataTable";
@@ -37,6 +45,14 @@ export const SYSTEM_COLUMNS = ["id", "createdAt", "updatedAt"];
 
 /** How the office names the tables of its own test copies. No build may declare such a name. */
 export const TEST_TABLE_PREFIX = "[TEST] ";
+
+/** The kinds of column a data table can have, as n8n's own API description names them (knowledge/n8n-openapi.yml: the request that makes a table). */
+export const COLUMN_TYPES = ["string", "number", "boolean", "date"];
+
+/** What n8n accepts as a column's name (the same description), and the longest table name a build may use (lib/schemas/team.ts). */
+const COLUMN_NAME = /^[a-zA-Z][a-zA-Z0-9_]*$/;
+const MAX_COLUMN_NAME = 63;
+const MAX_TABLE_NAME = 100;
 
 /** What this file needs from the n8n client (lib/n8n-client.ts): reads only. */
 export interface TableSource {
@@ -49,11 +65,24 @@ export interface TableSource {
   listWorkflows?(q: { limit?: number; cursor?: string }): Promise<{ data: Array<{ id: string; name: string; nodes?: Array<Record<string, unknown>> }>; nextCursor?: string | null }>;
 }
 
-/** A table a build declares (lib/schemas/team.ts, `dataTables`). */
+/** A table a build declares (lib/schemas/team.ts, `dataTables`), or one the office read from the build's own steps. */
 export interface DeclaredTable {
   name: string;
   columns: Array<{ name: string; type: string }>;
   firstRows?: Array<Record<string, unknown>>;
+  /** Set when the build does not declare the table and the office read it from the build's own Data Table steps: those steps. */
+  fromSteps?: string[];
+}
+
+/** A table the build's steps name that the office cannot make by itself: the build does not fully say what it is. */
+export interface OpenTable {
+  name: string;
+  /** The steps that name it. */
+  steps: string[];
+  /** The columns those steps name, as far as they do. */
+  columns: string[];
+  /** What the build does not say, in words for the owner (no full stop). */
+  why: string;
 }
 
 /** A table on a job's record: the one in n8n that stands for a table the build declares. `made`: the office made it for this job. */
@@ -99,7 +128,10 @@ export function testTableIds(flow: WithTestTables): string[] {
 
 /** What the reader must know about the job a build belongs to. */
 export interface TableJob {
+  /** The tables the build declares, and the ones only its steps describe (`tablesOf`). */
   declared: DeclaredTable[];
+  /** Tables the build's steps name that the office cannot make by itself, and why. */
+  open?: OpenTable[];
   record: JobTable[];
   /** A short tag of the job, for the name of a table made for it when the plain name cannot be used. */
   tag: string;
@@ -113,8 +145,11 @@ export interface TableJob {
 export type TablePlan =
   /** It exists and may be used. `missing`: declared columns it lacks (only for the job's own table, which is never replaced). */
   | { declared: DeclaredTable; do: "use"; table: N8nDataTable; onRecord: boolean; missing: string[] }
-  /** It is made, under `name`. `instead`: the existing table of the plain name that cannot be used, and `users` who uses it. */
-  | { declared: DeclaredTable; do: "create"; name: string; why: "missing" | "taken" | "columns" | "unclear"; instead: string | null; users: string[] }
+  /**
+   * It is made, under `name`. `instead`: the existing table of the plain name that cannot be used, `users` who uses
+   * it, and `lacks` the columns it does not have (so the owner can add them by hand instead, if that table is the one meant).
+   */
+  | { declared: DeclaredTable; do: "create"; name: string; why: "missing" | "taken" | "columns" | "unclear"; instead: string | null; users: string[]; lacks?: string[] }
   /** Nothing can be decided now. `retry`: trying again later can help (n8n did not answer). */
   | { declared: DeclaredTable; do: "blocked"; why: string; retry: boolean };
 
@@ -153,6 +188,210 @@ export function namesFor(declared: string, tag: string): string[] {
   return [declared, own, ...[2, 3, 4, 5].map((n) => `${own} (${n})`)];
 }
 
+// ---------- a table the build does not declare ----------
+
+/**
+ * The kind of column a step's own column list means. Null: not a kind a data table has.
+ *
+ * A step that writes rows carries the table's columns with n8n's own word for the kind of each, with one
+ * difference: a "date" column is called "dateTime" there (n8n's source, read on 2026-12-08,
+ * packages/nodes-base/nodes/DataTable/common/methods.ts: `field.type === 'date' ? 'dateTime' : field.type`).
+ */
+export function columnKind(word: unknown): string | null {
+  if (word === "dateTime") return "date";
+  return typeof word === "string" && COLUMN_TYPES.includes(word) ? word : null;
+}
+
+/** A step of a build, as far as this file reads it. */
+interface StepOfBuild {
+  name: string;
+  type: string;
+  parameters?: Record<string, unknown> | null;
+}
+
+/** A build, as far as this file reads it. */
+export interface BuildOfSteps {
+  dataTables?: DeclaredTable[] | null;
+  workflow: { nodes: StepOfBuild[] };
+  errorWorkflow?: { nodes: StepOfBuild[] } | null;
+}
+
+const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const quoted = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
+
+/**
+ * What one Data Table step says about the columns of its table. The settings are the ones n8n's own definition of
+ * the step has (knowledge/node-types/fetched, every operation on rows): the column list of a step that writes
+ * ("columns": each column with its kind under "schema", the ones it writes under "value"), the column of each
+ * condition ("filters.conditions[].keyName") and the column rows are sorted by ("orderByColumn", with "orderBy").
+ */
+function saidByStep(parameters: Record<string, unknown> | null | undefined) {
+  const p = parameters ?? {};
+  /** Columns that come with a kind, in the step's own order. */
+  const kinds: Array<{ name: string; word: unknown }> = [];
+  /** Columns the step writes, and columns it only finds or sorts rows by. */
+  const written: string[] = [];
+  const asked: string[] = [];
+  let formula = false;
+  const named = (into: string[]) => (v: unknown) => {
+    const name = typeof v === "string" ? v.trim() : "";
+    if (name.startsWith("=")) formula = true;
+    else if (name) into.push(name);
+  };
+  let automatic = false;
+  const mapper = isPlain(p.columns) ? p.columns : null;
+  if (mapper) {
+    const schema = Array.isArray(mapper.schema) ? mapper.schema.filter(isPlain) : [];
+    for (const field of schema) {
+      const name = typeof field.id === "string" ? field.id.trim() : "";
+      if (name) kinds.push({ name, word: field.type });
+    }
+    if (isPlain(mapper.value)) Object.keys(mapper.value).forEach(named(written));
+    if (Array.isArray(mapper.matchingColumns)) mapper.matchingColumns.forEach(named(written));
+    // "Map Automatically" without a column list: the columns are whatever the incoming data has when the workflow runs.
+    automatic = String(mapper.mappingMode ?? "") === "autoMapInputData" && schema.length === 0;
+  }
+  if (isPlain(p.filters) && Array.isArray(p.filters.conditions)) for (const c of p.filters.conditions) if (isPlain(c)) named(asked)(c.keyName);
+  if (p.orderBy === true) named(asked)(p.orderByColumn);
+  return { kinds, written, asked, formula, automatic };
+}
+
+/** What `tablesFromSteps` is told besides the build. */
+export interface StepsReading {
+  /** Is this text a stand-in for a real value ("REPLACE_WITH_...")? A stand-in is not a table's name. */
+  isStandIn?: (text: string) => boolean;
+  /** The job's own tables: a step that holds the ID of one describes the table that one stands for. */
+  record?: Array<{ id: string; declared: string }>;
+}
+
+/**
+ * The data tables a build's own steps describe and the build does not declare (pure).
+ *
+ * A step describes the table it names: the name in its chooser, or, when it holds the ID of a table on the job's
+ * own record, the name that table stands for. `tables`: the ones whose every column has a name and a kind, which
+ * then count like declared tables. `open`: the ones the steps do not fully describe, with what is not said.
+ * Nothing is guessed: a column whose kind no step gives is never given one here.
+ */
+export function tablesFromSteps(build: BuildOfSteps, o: StepsReading = {}): { tables: DeclaredTable[]; open: OpenTable[] } {
+  const declared = build.dataTables ?? [];
+  interface Seen {
+    spellings: string[];
+    steps: string[];
+    kinds: Array<{ name: string; word: unknown }>;
+    written: string[];
+    asked: string[];
+    automatic: string[];
+    formula: string[];
+  }
+  const seen = new Map<string, Seen>();
+  const steps = [
+    ...build.workflow.nodes.map((node) => ({ label: node.name, node })),
+    ...(build.errorWorkflow?.nodes ?? []).map((node) => ({ label: `${node.name} (error workflow)`, node })),
+  ];
+  for (const { label, node } of steps) {
+    // Exactly the Data Table step: the one kind of step whose definition was read from the owner's n8n. A variant of
+    // it (one handed to an AI step as a tool, say) is not read here: nobody looked up which settings it has.
+    if (node.type !== DATA_TABLE) continue;
+    const choice = tableChoice(node.parameters ?? undefined);
+    const mine = choice.id ? (o.record ?? []).find((r) => r.id === choice.id) : undefined;
+    const name = mine ? mine.declared : choice.name;
+    if (!name || o.isStandIn?.(name)) continue;
+    // A table the build declares is exactly what the build says it is.
+    if (declared.some((d) => sameName(d.name, name))) continue;
+    const g = seen.get(lower(name)) ?? { spellings: [], steps: [], kinds: [], written: [], asked: [], automatic: [], formula: [] };
+    seen.set(lower(name), g);
+    if (!g.spellings.includes(name)) g.spellings.push(name);
+    g.steps.push(label);
+    const said = saidByStep(node.parameters);
+    g.kinds.push(...said.kinds);
+    g.written.push(...said.written);
+    g.asked.push(...said.asked);
+    if (said.automatic) g.automatic.push(label);
+    if (said.formula) g.formula.push(label);
+  }
+
+  const out = { tables: [] as DeclaredTable[], open: [] as OpenTable[] };
+  for (const g of seen.values()) {
+    const name = g.spellings[0];
+    // In the order a writing step lists them (the ones with a kind first), then the ones rows are only found or sorted by.
+    // n8n makes its own three itself.
+    const columns = [...new Set([...g.kinds.map((c) => c.name), ...g.written, ...g.asked])].filter((c) => !SYSTEM_COLUMNS.includes(c));
+    const open = (why: string) => void out.open.push({ name, steps: g.steps, columns, why });
+    const the = (list: string[], one: string, many: string) => `${list.length === 1 ? one : many} ${quoted(list)}`;
+    if (g.spellings.length > 1) {
+      open(`the steps write its name in ${g.spellings.length} ways (${quoted(g.spellings)})`);
+      continue;
+    }
+    if (/^\[test\]/i.test(name)) {
+      open('its name starts with "[TEST]", which the office keeps for the tables of its own test copies');
+      continue;
+    }
+    if (name.length > MAX_TABLE_NAME) {
+      open(`its name is longer than the ${MAX_TABLE_NAME} letters the office allows for a table it makes`);
+      continue;
+    }
+    if (g.automatic.length) {
+      open(`${the(g.automatic, "the step", "the steps")} ${g.automatic.length === 1 ? "maps its" : "map their"} columns automatically, so the build does not list the columns of this table`);
+      continue;
+    }
+    if (g.formula.length) {
+      open(`${the(g.formula, "the step", "the steps")} ${g.formula.length === 1 ? "names" : "name"} a column with a formula, so the build does not list every column of this table`);
+      continue;
+    }
+    if (columns.length === 0) {
+      open("the build does not say which columns it has");
+      continue;
+    }
+    const refused = columns.filter((c) => !COLUMN_NAME.test(c) || c.length > MAX_COLUMN_NAME);
+    if (refused.length) {
+      open(`n8n does not accept ${quoted(refused)} as ${refused.length === 1 ? "a column name" : "column names"} (a column name starts with a letter and has only letters, numbers and _, at most ${MAX_COLUMN_NAME})`);
+      continue;
+    }
+    const likeOwn = columns.filter((c) => SYSTEM_COLUMNS.some((s) => lower(s) === lower(c)));
+    if (likeOwn.length) {
+      open(`${the(likeOwn, "the column", "the columns")} ${likeOwn.length === 1 ? "is" : "are"} written like a column n8n makes itself (${SYSTEM_COLUMNS.join(", ")}), but with other capitals`);
+      continue;
+    }
+    const twice = columns.filter((c) => columns.some((x) => x !== c && lower(x) === lower(c)));
+    if (twice.length) {
+      open(`the steps write one column in more than one way (${quoted(twice)})`);
+      continue;
+    }
+    const kindOf = new Map<string, { kinds: string[]; unknown: string[] }>();
+    for (const c of columns) {
+      const words = g.kinds.filter((k) => k.name === c).map((k) => k.word).filter((w): w is string => typeof w === "string" && w.trim() !== "");
+      kindOf.set(c, { kinds: [...new Set(words.map(columnKind).filter((k): k is string => k !== null))], unknown: [...new Set(words.filter((w) => columnKind(w) === null))] });
+    }
+    const strange = columns.filter((c) => kindOf.get(c)!.unknown.length > 0);
+    if (strange.length) {
+      open(`the build gives ${the(strange, "the column", "the columns")} a kind a data table does not have (${quoted([...new Set(strange.flatMap((c) => kindOf.get(c)!.unknown))])})`);
+      continue;
+    }
+    const clash = columns.find((c) => kindOf.get(c)!.kinds.length > 1);
+    if (clash) {
+      open(`the steps give the column "${clash}" more than one kind (${quoted(kindOf.get(clash)!.kinds)})`);
+      continue;
+    }
+    const unsaid = columns.filter((c) => kindOf.get(c)!.kinds.length === 0);
+    if (unsaid.length) {
+      open(`the build does not say what kind of ${unsaid.length === 1 ? "column" : "columns"} ${quoted(unsaid)} ${unsaid.length === 1 ? "is" : "are"} (text, number, yes/no or date)`);
+      continue;
+    }
+    out.tables.push({ name, columns: columns.map((c) => ({ name: c, type: kindOf.get(c)!.kinds[0] })), fromSteps: g.steps });
+  }
+  return out;
+}
+
+/**
+ * The tables of a build as the office knows them: the ones the build declares, then the ones only its steps
+ * describe. `open`: tables its steps name that the office cannot make by itself.
+ */
+export function tablesOf(build: BuildOfSteps | null | undefined, o: StepsReading = {}): { tables: DeclaredTable[]; open: OpenTable[] } {
+  if (!build) return { tables: [], open: [] };
+  const read = tablesFromSteps(build, o);
+  return { tables: [...(build.dataTables ?? []), ...read.tables], open: read.open };
+}
+
 /**
  * What is to happen with each declared table (pure). `tables`: every table in
  * n8n. `othersUsing`: the names of the OTHER workflows and jobs that use a
@@ -175,11 +414,12 @@ export async function planTables(
     let why: "missing" | "taken" | "columns" | "unclear" = "missing";
     let instead: string | null = null;
     let users: string[] = [];
+    let lacks: string[] = [];
     let plan: TablePlan | null = null;
     for (const [i, name] of namesFor(declared.name, job.tag).entries()) {
       const there = tables.filter((t) => sameName(t.name, name));
       if (there.length === 0) {
-        plan = { declared, do: "create", name, why, instead, users };
+        plan = { declared, do: "create", name, why, instead, users, ...(lacks.length ? { lacks } : {}) };
         break;
       }
       // Several tables that differ from the name only in capitals: none of them is "the" table of that name.
@@ -204,6 +444,7 @@ export async function planTables(
         instead = table.name;
         users = others;
         why = others.length > 0 ? "taken" : "columns";
+        if (others.length === 0) lacks = missingColumns(declared, table);
       }
     }
     plans.push(plan ?? { declared, do: "blocked", retry: false, why: `your n8n already has several data tables named like "${declared.name}", and none of them can be used for this job` });
@@ -226,7 +467,18 @@ function laterText(p: Extract<TablePlan, { do: "create" }>): string {
     : p.why === "columns" ? ` (your table "${p.instead}" does not have the columns this workflow needs, and the office never changes a table)`
     : p.why === "unclear" ? ` (your n8n has more than one table named like "${p.instead}")`
     : "";
-  return `the office makes the data table "${p.name}"${p.why === "missing" ? "" : " for this job"} when the workflow is saved to n8n${why}`;
+  // A table the build does not declare: said, so nobody wonders where its columns come from.
+  const n = p.declared.columns.length;
+  const read = p.declared.fromSteps ? ` with the ${n} ${n === 1 ? "column" : "columns"} its steps name` : "";
+  return `the office makes the data table "${p.name}"${p.why === "missing" ? "" : " for this job"}${read} when the workflow is saved to n8n${why}`;
+}
+
+/** What the owner is told about a table the steps name that the office cannot make by itself: why, and how to make it by hand. */
+export function openTableText(t: OpenTable): string {
+  return (
+    `The office does not make this table by itself, because ${t.why}. ` +
+    `In n8n: open the "Data tables" tab of your project and make "${t.name}" by hand${t.columns.length ? ` with the columns ${quoted(t.columns)}` : ""}, then press "Check again".`
+  );
 }
 
 /** What Kai is told he can do about a table that is not there, or that another workflow uses. */
@@ -346,6 +598,12 @@ export function tableReader(source: TableSource, job?: TableJob) {
     async usedBy(q) {
       if (q.nodeType !== DATA_TABLE || q.methodName !== "tableSearch" || !q.value) return null;
       return usersOf(q.value);
+    },
+
+    whyNotMade(q) {
+      if (q.nodeType !== DATA_TABLE || q.methodName !== "tableSearch") return null;
+      const open = (job?.open ?? []).find((t) => sameName(t.name, q.name));
+      return open ? openTableText(open) : null;
     },
   };
 

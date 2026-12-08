@@ -1115,116 +1115,135 @@ The problem, in the owner's words: the "[TEST] Timesheet TEST App" job came out 
 - Omar's and Priya's guides are not changed, so a guide may still tell the owner to make a table the office already made.
 - At most six names are tried for a declared table's test table ("[TEST] <name>", "... - job <tag>", "(2)" to "(5)"); after that the steps stay off and the owner is asked to remove old "[TEST]" tables.
 
+### A table the build does not declare, and "Create missing tables" (the owner's request of 2026-12-08, after the proof)
+The owner pressed "Check again" on the job `added41e` (Harbour Plumbing, built on 21 November, before this work). The check worked and read the real n8n, but five of the seven open things were the same missing data table, "Processed Emails", and the office told the owner to make it by hand, although the build names its eleven columns. The owner's words: "Fix it for ALL jobs, old and new: when a data table is missing and its columns are known (from Kai's build or his notes), "Check again" shows a "Create missing tables" button. It only creates tables, never changes, renames or deletes one. After creating, it runs "Check again" by itself and fills the new table into every step that uses it. Missing Google Sheets, Docs or folders stay on "You must do this", as now."
+
+**What was found (read-only: the job's record, the code, and two lists from n8n without a row):**
+- "Check again" never makes anything, for any job: it is the free pass that only reads n8n.
+- The office only made tables a build DECLARES (`dataTables`, which Kai writes since step 2). The build of 21 November has no such list. Its columns were in two places nobody read: the step "Log Processed Email" (all eleven, each with its kind: 7 text, 2 dates, 2 yes/no) and a sentence in Kai's notes.
+- So "Push again" would not have made the table either: it would have found the same seven open things and stopped.
+
+**The owner's yes (2026-12-08):** yes to the plan, yes to A (one rule for old and new jobs: "Push again", "Upload [TEST] copy" and "Test and fix" make such a table too, and tests get their own "[TEST]" table), yes to B (the office stopped while this was built). Two commits, all tests passing, no merge, no push. The owner presses "Create missing tables" on the job themselves: the office made no table while this was built.
+
+**Part 1: the office reads a table from the build's own steps** (`tablesFromSteps` and `tablesOf` in `lib/handover/tables.ts`, pure; `buildTables` in `lib/handover/run.ts` gives it the job's record):
+- A table the steps name and the build does not declare counts like a declared one, everywhere a declared table counts: Kai's check says "the office makes the data table ... with the 11 columns its steps name when the workflow is saved to n8n" (one line, nothing on the owner's list), the three saving clicks make it, and a test copy gets its "[TEST]" twin.
+- **Nothing is guessed.** A table is read only when every column has a name and a kind. The kind comes from a writing step's own column list (`columns.schema`), in n8n's own words (string, number, boolean, date: the four in n8n's description of its API). One word was looked up, not remembered: a step saved from n8n's editor calls a date column "dateTime" (n8n's source, `packages/nodes-base/nodes/DataTable/common/methods.ts`: `field.type === 'date' ? 'dateTime' : field.type`, read on 2026-12-08). The sentence in Kai's notes is not read: the steps are what n8n runs, and only they carry the kinds.
+- The settings that name a column are the ones n8n's own definitions of the step have (read from `knowledge/node-types/fetched`, every operation on rows): the column list of a step that writes, the column of each condition, and the column rows are sorted by.
+- What Kai declares wins. A step that holds an ID describes the table its chooser names; when the ID is one on the job's own record, the table that record stands for (so the table is still known after the check filled in its ID).
+- **A table the steps do not fully describe is not made.** It is ONE line on the owner's list for all the steps that name it (it was one line per step), with what is missing and how to make it by hand: no kind for a column, a kind a data table does not have, two steps that disagree, a column named by a formula, "Map Automatically" with no column list, no column at all, a name n8n refuses, a name written two ways. Missing sheets, Docs, folders and channels of other apps are untouched: "You must do this", as before.
+- The rules of step 2 hold unchanged, because such a table goes through the same plan (`planTables`): a table another workflow uses is never used (the job gets its own, under a name of its own), and no table is ever changed. A plan that makes a new table because the existing one lacks columns now carries which columns (`lacks`), for the question of part 2.
+- The "Can't do yet" entry "Something missing in another app is not made" was reworded: a data table is now only left to the owner when the build does not fully describe it.
+- Tests: `tests/tables-from-steps.test.ts` (21: the exact case of the job, every reason for not guessing, one line for five steps, the table made with exactly the eleven columns and filled into all five steps, the test table, a table another workflow uses). The stand-in for n8n got n8n's own definitions of "row exists" and "row does not exist" (`tests/tables-fixtures.ts`, copied from `knowledge/node-types/fetched`). 53 test files, 969 tests pass; the typecheck is clean.
+
 ## Can't do yet
 <!-- cant-do-yet:start -->
 _The office keeps this list itself. Each time "Test and fix" meets something it cannot handle, it is counted here; something new is added with a suggested upgrade. Do not edit between the two markers: the office rewrites this part. To see it fresh: `npm run cant-do`._
 
 #### Met in real jobs
-_Nothing yet._
+1. **Something missing in another app is not made by the office** (met 2 times, last on 8 Dec 2026; with: dataTable)
+   - Today: The office makes one of n8n's own data tables when it does not exist and the build says exactly what it is: the build declares it, or the build's own steps name every column with its kind. A file, folder, sheet, channel or database that does not exist in another app, and a data table whose columns the build does not fully give, is not made: it goes on the owner's list once, with what is missing and the exact clicks, and the next check fills it in once it exists.
+   - Suggested upgrade: Where the kind of step itself can make the thing (its definition from n8n has a create operation), make it once through the owner's saved login in a switched-off test workflow, with the owner's yes for that job, and fill in the new ID. For a data table the build does not fully describe, have the builder declare it in one short paid pass, with the owner's yes.
 
 #### Known limits, not met in a job yet
-1. **An app's trigger is not tested itself**
+2. **An app's trigger is not tested itself**
    - Today: For a trigger that waits for an app (a new email, a new row, a new message), sample data stands in for the trigger. Every step after it runs for real, but whether the trigger fires is not proven. The owner gets one test to do by hand.
    - Suggested upgrade: For apps where the office already has a login that can create the thing the trigger waits for (send itself an email, add a row), make that thing in a test place and wait for the trigger to fire.
-2. **A workflow that waits for a person is not run**
+3. **A workflow that waits for a person is not run**
    - Today: A second form page, "send and wait for approval" or a wait for an answer stops the run until a person acts. n8n cannot answer for a person, so the workflow is not tested at all; the owner gets one test to do by hand.
    - Suggested upgrade: Run it up to the waiting step, read the waiting run's own resume address from n8n, answer it with sample data, and judge the rest.
-3. **A message step is left off when no test channel was named**
+4. **A message step is left off when no test channel was named**
    - Today: A step that sends something to a person (a message, an SMS, a call, a public post, or an email from any app other than Gmail and Send Email) stays switched off in the test copy unless the owner named a test channel for that kind of step. It is told from what the step does, for any app, and reported as not tested.
    - Suggested upgrade: For message steps that cannot be pointed at a channel (a direct message, an SMS, an email from another app), read from the step's definition which setting holds the recipient, and point it at a test recipient the owner names per job, the way Gmail already goes to the owner's own address.
-4. **A step that writes into a real place is left off without the owner's yes**
+5. **A step that writes into a real place is left off without the owner's yes**
    - Today: Without the owner's yes to clearly fake [TEST] records, steps that change real data in another app stay off and are reported as not tested. Two kinds of place have a test place of their own and need no yes: a sheet (the test sheet) and one of n8n's own data tables (the job's test tables).
    - Suggested upgrade: Offer a test copy of the place itself for other apps too (a duplicate database, list or board made for the job through the step's own login), so nothing real is written and no yes is needed.
-5. **A web call that changes something is never run in a test**
+6. **A web call that changes something is never run in a test**
    - Today: An HTTP step that is not a plain read (GET) is always switched off in the test copy, because the office cannot know what the address does. It is reported as not tested.
    - Suggested upgrade: Let the owner name a test address for that step per job (a sandbox of the same service), and run the step against it.
-6. **A step with a login the test copy cannot make safe is left off**
+7. **A step with a login the test copy cannot make safe is left off**
    - Today: A step that uses a real login and could change real data, or an AI step's memory, tool or data store, is switched off in the test copy and reported as not tested.
    - Suggested upgrade: Tell reading from writing for these too (as for ordinary steps), keep the reading ones on, and ask once per job about the writing ones.
-7. **What a workflow does when a step fails is not tested**
+8. **What a workflow does when a step fails is not tested**
    - Today: Rosa's error cases have no sample data, because a failure cannot be caused from outside. So the branch a workflow takes when a step fails is never run by the tests.
    - Suggested upgrade: A "fault test": in the [TEST] copy only, point one step at a thing that does not exist, run, and check that the workflow's own error path did what the plan says.
-8. **The error workflow is not tested**
+9. **The error workflow is not tested**
    - Today: A job's separate error workflow is built and checked step by step, but no test makes the main workflow fail to see it run.
    - Suggested upgrade: With the fault test above: a [TEST] copy of the error workflow, set as the copy's error handler, and a check that it ran and told the owner.
-9. **A test case that has no sample data is not run**
+10. **A test case that has no sample data is not run**
    - Today: A test Rosa describes only in words (for example "the form refuses an empty field") has nothing the office can send, so it is not run.
    - Suggested upgrade: Have Rosa write sample data for every case that can be sent, including data that must be refused, and judge "refused" as the pass.
-10. **Tests other than the main one pass when the run has no error**
+11. **Tests other than the main one pass when the run has no error**
    - Today: Only the main test is judged strictly (the row must hold what was sent). The other tests pass when nothing failed; whether the outcome is right is left to the owner's eye.
    - Suggested upgrade: Rosa names for each test the step it must end at and the values to expect there; the office compares them with the run.
-11. **The result is read back from the app only for the test sheet**
+12. **The result is read back from the app only for the test sheet**
    - Today: After a test the office reads the run, and for a Google Sheets step the row in the test tab. For other apps it does not look into the app to see what really arrived.
    - Suggested upgrade: Where the same kind of step has a "get" or "search" operation, use it through the step's login after the test to read the record back and compare.
-12. **Sample data that still does not fit after one rewrite**
+13. **Sample data that still does not fit after one rewrite**
    - Today: When a test's sample data does not fit a real run, Rosa writes it again once per go. A test that still cannot run is set aside (never passed); a main test stops the go as "Not passed".
    - Suggested upgrade: Let Rosa read the real place first (which records exist, which IDs are taken) and build the sample data from that, instead of rewriting blind.
-13. **A test still fails after three fixes**
+14. **A test still fails after three fixes**
    - Today: After three fixes of the same test the loop stops and shows everything that was tried. The owner then gives Kai an instruction, or fixes it in n8n.
    - Suggested upgrade: Before stopping, hand the three tries to Lena for a second opinion on whether the plan itself is wrong (a redesign) rather than the build.
-14. **A test run could not be read**
+15. **A test run could not be read**
    - Today: n8n started the run but the office found no result to read (the run was not saved, or took too long). The go stops; nothing can be diagnosed.
    - Suggested upgrade: Wait longer for slow workflows (told from the plan), and read a running or waiting run's progress instead of only a finished one.
-15. **A scheduled or manual workflow gets one plain run**
+16. **A scheduled or manual workflow gets one plain run**
    - Today: A workflow that starts by itself (a schedule) or by a click takes no data, so the office starts it once. Rosa's other cases (an empty day, a bad record) cannot be fed to it.
    - Suggested upgrade: Let Rosa prepare the place the workflow reads from (test records for each case) before each run.
-16. **n8n gave no exact definition for a kind of step**
+17. **n8n gave no exact definition for a kind of step**
    - Today: For some kinds or versions of step n8n has no definition the office can read. Then that step's setting names and the real names it points at cannot be checked; the report says so.
    - Suggested upgrade: Fall back to the definition of the nearest version n8n does have, marked as "nearest, not exact", instead of checking nothing.
-17. **The columns of a table could not be read for a kind of step**
+18. **The columns of a table could not be read for a kind of step**
    - Today: n8n offers no one way to ask for a mapper's columns. Where a step type has no column list in any of its operations, mapped columns are not compared with the real ones.
    - Suggested upgrade: Use the step type's own "get rows" operation through the login to read one row and take the column names from it.
-18. **n8n answered "too many requests"**
+19. **n8n answered "too many requests"**
    - Today: Many questions in a row make n8n refuse for a while. When a test cannot be started for that reason the loop waits and starts it again (twice, then it stops). A check of a step does not wait: what was not read is listed under "Could not be checked".
    - Suggested upgrade: Space the questions of a check out as well, and ask the refused ones once more after a pause before reporting them as not checked.
-19. **A value worked out by a longer formula is not looked up**
+20. **A value worked out by a longer formula is not looked up**
    - Today: When a step takes its channel, sheet or table from one plain field of the data, the investigation looks that value up. A value built by a longer formula, and fields read inside a Code step, are not.
    - Suggested upgrade: Read the settings as n8n resolved them in the run where n8n records them, or work out simple formulas (joins, defaults) from the run's data.
-20. **The office cannot name the account behind a login**
+21. **The office cannot name the account behind a login**
    - Today: n8n does not say which account or workspace a saved login is connected to. The office shows what the login can see and concludes from that.
    - Suggested upgrade: Where an app offers a "who am I" call in its n8n step, use it through the login and show the account's name beside the login.
-21. **Hana's "Fix it for me" and the hand test card need a Webhook or Manual trigger**
+22. **Hana's "Fix it for me" and the hand test card need a Webhook or Manual trigger**
    - Today: Hana can only prove a fix, and the "Test run in n8n" card can only run, on a workflow that starts with a Webhook or Manual trigger. For others Hana teaches instead. (The owner's decision of 2026-11-15: keep it so for now.)
    - Suggested upgrade: Let both start any trigger the way "Test and fix" does (a form, a chat, a schedule, sample data for an app's trigger).
-22. **Hana can change a step's settings, not the shape of a workflow**
+23. **Hana can change a step's settings, not the shape of a workflow**
    - Today: A fix by Hana is a change to settings, or switching a step back on. Adding, removing or re-wiring steps is a redesign, which becomes a new job.
    - Suggested upgrade: For a workflow the office built, hand Hana's redesign note to "Fix or change this job", so Kai changes the build and the tests prove it.
-23. **A workflow the office did not build has no "Test and fix"**
+24. **A workflow the office did not build has no "Test and fix"**
    - Today: The loop works on a job: a brief, a plan, a build and a test plan. A workflow made by hand in n8n has none of these, so only Hana's single fixes apply to it.
    - Suggested upgrade: "Adopt a workflow": read it from n8n, have Lena describe it as a plan and Rosa write tests for it, and keep it as a job from then on.
-24. **A change to a finished job does not update its documents**
+25. **A change to a finished job does not update its documents**
    - Today: "Fix or change this job" reruns Kai and Rosa only. The security review, the guides and the proposal may describe the old build. They are also written before the workflow is saved to n8n, so a guide may still tell the owner to make a data table or to choose a login that the office has since made or chosen; the list on Kai's card and in you-must-do-this.md is the one that is up to date.
    - Suggested upgrade: After a change that passed its tests, offer "Update the documents too" (Omar, Priya; Leo only when the price tier changes). After a save to n8n, add a short dated note to the job's package saying what the office made and filled in, without running an agent again.
-25. **A deleted job cannot be brought back with a button**
+26. **A deleted job cannot be brought back with a button**
    - Today: A delete keeps a full backup (the database, the folder, each workflow as a file) and a text file with the steps, but putting the job back is done by hand.
    - Suggested upgrade: A "Restore" in Settings that lists the backups and puts a job's rows and folder back, and unarchives its workflows on request.
-26. **The finish line names every step as changed after a hand edit**
+27. **The finish line names every step as changed after a hand edit**
    - Today: "What applying would change" compares the tested build with the real workflow as it is in n8n. After the owner changed it by hand, every step differs a little, so the list does not show the one real change.
    - Suggested upgrade: Also compare with the last build the office applied or pushed, and list those differences first.
-27. **Never tried: files and attachments, loops over many items**
+28. **Never tried: files and attachments, loops over many items**
    - Today: No job so far carried a file or looped over many items in a test. How the test copy and the judging behave there is not known.
    - Suggested upgrade: One throwaway workflow of each kind through `npm run check:triggers`-style checks, then rules for what was found.
-28. **The loop stopped with an error it has no rule for**
+29. **The loop stopped with an error it has no rule for**
    - Today: Something failed that the loop does not know how to name. The go ends as "Stopped" with the raw message.
    - Suggested upgrade: Each such message gets its own rule: what it means, and whether Kai, the owner or a retry settles it.
-29. **The kind of a step made by hand in n8n could not be worked out**
+30. **The kind of a step made by hand in n8n could not be worked out**
    - Today: n8n does not store a setting that is left at its default, so a step made or saved in n8n's editor often does not say which kind of step it is. The office works it out from the step's other settings when exactly one kind fits. When several fit, its definition, its setting names and what it points at are not checked.
    - Suggested upgrade: Ask n8n for each step type's default kind (its node description holds it), or check the step against every kind that fits and report only what holds for all of them.
-30. **A step that runs another workflow, or a command, is never run in a test**
+31. **A step that runs another workflow, or a command, is never run in a test**
    - Today: The other workflow is a real one and may email or message real people, and a command acts on a real computer. No test copy can make that safe, so the step is switched off in every test copy and what comes after it gets no result from it. It is reported as not tested.
    - Suggested upgrade: Make a [TEST] copy of the other workflow too, by the same safety rules, and point the step at that copy for the test.
-31. **A step that reaches people as a side effect is not recognised as a message**
+32. **A step that reaches people as a side effect is not recognised as a message**
    - Today: Some steps tell people something without "sending a message": a calendar event that emails its guests, a task that notifies the person it is given to. The office tells a message step from its kind (send, post, reply, a new message), so these count as ordinary writes: they run only with the owner's yes to test records, with the sample data's names.
    - Suggested upgrade: Ask once per job, for each step that writes, whether it tells anybody; and read the step's definition for settings such as "send updates" or "notify" and switch them off in the test copy.
-32. **A Data Table step is only run in a test on the job's own test table**
+33. **A Data Table step is only run in a test on the job's own test table**
    - Today: In a test copy a Data Table step runs on the job's own [TEST] table, never on a real one. A step whose table the build does not declare, that picks its table with a formula, or that works on a whole table (makes, renames, empties or deletes one) stays off and is reported as not tested.
    - Suggested upgrade: Make a test table for every table a build uses, also one it does not declare (same columns, never a row), and give a step that picks its table with a formula a test table chosen from the sample data.
-33. **Only one entry point of a workflow is tested**
+34. **Only one entry point of a workflow is tested**
    - Today: A test copy keeps one trigger switched on and switches every other one off, with the reason written on the step, so that a test starts in one known place. A workflow with several entry points (several webhooks, or a form and a schedule) is tested through that one only; the others are reported as not tested.
    - Suggested upgrade: Let each test case name the entry point it starts at, and keep that trigger on for the test (the copy is updated in place between tests), so every entry point is run at least once.
-34. **Something missing in another app is not made by the office**
-   - Today: The office makes one of n8n's own data tables when the build declares it and it does not exist. A file, folder, sheet, channel or database that does not exist in another app, and a table the build does not declare, is not made: it goes on the owner's list with the exact clicks, and the next check fills it in once it exists.
-   - Suggested upgrade: Where the kind of step itself can make the thing (its definition from n8n has a create operation), make it once through the owner's saved login in a switched-off test workflow, with the owner's yes for that job, and fill in the new ID.
 35. **Hana cannot prove a fix on a step that uses one of n8n's own data tables**
    - Today: In the test copy Hana makes to prove a fix, every Data Table step is switched off, so a test never reads or writes a real table. When the failing step is one of them, Hana teaches instead of fixing.
    - Suggested upgrade: Give Hana's test copy its own [TEST] tables, made with the same columns as the real ones (columns only, never a row), the way a job's test copy has them.
