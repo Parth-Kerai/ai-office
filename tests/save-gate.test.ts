@@ -317,7 +317,9 @@ describe("the addresses that save a workflow, and 'Check again'", () => {
     expect(save).toContain("return pass(db, jobId, null, publish, tools);");
     expect(save).toContain("const tables = client ? await setUpTables(db, jobId, client) : NOTHING;");
     expect(using(/\bcheckAgain\(/)).toEqual(["app/api/jobs/[id]/check/route.ts", "lib/handover/save.ts"]);
-    expect(using(/\bstillOpen\(/)).toEqual(["app/api/jobs/[id]/push/route.ts", "app/api/jobs/[id]/test-run/route.ts", "lib/handover/save.ts"]);
+    // The proof command stops at the same gate as the buttons, and has no way to say "save anyway".
+    expect(using(/\bstillOpen\(/)).toEqual(["app/api/jobs/[id]/push/route.ts", "app/api/jobs/[id]/test-run/route.ts", "lib/handover/save.ts", "scripts/proof-autofill.ts"]);
+    expect(src("scripts/proof-autofill.ts")).toContain("const stop = stillOpen(prepared, undefined);");
   });
 
   it("the job's state names its data tables, and nothing else about them", () => {

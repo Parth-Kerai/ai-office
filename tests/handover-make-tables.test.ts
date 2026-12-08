@@ -816,7 +816,9 @@ describe("who may make a table, and when (guards)", () => {
   it("one file makes a table, and only where the owner saves a workflow to n8n", () => {
     expect(using(/\.createDataTable\(/)).toEqual(["lib/handover/setup.ts"]);
     expect(using(/\bsetUpTables\(/)).toEqual(["lib/handover/save.ts", "lib/handover/setup.ts", "lib/self-fix/loop.ts"]);
-    expect(using(/\bprepareSave\(/)).toEqual(["app/api/jobs/[id]/push/route.ts", "app/api/jobs/[id]/test-run/route.ts", "lib/handover/save.ts"]);
+    // The two buttons, and the proof command (`npm run proof:autofill`): it does the save of "Upload [TEST] copy" for a
+    // made-up job on a scratch copy of the database, and needs the owner's yes each time.
+    expect(using(/\bprepareSave\(/)).toEqual(["app/api/jobs/[id]/push/route.ts", "app/api/jobs/[id]/test-run/route.ts", "lib/handover/save.ts", "scripts/proof-autofill.ts"]);
     // Only the n8n client knows n8n's address for tables.
     expect(using(/\/data-tables/)).toEqual(["lib/n8n-client.ts"]);
     // The team at work, a rebuild, a change and the finish line never make a table by themselves.

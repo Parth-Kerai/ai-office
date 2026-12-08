@@ -12,6 +12,7 @@
     "lessons": "tsx scripts/save-lessons.ts",
     "backup": "tsx scripts/backup-db.ts",
     "drill": "tsx scripts/drill.ts",
+    "proof:autofill": "tsx scripts/proof-autofill.ts",
     "smoke:maya": "tsx scripts/smoke-maya.ts",
     "smoke:pipeline": "tsx scripts/smoke-pipeline.ts",
     "n8n:openapi": "tsx scripts/n8n-openapi.ts",

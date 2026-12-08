@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { KNOWN, kindsOfNotChecked } from "@/lib/cant-do";
 import { checkHandover, itemsForKai, withSecret, GENERATED_SECRET_STANDIN } from "@/lib/handover/check";
 import { parseDefinition } from "@/lib/handover/definition";
 import { jobSecret, newSecret, ownedBy } from "@/lib/handover/run";
@@ -135,6 +136,9 @@ describe("Kai's check and a step that takes no login", () => {
     // The one drop-down n8n shows only in its editor is said once, not guessed and not blamed on a missing login.
     expect(r.notChecked).toEqual(['1 value of the step "Read Settings" could not be looked up (for example filters.conditions[0].condition): it takes no login, and n8n shows this list only inside its editor.']);
     expect(JSON.stringify(r)).not.toContain("no saved login yet");
+    // It is a limit of the office, so it is on the "Can't do yet" list and counted where it is met (seen in the proof of 2026-12-08).
+    expect(kindsOfNotChecked(r.notChecked)).toEqual(["list_only_in_editor"]);
+    expect(KNOWN.list_only_in_editor.now).toContain('"Could not be checked"');
   });
 
   it("turns a table named by its name only into its real ID as well", async () => {

@@ -147,6 +147,11 @@ export const KNOWN = {
     now: "n8n offers no one way to ask for a mapper's columns. Where a step type has no column list in any of its operations, mapped columns are not compared with the real ones.",
     upgrade: "Use the step type's own \"get rows\" operation through the login to read one row and take the column names from it.",
   },
+  list_only_in_editor: {
+    title: "A list that n8n shows only inside its editor cannot be read",
+    now: "A step that takes no login (one of n8n's own steps) has no account the office could ask through. The office reads the names and the columns of n8n's own data tables itself; any other list of such a step is filled in only inside n8n's editor, so a value picked from it is not compared with the real list. The check says so under \"Could not be checked\".",
+    upgrade: "Run such a step once in the job's [TEST] copy, on the job's own test table, and read n8n's own answer when a picked value is refused; or ask for the list itself as soon as n8n's access for agents offers lists for steps without a login.",
+  },
   rate_limited: {
     title: "n8n answered \"too many requests\"",
     now: "Many questions in a row make n8n refuse for a while. When a test cannot be started for that reason the loop waits and starts it again (twice, then it stops). A check of a step does not wait: what was not read is listed under \"Could not be checked\".",
@@ -278,6 +283,7 @@ export function kindsOfNotChecked(lines: string[]): CantDoKind[] {
   for (const l of lines) {
     if (/gave no exact definition/.test(l)) kinds.add("no_definition");
     if (/offers no list of this step's columns/.test(l)) kinds.add("no_column_list");
+    if (/shows this list only inside its editor/.test(l)) kinds.add("list_only_in_editor");
     if (/\b429\b|too many requests|rate.?limit/i.test(l)) kinds.add("rate_limited");
     if (/takes its value from a formula/.test(l)) kinds.add("value_from_formula");
     if (/does not say which kind of step it is/.test(l)) kinds.add("kind_not_known");

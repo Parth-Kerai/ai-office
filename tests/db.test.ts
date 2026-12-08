@@ -59,12 +59,12 @@ describe("where the database is kept (found in the review of 2026-11-15: a live 
   it("is decided in one place, for the app and for every command that opens the real database", () => {
     const src = (file: string) => readFileSync(path.join(process.cwd(), file), "utf8");
     expect(src("lib/db.ts")).toContain("const file = dbFile();");
-    for (const file of ["scripts/check-delete.ts", "scripts/drill.ts", "scripts/backup-db.ts"]) {
+    for (const file of ["scripts/check-delete.ts", "scripts/drill.ts", "scripts/proof-autofill.ts", "scripts/backup-db.ts"]) {
       expect(src(file), file).toContain("dbFile()");
       expect(src(file), file).not.toMatch(/"data", "ai-office\.db"/);
     }
     // A command that opens the database reads .env first, or it would open the wrong one.
-    for (const file of ["scripts/cant-do.ts", "scripts/save-lessons.ts", "scripts/backup-db.ts", "scripts/check-delete.ts", "scripts/drill.ts", "scripts/rebuild-job.ts"]) {
+    for (const file of ["scripts/cant-do.ts", "scripts/save-lessons.ts", "scripts/backup-db.ts", "scripts/check-delete.ts", "scripts/drill.ts", "scripts/proof-autofill.ts", "scripts/rebuild-job.ts"]) {
       expect(src(file), file).toMatch(/config\(\{ path: "\.env"/);
     }
   });
