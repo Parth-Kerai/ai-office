@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { loadJobFiles } from "@/lib/agents/team";
+import { KNOWN, listCantDo } from "@/lib/cant-do";
 import { createClient, createJob, getFlow, insertRun, openDb, setFlow, updateJob, type DB, type JobFlowState } from "@/lib/db";
 import { useHandoverTools, useTableSource } from "@/lib/handover/run";
 import { checkAgain, prepareSave, stillOpen, type SavePrep } from "@/lib/handover/save";
@@ -117,6 +118,9 @@ describe("a workflow with something still open", () => {
     // The list is the job's, so both offices show it.
     expect(getFlow(db, job.id).handover!.owner).toEqual(first.open);
     expect(n8n.calls.filter((c) => c.startsWith("create"))).toEqual([]);
+    // Something the office does not make is a known limit: counted on its "Can't do yet" list, by kind of step only.
+    const met = () => listCantDo(db).find((r) => r.kind === "missing_not_made")!;
+    expect(met()).toMatchObject({ title: KNOWN.missing_not_made.title, seen_count: 1, seen_with: "dataTable" });
 
     // The owner makes the table by hand in n8n, then presses "Check again".
     n8n.tables.push({ id: "tblCafeOrders0001", name: "Cafe Orders", columns: [col("customer"), col("total", "number")] });
@@ -127,6 +131,8 @@ describe("a workflow with something still open", () => {
     expect(getFlow(db, job.id).handover!.owner).toEqual([]);
     expect(stillOpen(again, undefined)).toBeNull();
     expect(isRunning(job.id)).toBe(false);
+    // Nothing is missing any more, so nothing more was counted.
+    expect(met().seen_count).toBe(1);
   });
 
   it("'Check again' makes nothing in n8n: a table the build declares is only made when the workflow is saved", async () => {

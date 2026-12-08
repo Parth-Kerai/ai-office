@@ -1021,6 +1021,76 @@ Since the merge the owner has used the office by themselves; no code changed bet
 - **Checked**: before the delete, that the copy holds the job and its rows. After it: only those rows are gone (jobs 6 to 5, clients 6 to 5, messages 60 to 58, runs 88 to 87, cost lines 86 to 85); Hana's tables, the log and the "Can't do yet" list have the same number of rows as before; the database passes its check and no row points at something missing. The app was not running during the delete.
 - No code was changed: an unfinished job still cannot be deleted from inside the office.
 
+## Autofill (branch `autofill`; tag `before-autofill` at 3e5b12d; NOT merged)
+The owner's request of 2026-12-08: "SAFETY FIRST: my AI Office works well. Make a git tag "before-autofill" and work on a new branch "autofill". Don't merge without asking me. PLAN FIRST, no changes until I say yes. Keep all tests passing. Only Kai, Rosa and Hana may change."
+
+The problem, in the owner's words: the "[TEST] Timesheet TEST App" job came out with empty settings. 11 Data Table steps had no table, "Copy Template" had no Google Doc, the Drive, Docs and Anthropic steps had no login, and 7 webhooks were switched off. The workflow could not even start ("12 nodes have issues"). "Fix it for ANY app and ANY workflow":
+1. Before saving a workflow, look up every data table, file, folder, sheet, channel and login by name in the real n8n and fill in the real ID.
+2. If a data table the job needs does not exist, create it with the right columns (exact names and capitals). Never reuse a table that another live workflow already uses; make a new one for this job.
+3. Pick the existing login for each app automatically, with the right login type. With none: "You must do this" with the exact clicks.
+4. Never leave webhooks or steps switched off unless the owner asked, or the reason is written down.
+5. After building, check every step: no empty required setting, no placeholder, no REPLACE_WITH text. If anything is blank, fix it before showing the workflow.
+6. Secret tokens: only letters and numbers (no ?, @, & or spaces), so they work in a web link.
+7. Save this as a general lesson for Hana.
+8. Prove it with one small test build, then explain in simple steps what changed.
+
+"Never touch workflow cKdGosy0b8Olnmai (my live Timesheet app)."
+
+### Why the Timesheet build came out empty (read from the job's record and from n8n, read-only)
+- **Tables**: Kai named the three tables correctly and left the IDs for the office to fill in. The office could not: a Data Table step takes no login, and n8n's look-up tool refuses any step without one (tried on 2026-12-08). The office also had no way to make a table.
+- **The Doc**: the owner had no Google Drive login in n8n that day, so "Copy Template" could not be looked up. After the login was added, nothing looked again.
+- **The [TEST] copy made it worse than the build was**: it took every login off and put back only Sheets, Gmail and Gemini, so the Anthropic and Docs logins (right in the build) were removed. It also switches off every trigger but the first: 7 of the 8 webhooks. The reasons were on the office's card, not on the steps.
+- **Tokens**: that build kept its token and PIN in rows of its Settings table, which the owner had to type. The office's own secret could contain "-" and "_".
+
+### The owner's yes (2026-12-08)
+"Yes to the plan and to A, B, C, D and E. For C: keep a list of every "[TEST]" table the office creates, and show it in the job's report so I can delete old ones by hand. Never delete a table yourself. Stop the office now, build in the five steps with tests and a commit after each, then run the proof and stop. Never touch cKdGosy0b8Olnmai."
+- **A.** Read data tables: names, columns and which workflows use them. Never a row.
+- **B.** Create a data table with its first rows. Never change, rename or delete a table, a column or an existing row.
+- **C.** Test tables: each [TEST] copy gets its own "[TEST] ..." tables, emptied before a test pass, so tests never write into a real table.
+- **D.** The proof costs AI money: about US$0.40 expected, stop at US$1.00.
+- **E.** The office is stopped while this is built (a branch is not a separate copy: the running office uses the folder's files).
+
+### Step 1: Kai's check reads n8n's own data tables (commit 40bd7fe; free, reads only)
+- A step that takes no login is now looked up like any other: `lib/handover/tables.ts` answers the step's lists from two GET-only reads of the n8n client (a table's name, its columns, and which workflows use it; never a row).
+- A table named by name gets its real ID. The columns a step filters, sorts or maps are compared with the table's real columns, capitals included.
+- A table another workflow uses is never filled in, and a step that points at one is a finding ("taken"), also when it is named by ID. The job's own workflows do not count.
+- A step that takes no login is no longer told "no saved login yet". n8n's false alarm about "subnodes" is dropped when a part is connected to the AI step.
+- A secret the office makes is letters and numbers only (`jobSecret`). A job that already has a secret keeps it.
+- Kai's rules: name a data table exactly and leave the ID to the office; never copy an ID from an example.
+
+### Step 2: the office makes the data tables a job needs (commit 9a69c30)
+- Kai declares every data table his workflow uses (`dataTables` in his build: exact name, columns with a type, first rows). His input lists the owner's tables he may use: only those nobody else uses.
+- `planTables` (pure) works out what happens with each declared table: use the job's own, use a free one of that name that has the columns, or make one. A table another workflow or another job uses is never used: the job gets its own, under a name of its own.
+- **Seen live (read-only)**: n8n's own "who uses this table" answer missed three real uses. So the office also looks at every workflow itself for steps that point at a table, also by name only.
+- `lib/handover/setup.ts` is the one place that makes a table, and only when the owner saves the workflow to n8n. The job's secret goes into a first row only on the way to n8n. The job's tables are kept on its record (`flow.tables`).
+- Before "Push to my n8n" and "Upload [TEST] copy" (`prepareSave`) the tables are made and Kai's check runs again, so every ID that can be filled in is filled in. "Test and fix" does the same at its start and after a fix. Nothing is made while the team builds.
+- n8n client: `createDataTable` (two POSTs, never repeated). "Delete" names the job's tables and leaves them in n8n.
+
+### Step 3: nothing is saved to n8n while something is still open (commit e2eedfd)
+- "Push to my n8n" and "Upload [TEST] copy" stop after the check that runs just before saving when anything is still on the "You must do this" list (`stillOpen`). The workflow is saved as it is only from the owner's yes to a question; the request then says how many open things the owner was shown, and the server stops again when it finds more.
+- "Check again", a new button on Kai's card in both offices (`/api/jobs/[id]/check`): Kai's check against n8n as it is now. Free; it only reads n8n, makes no table and saves no workflow.
+- Kai's card shows what is still open, what the office does itself at saving time, the job's data tables, and what the office did at the last click. `lib/save-words.ts` holds the words both offices share.
+
+### Step 4: test copies say why a step is off, keep the saved logins, and use test tables of their own (commit 2dd0b11)
+- Every step a copy switches off carries the reason on the step itself, and one note at the top says that this is a copy and what differs from the real workflow.
+- The copy tested by hand keeps the owner's saved logins, under exactly the rules of the "Test and fix" copy: a step that changes another app's data runs only when test records were allowed for the job, a message step only to the test channel the owner named. Asked once per job, never assumed.
+- A Data Table step that works on the rows of one of the job's tables is pointed at that table's twin, "[TEST] <name>", which the office makes from the declared columns and first rows and empties at the start of a pass (`prepareTestTables`, `resetTestTables`; the client's one new changing call is `emptyTestTable`, which reads the table first and refuses anything that is not the office's own "[TEST] ..." table under the name on record). Every other Data Table step is off, and in Hana's copy of a live workflow all of them are off: this closes the gap in "Fix it for me" that was found with the plan.
+- A twin is only ever taken from the job's own list (`flow.testTables`), never because its name fits. The list is never taken off the job and is shown in Rosa's report, `test-results.md`, the go-live list, the hand-test card of both offices and the Delete question.
+- **A gap found in this step's own code before it was committed, and closed**: a test table was emptied without asking who uses it. A [TEST] copy that the owner had turned into a live app (exactly what happened with the Timesheet app) would have had its "[TEST] ..." tables emptied by the next "Upload [TEST] copy", "Send test" or "Test and fix". Now a test table is the office's only while nothing but the job's own switched-off test copy uses it (`testTablesTaken`: n8n's own list of users and the office's own look at every workflow, asked before a table is given to a copy and before every emptying, all or nothing). From the moment a copy is switched on, or any other workflow uses the table, it is marked for good (`inUse`), never emptied or tested with again, the job gets a new test table, and the owner is told not to delete the old one. When n8n cannot say, the table is left alone and no test is sent.
+- Each of 40 safety rules was taken out in turn to see that a test fails; all 40 were caught.
+
+### Step 5: the lessons, the "Can't do yet" list and the documents
+- **Lessons** (`lib/handover/lessons.ts`, `npm run lessons`): seven general lessons, each in words for any workflow that uses that kind of step, filed in Hana's list like every other lesson: a Data Table step with no table; a table another workflow uses; a step with no file; a login added after the build that was never picked up; a test copy that took logins off; entry points switched off with no reason on them; a secret that breaks a web link. Kai is given them before a build that uses such a step, Rosa before her review, and Hana shows them on a problem of that kind. The one about the office's own test copies is filed without a kind of step: only Hana shows it.
+- **"Can't do yet"**: three limits were written down with a suggested upgrade (only one entry point of a workflow is tested; something missing in another app is not made by the office; with step 4: a Data Table step without a test table stays off, and Hana cannot prove a fix on a Data Table step). Two entries were reworded (a step that writes needs the owner's yes, except for a sheet and n8n's own tables; the guides are written before the workflow is saved).
+- README and CLAUDE.md say what changed and which rules must be kept.
+
+### Limits that stay (told to the owner with the plan)
+- The office can make n8n's own data tables only. A missing Doc, sheet, folder or channel goes on "You must do this"; "Check again" fills it in once it exists.
+- Two logins for one app, and the job does not say which: it goes on the list for the owner to choose, never guessed.
+- Tests still enter through the first trigger only; the other entry points are off in a test copy, with the reason on each.
+- Omar's and Priya's guides are not changed, so a guide may still tell the owner to make a table the office already made.
+- At most six names are tried for a declared table's test table ("[TEST] <name>", "... - job <tag>", "(2)" to "(5)"); after that the steps stay off and the owner is asked to remove old "[TEST]" tables.
+
 ## Can't do yet
 <!-- cant-do-yet:start -->
 _The office keeps this list itself. Each time "Test and fix" meets something it cannot handle, it is counted here; something new is added with a suggested upgrade. Do not edit between the two markers: the office rewrites this part. To see it fresh: `npm run cant-do`._
@@ -1039,8 +1109,8 @@ _Nothing yet._
    - Today: A step that sends something to a person (a message, an SMS, a call, a public post, or an email from any app other than Gmail and Send Email) stays switched off in the test copy unless the owner named a test channel for that kind of step. It is told from what the step does, for any app, and reported as not tested.
    - Suggested upgrade: For message steps that cannot be pointed at a channel (a direct message, an SMS, an email from another app), read from the step's definition which setting holds the recipient, and point it at a test recipient the owner names per job, the way Gmail already goes to the owner's own address.
 4. **A step that writes into a real place is left off without the owner's yes**
-   - Today: Without the owner's yes to clearly fake [TEST] records, steps that change real data stay off and are reported as not tested.
-   - Suggested upgrade: Offer a test copy of the place itself (a duplicate table, list or database made for the job) so nothing real is written and no yes is needed.
+   - Today: Without the owner's yes to clearly fake [TEST] records, steps that change real data in another app stay off and are reported as not tested. Two kinds of place have a test place of their own and need no yes: a sheet (the test sheet) and one of n8n's own data tables (the job's test tables).
+   - Suggested upgrade: Offer a test copy of the place itself for other apps too (a duplicate database, list or board made for the job through the step's own login), so nothing real is written and no yes is needed.
 5. **A web call that changes something is never run in a test**
    - Today: An HTTP step that is not a plain read (GET) is always switched off in the test copy, because the office cannot know what the address does. It is reported as not tested.
    - Suggested upgrade: Let the owner name a test address for that step per job (a sandbox of the same service), and run the step against it.
@@ -1099,8 +1169,8 @@ _Nothing yet._
    - Today: The loop works on a job: a brief, a plan, a build and a test plan. A workflow made by hand in n8n has none of these, so only Hana's single fixes apply to it.
    - Suggested upgrade: "Adopt a workflow": read it from n8n, have Lena describe it as a plan and Rosa write tests for it, and keep it as a job from then on.
 24. **A change to a finished job does not update its documents**
-   - Today: "Fix or change this job" reruns Kai and Rosa only. The security review, the guides and the proposal may describe the old build.
-   - Suggested upgrade: After a change that passed its tests, offer "Update the documents too" (Omar, Priya; Leo only when the price tier changes).
+   - Today: "Fix or change this job" reruns Kai and Rosa only. The security review, the guides and the proposal may describe the old build. They are also written before the workflow is saved to n8n, so a guide may still tell the owner to make a data table or to choose a login that the office has since made or chosen; the list on Kai's card and in you-must-do-this.md is the one that is up to date.
+   - Suggested upgrade: After a change that passed its tests, offer "Update the documents too" (Omar, Priya; Leo only when the price tier changes). After a save to n8n, add a short dated note to the job's package saying what the office made and filled in, without running an agent again.
 25. **A deleted job cannot be brought back with a button**
    - Today: A delete keeps a full backup (the database, the folder, each workflow as a file) and a text file with the steps, but putting the job back is done by hand.
    - Suggested upgrade: A "Restore" in Settings that lists the backups and puts a job's rows and folder back, and unarchives its workflows on request.
@@ -1122,6 +1192,18 @@ _Nothing yet._
 31. **A step that reaches people as a side effect is not recognised as a message**
    - Today: Some steps tell people something without "sending a message": a calendar event that emails its guests, a task that notifies the person it is given to. The office tells a message step from its kind (send, post, reply, a new message), so these count as ordinary writes: they run only with the owner's yes to test records, with the sample data's names.
    - Suggested upgrade: Ask once per job, for each step that writes, whether it tells anybody; and read the step's definition for settings such as "send updates" or "notify" and switch them off in the test copy.
+32. **A Data Table step is only run in a test on the job's own test table**
+   - Today: In a test copy a Data Table step runs on the job's own [TEST] table, never on a real one. A step whose table the build does not declare, that picks its table with a formula, or that works on a whole table (makes, renames, empties or deletes one) stays off and is reported as not tested.
+   - Suggested upgrade: Make a test table for every table a build uses, also one it does not declare (same columns, never a row), and give a step that picks its table with a formula a test table chosen from the sample data.
+33. **Only one entry point of a workflow is tested**
+   - Today: A test copy keeps one trigger switched on and switches every other one off, with the reason written on the step, so that a test starts in one known place. A workflow with several entry points (several webhooks, or a form and a schedule) is tested through that one only; the others are reported as not tested.
+   - Suggested upgrade: Let each test case name the entry point it starts at, and keep that trigger on for the test (the copy is updated in place between tests), so every entry point is run at least once.
+34. **Something missing in another app is not made by the office**
+   - Today: The office makes one of n8n's own data tables when the build declares it and it does not exist. A file, folder, sheet, channel or database that does not exist in another app, and a table the build does not declare, is not made: it goes on the owner's list with the exact clicks, and the next check fills it in once it exists.
+   - Suggested upgrade: Where the kind of step itself can make the thing (its definition from n8n has a create operation), make it once through the owner's saved login in a switched-off test workflow, with the owner's yes for that job, and fill in the new ID.
+35. **Hana cannot prove a fix on a step that uses one of n8n's own data tables**
+   - Today: In the test copy Hana makes to prove a fix, every Data Table step is switched off, so a test never reads or writes a real table. When the failing step is one of them, Hana teaches instead of fixing.
+   - Suggested upgrade: Give Hana's test copy its own [TEST] tables, made with the same columns as the real ones (columns only, never a row), the way a job's test copy has them.
 <!-- cant-do-yet:end -->
 
 ## Open questions for the user
@@ -1136,3 +1218,5 @@ Nothing is open in the 2D office.
 3D office: Phase B (live data and movement) is done on branch `3d-office`, including the owner's three follow-up answers (runs list, cheering). Phase C, step 1 (real chat with Maya and the agents, the jobs board) is approved, and "Follow the job" is added. Steps C2 (the panels' real documents and every button) and C3 (Hana's panel and her task lists, settings in Sam's cabinet, the 2D fallback switch) are done and approved. All three phases of the plan are built, and a production build passes. It is in `main` since the merge of 2026-11-15; the classic 2D office stays the default (the owner's words at the merge). Still the owner's to decide: making the 3D office the default.
 
 Self-fix (branch `self-fix`): steps 0, 1 and 2 are built. Step 1 was proven on a real rebuild of BrightPath. Step 2 (the self-fix loop, Kai's two additions) ran four times for real on BrightPath on 2026-11-15. The faults the first goes showed are fixed (fresh IDs on every pass; a main test that does not reach its end is never a pass; Rosa's order of tests is kept), and the fourth go passed all 9 tests. Not yet seen for real: Kai fixing a build inside the loop. Step 3 (the finish line and the go-live list) is built and was proven on throwaway workflows in the real n8n (create, apply after a backup, roll back, ask first when changed by hand); it has not run on a real job, and for BrightPath (switched on, set up by hand) it only ever asks. Step 4 (every cause and fix becomes a lesson; Kai and Rosa read the matching lessons before every build, review and debug) is built, and the lessons from BrightPath's original build are saved. Step 5 (the live view: each step in the bar, Rosa and Kai shown working, a report after each go, and the "Test and fix" and "Finish line" card in the 3D office too) is built. After it, on the owner's request: "Test and fix" for every kind of trigger and Kai's check of column mappings, proven on the Sunrise Cafe job (see "Every kind of trigger, and column mappings" above). Then, also on the owner's request: "Fix or change this job" and "Delete" for finished jobs in both offices, proven on throwaway workflows (delete) and on the Sunrise Cafe job (the change; the real workflow was not changed, and the owner decided to leave it as it is). Then "Debug like an expert" (four steps, a stop after each): step 1, the investigation of a failed step against n8n's definition and the real data in the app, is built and proven read-only against the real n8n; step 2, the "Can't do yet" list the office keeps itself in one marked section of this file, is built; step 3, the fault drill on a scratch copy of Sunrise, ran for real for US$0.46 (the new stop on a "not found" without an AI call; Kai fixing a build inside the loop, seen for real for the first time; the owner's tab example caught before the tests); step 4, the same investigation for Hana's cards (any workflow in n8n), is built and was checked read-only on three real failed runs. All four steps of "Debug like an expert" are built. After them: a read-only review of the whole branch, its five highest fixes, and the live database moved out of OneDrive to `%LOCALAPPDATA%\AIOffice` (see "Review of the whole branch" above). Waiting for the owner's feedback. Left of the plan: step 6, a proof on a fresh job from start to finish (paid; the owner decides which job). Merged into `main` on 2026-11-15 with the owner's yes before each step (see "Merged into main" above).
+
+Autofill (branch `autofill`, the owner's request of 2026-12-08): all five steps are built and committed on the branch (see "Autofill" above): the check reads n8n's own data tables, the office makes the tables a job needs, nothing is saved to n8n while something is still open, test copies say why a step is off and use test tables of their own, and what was learned is in Hana's lessons. It is NOT merged and NOT pushed: the owner decides. The project folder is on branch `autofill`; `main` and the tag `before-autofill` are the office as it was before.

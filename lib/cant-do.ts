@@ -49,13 +49,23 @@ export const KNOWN = {
   },
   write_step_off: {
     title: "A step that writes into a real place is left off without the owner's yes",
-    now: "Without the owner's yes to clearly fake [TEST] records, steps that change real data stay off and are reported as not tested.",
-    upgrade: "Offer a test copy of the place itself (a duplicate table, list or database made for the job) so nothing real is written and no yes is needed.",
+    now: "Without the owner's yes to clearly fake [TEST] records, steps that change real data in another app stay off and are reported as not tested. Two kinds of place have a test place of their own and need no yes: a sheet (the test sheet) and one of n8n's own data tables (the job's test tables).",
+    upgrade: "Offer a test copy of the place itself for other apps too (a duplicate database, list or board made for the job through the step's own login), so nothing real is written and no yes is needed.",
   },
   table_step_off: {
     title: "A Data Table step is only run in a test on the job's own test table",
     now: "In a test copy a Data Table step runs on the job's own [TEST] table, never on a real one. A step whose table the build does not declare, that picks its table with a formula, or that works on a whole table (makes, renames, empties or deletes one) stays off and is reported as not tested.",
     upgrade: "Make a test table for every table a build uses, also one it does not declare (same columns, never a row), and give a step that picks its table with a formula a test table chosen from the sample data.",
+  },
+  other_entry_off: {
+    title: "Only one entry point of a workflow is tested",
+    now: "A test copy keeps one trigger switched on and switches every other one off, with the reason written on the step, so that a test starts in one known place. A workflow with several entry points (several webhooks, or a form and a schedule) is tested through that one only; the others are reported as not tested.",
+    upgrade: "Let each test case name the entry point it starts at, and keep that trigger on for the test (the copy is updated in place between tests), so every entry point is run at least once.",
+  },
+  missing_not_made: {
+    title: "Something missing in another app is not made by the office",
+    now: "The office makes one of n8n's own data tables when the build declares it and it does not exist. A file, folder, sheet, channel or database that does not exist in another app, and a table the build does not declare, is not made: it goes on the owner's list with the exact clicks, and the next check fills it in once it exists.",
+    upgrade: "Where the kind of step itself can make the thing (its definition from n8n has a create operation), make it once through the owner's saved login in a switched-off test workflow, with the owner's yes for that job, and fill in the new ID.",
   },
   sub_workflow_off: {
     title: "A step that runs another workflow, or a command, is never run in a test",
@@ -174,8 +184,8 @@ export const KNOWN = {
   },
   documents_not_redone: {
     title: "A change to a finished job does not update its documents",
-    now: "\"Fix or change this job\" reruns Kai and Rosa only. The security review, the guides and the proposal may describe the old build.",
-    upgrade: "After a change that passed its tests, offer \"Update the documents too\" (Omar, Priya; Leo only when the price tier changes).",
+    now: "\"Fix or change this job\" reruns Kai and Rosa only. The security review, the guides and the proposal may describe the old build. They are also written before the workflow is saved to n8n, so a guide may still tell the owner to make a data table or to choose a login that the office has since made or chosen; the list on Kai's card and in you-must-do-this.md is the one that is up to date.",
+    upgrade: "After a change that passed its tests, offer \"Update the documents too\" (Omar, Priya; Leo only when the price tier changes). After a save to n8n, add a short dated note to the job's package saying what the office made and filled in, without running an agent again.",
   },
   restore_deleted_job: {
     title: "A deleted job cannot be brought back with a button",

@@ -1,5 +1,6 @@
 import type { OfficeEvent } from "../agents/runner";
 import { loadJobFiles } from "../agents/team";
+import { noteCantDo, syncCantDoFile } from "../cant-do";
 import { getFlow, getJob, setFlow, type DB } from "../db";
 import { holdJob } from "../orchestrator";
 import { ownerList, type HandoverTools } from "./check";
@@ -59,6 +60,10 @@ async function pass(db: DB, jobId: string, client: TableMaker | null, publish: (
     const tables = client ? await setUpTables(db, jobId, client) : NOTHING;
     const { report, runId } = await checkEveryStep(db, jobId, publish, tools);
     closeCheck(db, jobId, runId, report, true, publish);
+    // Something a step points at does not exist, and it is nothing the office makes (it makes n8n's own declared data
+    // tables only): a known limit, counted on the "Can't do yet" list by kind of step. Counting never fails a save.
+    const missing = report.items.find((i) => i.lesson?.errorType === "wrong_resource");
+    if (missing && noteCantDo(db, "missing_not_made", missing.lesson?.nodeType)) syncCantDoFile(db);
     const open = [...ownerList(report), ...tables.problems];
     if (tables.problems.length) {
       // What could not be made is the owner's to do, like everything else on the list.

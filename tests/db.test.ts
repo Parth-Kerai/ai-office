@@ -64,7 +64,7 @@ describe("where the database is kept (found in the review of 2026-11-15: a live 
       expect(src(file), file).not.toMatch(/"data", "ai-office\.db"/);
     }
     // A command that opens the database reads .env first, or it would open the wrong one.
-    for (const file of ["scripts/cant-do.ts", "scripts/backup-db.ts", "scripts/check-delete.ts", "scripts/drill.ts", "scripts/rebuild-job.ts"]) {
+    for (const file of ["scripts/cant-do.ts", "scripts/save-lessons.ts", "scripts/backup-db.ts", "scripts/check-delete.ts", "scripts/drill.ts", "scripts/rebuild-job.ts"]) {
       expect(src(file), file).toMatch(/config\(\{ path: "\.env"/);
     }
   });

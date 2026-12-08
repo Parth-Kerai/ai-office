@@ -1275,6 +1275,29 @@ describe("\"Test and fix\" uses the job's test tables (lib/self-fix/loop.ts)", (
     expect(stepOf(copy, "Save Order")).toMatchObject({ disabled: true, notesInFlow: true });
   });
 
+  it("tests through one entry point: every other one is off with its reason, reported as not tested, and counted", async () => {
+    const db = openDb(":memory:");
+    const base = cafeWorkflow();
+    // A second way in: its own webhook, which joins the same steps.
+    const twoWays = {
+      ...base,
+      nodes: [...base.nodes, n("Cancel Webhook", "n8n-nodes-base.webhook", { httpMethod: "POST", path: "cancel" }, { typeVersion: 2.2 })],
+      connections: { ...base.connections, "Cancel Webhook": { main: [[{ node: "Read Settings", type: "main", index: 0 }]] } },
+    };
+    const job = jobWith(db, cafeBuild({ workflow: twoWays }), answered);
+    const o = office();
+    const state = await runSelfFix(db, job.id, noModel, deps(o));
+    expect(state.status).toBe("passed");
+    expect(state.notTested).toEqual(['"Cancel Webhook": extra trigger switched off for the test.']);
+    expect(state.cantDo).toContain(KNOWN.other_entry_off.title);
+    expect(KNOWN.other_entry_off.upgrade).toContain("every entry point is run at least once");
+    // The reason is on the step itself in n8n, and the first entry point is the one that stays on.
+    const copy = o.workflows.get(o.log.created[0])! as unknown as N8nWorkflowInput;
+    expect(stepOf(copy, "Cancel Webhook")).toMatchObject({ disabled: true, notesInFlow: true });
+    expect(String(stepOf(copy, "Cancel Webhook").notes)).toContain("it is another way to start this workflow");
+    expect(stepOf(copy, "Order Webhook").disabled).toBeUndefined();
+  });
+
   it("says in the report when a test table could not be emptied, and goes on", async () => {
     const db = openDb(":memory:");
     const job = jobWith(db, cafeBuild(), answered);

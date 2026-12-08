@@ -562,6 +562,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         else if (/could message real people or change another system/.test(line)) cant(stepRole(off) === "http_write" ? "http_write_off" : "message_step_off", off.type);
         else if (/uses a real login|AI step's memory/.test(line)) cant("other_login_off", off.type);
         else if (/data table/.test(line)) cant("table_step_off", off.type);
+        else if (/extra trigger switched off/.test(line)) cant("other_entry_off", off.type);
       }
       // A faked trigger is not a tested trigger: said plainly, with the one test only the owner can do.
       if (copy.start === "app") cant("app_trigger_faked", String(trigger.node.type ?? ""));
