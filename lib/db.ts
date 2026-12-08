@@ -449,6 +449,14 @@ export interface JobFlowState {
     changed?: string[]; confirmed?: number; notChecked?: string[];
     /** What the office makes itself when the workflow is saved to n8n (a data table that does not exist yet). */
     later?: string[];
+    /**
+     * The data tables the office could make for the job when this check ran ("Create missing tables"; lib/handover/save.ts,
+     * `TableOffer` in lib/handover/tables.ts). Only what the cards offer: the server reads n8n again before it makes anything.
+     */
+    make?: Array<{
+      name: string; declared: string; columns: Array<{ name: string; type: string }>; rows: number;
+      why: "missing" | "taken" | "columns" | "unclear"; instead: string | null; users: string[]; lacks: string[]; fromSteps: string[];
+    }>;
     /** The job's webhooks: the full address to paste into the calling app (with the job's secret when it travels in the address). */
     addresses?: Array<{ step: string; method: string; url: string; secret: { sentAs: "query" | "header"; name: string } | null }>;
   };

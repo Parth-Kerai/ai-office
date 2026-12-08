@@ -543,6 +543,9 @@ section.st-jobbar-folded { width: auto; padding: 0; }
 .st-work-did { padding: 8px 10px; border-radius: var(--st-r-sm); background: var(--st-washi-2); font-size: var(--st-fs-caption); overflow-wrap: anywhere; }
 .st-work-more { font-size: var(--st-fs-caption); color: var(--st-ink-2); }
 .st-work-more summary { cursor: pointer; }
+/* "Create missing tables": the button, with one line beside it saying what it does. */
+.st-work-make { display: flex; flex-wrap: wrap; align-items: center; gap: var(--st-2); font-size: var(--st-fs-caption); }
+.st-work-make .st-work-dim { flex: 1 1 14rem; }
 .st-work-steps { margin: 0; padding-left: 1.4em; list-style: decimal; font-size: var(--st-fs-caption); display: grid; gap: 3px; }
 .st-work-h { margin: var(--st-4) 0 var(--st-2); }
 .st-work-h:first-child { margin-top: 0; }

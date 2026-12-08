@@ -131,7 +131,8 @@ describe("3D office: the buttons use the office's own addresses, unchanged", () 
     expect(all).toEqual([
       "/api/jobs/*", // the base itself
       "/api/jobs/*/answer", "/api/jobs/*/cap", "/api/jobs/*/check", "/api/jobs/*/gate", "/api/jobs/*/package", "/api/jobs/*/proposal-pdf", "/api/jobs/*/push",
-      "/api/jobs/*/redo-proposal", "/api/jobs/*/resume", "/api/jobs/*/test-run", "/print/proposal/*",
+      // "/tables": "Create missing tables" on Kai's card (the owner's request of 2026-12-08), the twin of the 2D card's button.
+      "/api/jobs/*/redo-proposal", "/api/jobs/*/resume", "/api/jobs/*/tables", "/api/jobs/*/test-run", "/print/proposal/*",
     ]);
   });
 

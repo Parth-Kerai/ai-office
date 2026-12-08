@@ -4,7 +4,7 @@ import { isLive, type N8nDataTable, type N8nNewTable, type N8nTableUsers } from 
 import { GENERATED_SECRET_STANDIN, withSecret } from "./check";
 import type { TestTableTwin } from "../test-run";
 import { buildTables, jobSecret, tableJob } from "./run";
-import { DATA_TABLE, TEST_TABLE_PREFIX, missingColumns, namesFor, planNote, tableChoice, tableReader, type DeclaredTable, type JobTable, type TableSource, type TestTableEntry } from "./tables";
+import { DATA_TABLE, TEST_TABLE_PREFIX, missingColumns, namesFor, planNote, tableChoice, tableReader, type DeclaredTable, type JobTable, type TablePlan, type TableSource, type TestTableEntry } from "./tables";
 
 export { testTableIds, testTablesOf, testTablesUsed } from "./tables";
 
@@ -65,7 +65,15 @@ export interface TableSetup {
   notes: string[];
   /** What could not be done, and what the owner can do about it. */
   problems: string[];
+  /** Set when the caller's gate said no once n8n was read: nothing was made and nothing was put on record. This is why. */
+  refused?: string;
 }
+
+/**
+ * A caller's last word before anything is made ("Create missing tables": the owner said yes to an exact list).
+ * It is asked once, with what the office is about to do as n8n is at that moment. A text stops everything.
+ */
+export type TablesGate = (plans: TablePlan[]) => string | null;
 
 const quote = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
 const short = (err: unknown) => (err instanceof Error ? err.message : "error").replace(/\.$/, "").slice(0, 200);
@@ -81,21 +89,33 @@ const rowsAsText = (rows: Array<Record<string, unknown>>) => rows.map((r) => Obj
  * Makes every declared table of the job's newest build that does not exist
  * yet, and puts the tables the job uses on its record. Never throws: what
  * could not be done comes back under `problems`.
+ *
+ * With a `gate`, n8n is read once, the gate is asked with exactly the plan
+ * that would be carried out, and nothing is made or recorded unless it agrees
+ * (`refused`). One read, one plan, one decision: what the gate saw is what is done.
  */
-export async function setUpTables(db: DB, jobId: string, client: TableMaker, now: Date = new Date()): Promise<TableSetup> {
+export async function setUpTables(db: DB, jobId: string, client: TableMaker, now: Date = new Date(), gate?: TablesGate): Promise<TableSetup> {
   const out: TableSetup = { made: [], notes: [], problems: [] };
   const build = loadJobFiles(db, jobId).build;
   // The tables Kai declares, and the ones only the build's own steps describe (a build made before Kai declared tables).
   const declared = buildTables(db, jobId, build).tables;
-  if (!build || declared.length === 0) return out;
+  if (!build || declared.length === 0) {
+    const stop = gate?.([]) ?? null;
+    return stop ? { ...out, refused: stop } : out;
+  }
 
   let plans: Awaited<ReturnType<ReturnType<typeof tableReader>["plan"]>>;
   try {
     plans = await tableReader(client, tableJob(db, jobId, build)).plan();
   } catch (err) {
-    out.problems.push(`The data tables in your n8n could not be read (${short(err)}), so no table was made. Try again in a minute.`);
+    const unread = `The data tables in your n8n could not be read (${short(err)}), so no table was made. Try again in a minute.`;
+    // With a gate nothing goes on that it did not see.
+    if (gate) return { ...out, refused: unread };
+    out.problems.push(unread);
     return out;
   }
+  const stop = gate?.(plans) ?? null;
+  if (stop) return { ...out, refused: stop };
   const secret = jobSecret(db, jobId, build);
   const at = now.toISOString();
   /** The record is saved after every table, so a later failure never loses what was already made. */

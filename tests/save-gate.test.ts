@@ -315,7 +315,9 @@ describe("the addresses that save a workflow, and 'Check again'", () => {
     // `checkAgain` is the pass with no client to make anything with.
     const save = src("lib/handover/save.ts");
     expect(save).toContain("return pass(db, jobId, null, publish, tools);");
-    expect(save).toContain("const tables = client ? await setUpTables(db, jobId, client) : NOTHING;");
+    // (The gate is the owner's yes to an exact list, for "Create missing tables": with no client there is nothing it could let through.)
+    expect(save).toContain("const tables = client ? await setUpTables(db, jobId, client, new Date(), gate) : NOTHING;");
+    expect(save.split("setUpTables(").length - 1).toBe(1);
     expect(using(/\bcheckAgain\(/)).toEqual(["app/api/jobs/[id]/check/route.ts", "lib/handover/save.ts"]);
     // The proof command stops at the same gate as the buttons, and has no way to say "save anyway".
     expect(using(/\bstillOpen\(/)).toEqual(["app/api/jobs/[id]/push/route.ts", "app/api/jobs/[id]/test-run/route.ts", "lib/handover/save.ts", "scripts/proof-autofill.ts"]);

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AGENT_BY_ID, type AgentId } from "@/config/agents";
 import { isPipelineStage } from "@/lib/job-state";
 import type { ChangeState } from "@/lib/job-tools";
+import type { TableOfferView } from "@/lib/save-words";
 import { JobTools } from "./JobTools";
 import type { JobRow } from "./types";
 
@@ -26,8 +27,8 @@ export interface JobLive {
     results: Record<string, { status: "pass" | "fail" | "not_run"; message: string; executionId: string | null; failedNode: string | null; nodesRun: string[]; at: string }>;
   };
   testable: { ok: true; trigger: "webhook" | "manual" } | { ok: false; reason: string };
-  /** Kai's check of every step: the owner's list and the address to paste. */
-  handover?: null | { checkedAt?: string; live?: boolean; steps?: number; owner?: string[]; later?: string[]; addresses?: Array<{ step: string; method: string; url: string }> };
+  /** Kai's check of every step: the owner's list, the data tables the office could make ("Create missing tables") and the address to paste. */
+  handover?: null | { checkedAt?: string; live?: boolean; steps?: number; owner?: string[]; later?: string[]; make?: TableOfferView[]; addresses?: Array<{ step: string; method: string; url: string }> };
   /** The job's own data tables in n8n: the ones the office made, and the owner's own that nothing else uses. */
   tables?: Array<{ name: string; made: boolean }>;
   /** The "[TEST]" data tables the office made in n8n for this job's test copies (it never deletes one). */

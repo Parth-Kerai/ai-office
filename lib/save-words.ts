@@ -29,12 +29,35 @@ export interface JobTableView {
   made: boolean;
 }
 
+/**
+ * A data table the office could make for the job, as the last check left it
+ * (`TableOffer` in lib/handover/tables.ts). It is only what the card offers:
+ * the server reads n8n again before it makes anything.
+ */
+export interface TableOfferView {
+  /** The name it gets in n8n. */
+  name: string;
+  /** The name the workflow uses for it. */
+  declared: string;
+  columns: Array<{ name: string; type: string }>;
+  /** How many first rows the office writes into it. */
+  rows: number;
+  /** No table of that name exists ("missing"), or the one that exists cannot be used for this job. */
+  why: "missing" | "taken" | "columns" | "unclear";
+  instead: string | null;
+  users: string[];
+  lacks: string[];
+  /** The steps its columns were read from. Empty: Kai listed the table himself. */
+  fromSteps: string[];
+}
+
 /** What the last check of every step left, as the job's state gives it. */
 export interface CheckView {
   checkedAt?: string;
   live?: boolean;
   owner?: string[];
   later?: string[];
+  make?: TableOfferView[];
 }
 
 const things = (n: number) => `${n} ${n === 1 ? "thing" : "things"}`;
@@ -93,6 +116,74 @@ export function tablesLine(tables: JobTableView[] | null | undefined): string | 
   if (!tables || tables.length === 0) return null;
   const names = tables.map((t) => `“${t.name}”${t.made ? "" : " (your own table)"}`).join(", ");
   return `${tables.length === 1 ? "This job's data table" : "This job's data tables"} in your n8n: ${names}.`;
+}
+
+// ---------- "Create missing tables" ----------
+
+/**
+ * The button on Kai's card (the owner's request of 2026-12-08: "when a data
+ * table is missing and its columns are known, "Check again" shows a "Create
+ * missing tables" button. It only creates tables, never changes, renames or
+ * deletes one. After creating, it runs "Check again" by itself and fills the
+ * new table into every step that uses it.").
+ */
+export const MAKE_TABLES = "Create missing tables";
+export const MAKING_TABLES = "Creating…";
+
+/** A kind of column in plain words. A kind this file does not know is shown as it is. */
+const KIND: Record<string, string> = { string: "text", number: "number", boolean: "yes/no", date: "date" };
+export const kindWord = (type: string): string => KIND[type] ?? type;
+
+const named = (names: string[]) => names.map((n) => `“${n}”`).join(", ");
+
+/** One line beside the button: what it does. */
+export function makeTablesHint(offers: TableOfferView[]): string {
+  return `Makes ${offers.length === 1 ? `“${offers[0].name}”` : `these ${offers.length} data tables`} in your n8n now, then checks every step again by itself. It asks first, and it saves no workflow.`;
+}
+
+/**
+ * What the request names: exactly what the owner is shown. Each table's
+ * name, its columns with their kinds, and the number of first rows. The
+ * server makes nothing when it would make anything else.
+ */
+export function shownTables(offers: TableOfferView[]): { tables: Array<{ name: string; columns: Array<{ name: string; type: string }>; rows: number }> } {
+  return { tables: offers.map((o) => ({ name: o.name, columns: o.columns.map((c) => ({ name: c.name, type: c.type })), rows: o.rows })) };
+}
+
+/**
+ * The question before any table is made: each table's exact name, every
+ * column with its kind, where the columns come from, and why a table gets a
+ * name of its own. Never asked when there is nothing to make.
+ */
+export function makeTablesQuestion(offers: TableOfferView[]): { title: string; body: string; yes: string } {
+  const one = (o: TableOfferView) => {
+    const lines = [
+      `“${o.name}”${o.declared !== o.name ? ` (this job's own table; the workflow calls it “${o.declared}”)` : ""}, with ${o.columns.length === 1 ? "1 column" : `${o.columns.length} columns`}:`,
+      o.columns.map((c) => `${c.name} (${kindWord(c.type)})`).join(", "),
+    ];
+    if (o.rows > 0) lines.push(`The office also writes ${o.rows === 1 ? "the first row" : `the ${o.rows} first rows`} the workflow needs in it.`);
+    if (o.fromSteps.length) lines.push(`The columns were read from this workflow's own ${o.fromSteps.length === 1 ? "step" : "steps"} ${named(o.fromSteps)}.`);
+    if (o.why === "taken") lines.push(`Why not “${o.instead}”: that table is used by ${named(o.users)}, and a job never shares a table by itself.`);
+    if (o.why === "columns") {
+      lines.push(
+        `Why not “${o.instead}”: that table ${o.lacks.length ? `has no column ${named(o.lacks)}` : "does not have the columns this workflow needs"}, and the office never changes a table. ` +
+          `If it is the table you mean, say no, add ${o.lacks.length === 1 ? "that column" : "those columns"} to it in n8n by hand (exact name, capitals included), and press “Check again”.`,
+      );
+    }
+    if (o.why === "unclear") lines.push(`Why not “${o.instead}”: your n8n has more than one table named like that.`);
+    return lines.join("\n");
+  };
+  const n = offers.length;
+  return {
+    title: `Create ${n === 1 ? "1 data table" : `${n} data tables`} in your n8n?`,
+    body:
+      `The office will make ${n === 1 ? "this data table" : `these ${n} data tables`} in your n8n:\n\n` +
+      offers.map(one).join("\n\n") +
+      "\n\nIt only makes new tables. It never changes, renames or deletes a table or a column, and it reads no row. " +
+      `Then it checks every step again by itself and fills ${n === 1 ? "the new table" : "each new table"} into every step that uses it.\n\n` +
+      "No workflow in n8n is changed. To get the filled-in workflow there, push it afterwards.",
+    yes: n === 1 ? "Create the table" : "Create the tables",
+  };
 }
 
 /** What the owner is told about the job's test tables, wherever they are listed. */

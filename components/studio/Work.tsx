@@ -5,7 +5,10 @@ import { AGENT_BY_ID, type AgentId } from "@/config/agents";
 import {
   DOC_FILE, costTotal, jobNeed, latestWork, logWho, prettyJson, testButton, testRows, type DocRun, type LiveJob, type WorkJob,
 } from "@/lib/studio/work";
-import { OPEN_HINT, checkedLine, copyIntro, didLines, openHeading, openQuestion, openWarning, saveFlags, tablesLine, testTablesLine } from "@/lib/save-words";
+import {
+  MAKE_TABLES, MAKING_TABLES, OPEN_HINT, checkedLine, copyIntro, didLines, makeTablesHint, makeTablesQuestion, openHeading, openQuestion, openWarning, saveFlags, shownTables, tablesLine,
+  testTablesLine,
+} from "@/lib/save-words";
 import type { ConfirmAsk } from "./AgentCard";
 import { JobTools } from "./JobTools";
 import { SelfFixCard } from "./SelfFix";
@@ -333,9 +336,12 @@ function Did({ lines }: { lines: string[] }) {
  * Kai's card: "Push to my n8n" and "Check again". The office creates the workflow switched off; it never switches it on.
  * Before it saves, the office makes the data tables the build declares and checks every step against n8n once
  * more. While something is still open the workflow is only saved after a question of its own.
+ *
+ * "Create missing tables" (shown when the last check found data tables the office can make): makes exactly the
+ * tables its question lists, then the office checks every step again by itself. It saves no workflow.
  */
 function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: LiveJob; onChanged: () => void; onConfirm: (ask: ConfirmAsk) => void }) {
-  const [busy, setBusy] = useState<null | "push" | "check">(null);
+  const [busy, setBusy] = useState<null | "push" | "check" | "tables">(null);
   const [error, setError] = useState<string | null>(null);
   const [did, setDid] = useState<string[]>([]);
   if (!live.hasBuild) return null;
@@ -343,6 +349,8 @@ function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: 
   /** What the last check of every step left for the owner. */
   const open = live.handover?.owner ?? [];
   const later = live.handover?.later ?? [];
+  /** The data tables the office could make when that check ran. */
+  const make = live.handover?.make ?? [];
   const checked = checkedLine(live.handover, whenLabel);
   const tables = tablesLine(live.tables);
   // A build that did not pass its tests is only pushed after a second question.
@@ -350,7 +358,7 @@ function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: 
   // A workflow with something still open is only saved after a question of its own.
   const unfilled = open.length;
 
-  const run = async (what: "push" | "check", send: () => Promise<unknown>) => {
+  const run = async (what: "push" | "check" | "tables", send: () => Promise<unknown>) => {
     setBusy(what);
     setError(null);
     setDid([]);
@@ -369,6 +377,8 @@ function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: 
   const push = () => (unfilled > 0 ? onConfirm({ ...openQuestion("push", unfilled), danger: true, onYes: send }) : send());
   // Free: it looks in n8n and fills in what is there now. It saves nothing to n8n.
   const check = () => void run("check", () => post(`/api/jobs/${jobId}/check`));
+  // Only from the owner's yes to the exact list: the request names what the question showed, and the server makes nothing else.
+  const makeTables = () => onConfirm({ ...makeTablesQuestion(make), onYes: () => void run("tables", () => post(`/api/jobs/${jobId}/tables`, shownTables(make))) });
   const ask = () => {
     const anyway = () =>
       untested
@@ -418,6 +428,14 @@ function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: 
             ))}
           </ul>
         </div>
+      )}
+      {make.length > 0 && (
+        <p className="st-work-make">
+          <button type="button" className="st-btn" disabled={busy !== null} onClick={makeTables}>
+            {busy === "tables" ? MAKING_TABLES : MAKE_TABLES}
+          </button>
+          <span className="st-work-dim">{makeTablesHint(make)}</span>
+        </p>
       )}
       {tables && <p className="st-caption">{tables}</p>}
       <Did lines={did} />

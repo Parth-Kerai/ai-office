@@ -452,6 +452,60 @@ export async function planTables(
   return plans;
 }
 
+/**
+ * A data table the office would make for a job, as the owner is shown it before saying yes ("Create missing
+ * tables", the owner's request of 2026-12-08): its exact name, every column with its kind, and why it is made.
+ */
+export interface TableOffer {
+  /** The name it gets in n8n. */
+  name: string;
+  /** The name the build uses for it (the two differ when the plain name cannot be used). */
+  declared: string;
+  columns: Array<{ name: string; type: string }>;
+  /** How many first rows the office writes into it (the rows themselves are never shown: one may hold the job's secret). */
+  rows: number;
+  /** No table of that name exists ("missing"), or the one that exists cannot be used for this job. */
+  why: "missing" | "taken" | "columns" | "unclear";
+  /** The existing table of the plain name that cannot be used. */
+  instead: string | null;
+  /** The workflows and jobs that use that table. */
+  users: string[];
+  /** The columns that table does not have. */
+  lacks: string[];
+  /** The steps its columns were read from. Empty: Kai declared the table. */
+  fromSteps: string[];
+}
+
+/** The tables a plan makes, as offers (pure). A table that is used as it is, or that cannot be decided now, is not one. */
+export function tableOffers(plans: TablePlan[]): TableOffer[] {
+  return plans.flatMap((p) =>
+    p.do === "create"
+      ? [{
+          name: p.name, declared: p.declared.name, columns: p.declared.columns.map((c) => ({ name: c.name, type: c.type })), rows: (p.declared.firstRows ?? []).length,
+          why: p.why, instead: p.instead, users: p.users, lacks: p.lacks ?? [], fromSteps: p.declared.fromSteps ?? [],
+        }]
+      : [],
+  );
+}
+
+/** What the owner said yes to, as a request names it: each table's exact name, its columns with their kinds, and the number of first rows. */
+export interface ShownTable {
+  name: string;
+  columns: Array<{ name: string; type: string }>;
+  rows: number;
+}
+
+/**
+ * One text for a list of tables to make, the same for two lists exactly when they would make the same tables: the
+ * same names (capitals included), the same columns with the same kinds in the same order, the same number of first
+ * rows. The order of the tables does not matter. The server compares what the owner was shown with what it would
+ * make now, and makes nothing when the two differ.
+ */
+export function offersKey(list: ShownTable[]): string {
+  const one = (t: ShownTable) => JSON.stringify([t.name, t.columns.map((c) => [c.name, c.type]), t.rows]);
+  return JSON.stringify(list.map(one).sort());
+}
+
 /** One sentence for the owner about a table that is made, saying why when the plain name could not be used. */
 export function planNote(p: Extract<TablePlan, { do: "create" }>): string {
   if (p.why === "taken") return `Your data table "${p.instead}" is used by ${p.users.map((u) => `"${u}"`).join(", ")}, and the office never points a job at a table another workflow uses, so this job gets its own table "${p.name}".`;

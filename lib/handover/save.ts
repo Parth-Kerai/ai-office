@@ -4,8 +4,9 @@ import { noteCantDo, syncCantDoFile } from "../cant-do";
 import { getFlow, getJob, setFlow, type DB } from "../db";
 import { holdJob } from "../orchestrator";
 import { ownerList, type HandoverTools } from "./check";
-import { checkEveryStep, closeCheck, handoverTools } from "./run";
-import { setUpTables, type TableMaker, type TableSetup } from "./setup";
+import { checkEveryStep, closeCheck, handoverTools, sourceOfTables, tableJob } from "./run";
+import { setUpTables, type TableMaker, type TableSetup, type TablesGate } from "./setup";
+import { offersKey, tableOffers, tableReader, type ShownTable, type TableOffer, type TableSource } from "./tables";
 
 /**
  * What happens just before a job's workflow is saved to n8n on the owner's
@@ -30,6 +31,14 @@ import { setUpTables, type TableMaker, type TableSetup } from "./setup";
  * only ever applies the build the tests passed on.
  *
  * "Check again" (`checkAgain`) is step 2 alone: it reads, and makes nothing.
+ *
+ * "Create missing tables" (`makeMissingTables`; the owner's request of
+ * 2026-12-08, after a check left five open things that were one missing
+ * table) is steps 1 and 2 without a save: the tables the last check offered
+ * are made now, from the owner's yes to an exact list, and every step is
+ * checked again right away. Every pass leaves on the job what the office
+ * could make at that moment (`flow.handover.make`), which is what the cards
+ * offer; the server never trusts that list, it reads n8n again.
  */
 
 export interface SavePrep {
@@ -45,8 +54,26 @@ export interface SavePrep {
 
 const NOTHING: TableSetup = { made: [], notes: [], problems: [] };
 
-/** One pass. `client` null: nothing is made in n8n, the check alone runs. */
-async function pass(db: DB, jobId: string, client: TableMaker | null, publish: (e: OfficeEvent) => void, tools: HandoverTools | null): Promise<SavePrep> {
+/**
+ * The data tables the office could make for the job right now, as n8n is at
+ * this moment: read, nothing made. It is what the button "Create missing
+ * tables" offers. Never fails: when n8n cannot be read there is no offer.
+ */
+async function offersFor(db: DB, jobId: string, source: TableSource | null): Promise<TableOffer[]> {
+  if (!source) return [];
+  try {
+    return tableOffers(await tableReader(source, tableJob(db, jobId, loadJobFiles(db, jobId).build)).plan());
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * One pass. `client` null: nothing is made in n8n, the check alone runs.
+ * `gate`: the owner said yes to an exact list of tables; nothing is made, and
+ * nothing else is done, unless the tables are exactly that list.
+ */
+async function pass(db: DB, jobId: string, client: TableMaker | null, publish: (e: OfficeEvent) => void, tools: HandoverTools | null, gate?: TablesGate): Promise<SavePrep> {
   const known = () => getFlow(db, jobId).handover?.owner ?? [];
   const not = (why: string): SavePrep => ({ checked: false, why, tables: NOTHING, changed: [], open: known() });
   if (!loadJobFiles(db, jobId).build) return not("Kai has not built a workflow for this job yet.");
@@ -57,7 +84,9 @@ async function pass(db: DB, jobId: string, client: TableMaker | null, publish: (
   const release = holdJob(jobId);
   if (!release) return not("The team is still working on this job, so the check was not repeated. Wait until they have finished.");
   try {
-    const tables = client ? await setUpTables(db, jobId, client) : NOTHING;
+    const tables = client ? await setUpTables(db, jobId, client, new Date(), gate) : NOTHING;
+    // The owner's yes was for an exact list, and that is not what the office would make now: nothing was made, nothing is checked.
+    if (tables.refused) return not(tables.refused);
     const { report, runId } = await checkEveryStep(db, jobId, publish, tools);
     closeCheck(db, jobId, runId, report, true, publish);
     // Something a step points at does not exist, and it is nothing the office makes (it makes n8n's own declared data
@@ -65,11 +94,15 @@ async function pass(db: DB, jobId: string, client: TableMaker | null, publish: (
     const missing = report.items.find((i) => i.lesson?.errorType === "wrong_resource");
     if (missing && noteCantDo(db, "missing_not_made", missing.lesson?.nodeType)) syncCantDoFile(db);
     const open = [...ownerList(report), ...tables.problems];
-    if (tables.problems.length) {
-      // What could not be made is the owner's to do, like everything else on the list.
+    // What the office could make right now, for the button on Kai's card. The check that just closed wrote the job's
+    // list afresh, so an offer never outlives the check it came from.
+    const make = await offersFor(db, jobId, client ?? sourceOfTables());
+    if (tables.problems.length || make.length) {
       const flow = getFlow(db, jobId);
       if (flow.handover) {
-        flow.handover.owner = open;
+        // What could not be made is the owner's to do, like everything else on the list.
+        if (tables.problems.length) flow.handover.owner = open;
+        if (make.length) flow.handover.make = make;
         setFlow(db, jobId, flow);
       }
     }
@@ -97,6 +130,41 @@ export function prepareSave(
  */
 export function checkAgain(db: DB, jobId: string, publish: (e: OfficeEvent) => void = () => {}, tools: HandoverTools | null = handoverTools()): Promise<SavePrep> {
   return pass(db, jobId, null, publish, tools);
+}
+
+/** What the owner is told when the tables to make are no longer the ones they said yes to. Nothing was made. */
+export const TABLES_CHANGED =
+  "Nothing was made: what the office would make now is not exactly what you were shown (your n8n or the workflow changed since the last check). Press “Check again” and look at the list once more.";
+export const NO_TABLE_LEFT = "Nothing was made: there is no data table left for the office to make (your n8n or the workflow changed since the last check). Press “Check again”.";
+
+/**
+ * "Create missing tables": the data tables the last check offered are made
+ * now, without saving a workflow, and every step is checked again right
+ * away, so each new table is filled into every step that names it.
+ *
+ * `shown` is the exact list the owner said yes to: each table's name, its
+ * columns with their kinds, and the number of first rows. n8n is read again
+ * first. When what the office would make now is not exactly that list,
+ * nothing is made, nothing is checked, and the owner is asked to check again
+ * (one read, one plan, one decision: ./setup.ts, `gate`).
+ *
+ * It only ever makes NEW tables. It changes, renames and deletes nothing,
+ * reads no row, and touches no workflow in n8n. Free: no AI call.
+ */
+export function makeMissingTables(
+  db: DB,
+  jobId: string,
+  client: TableMaker,
+  shown: ShownTable[],
+  publish: (e: OfficeEvent) => void = () => {},
+  tools: HandoverTools | null = handoverTools(),
+): Promise<SavePrep> {
+  const gate: TablesGate = (plans) => {
+    const now = tableOffers(plans);
+    if (now.length === 0) return NO_TABLE_LEFT;
+    return offersKey(now) === offersKey(shown) ? null : TABLES_CHANGED;
+  };
+  return pass(db, jobId, client, publish, tools, gate);
 }
 
 /**

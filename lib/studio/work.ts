@@ -1,5 +1,6 @@
 import { AGENT_BY_ID, type AgentId } from "@/config/agents";
 import { isMayaStage, isPipelineStage } from "@/lib/job-state";
+import type { TableOfferView } from "@/lib/save-words";
 
 /**
  * The real work in the 3D office (Phase C, step 2): what a job needs from the owner right now, which
@@ -32,8 +33,8 @@ export interface LiveJob {
   payloads: Array<{ fileName: string; description: string }>;
   ownerEmailSet: boolean;
   testSheetSet: boolean;
-  /** Kai's check of every step: the owner's list and the address to paste. */
-  handover?: null | { checkedAt?: string; live?: boolean; steps?: number; owner?: string[]; later?: string[]; addresses?: Array<{ step: string; method: string; url: string }> };
+  /** Kai's check of every step: the owner's list, the data tables the office could make ("Create missing tables") and the address to paste. */
+  handover?: null | { checkedAt?: string; live?: boolean; steps?: number; owner?: string[]; later?: string[]; make?: TableOfferView[]; addresses?: Array<{ step: string; method: string; url: string }> };
   /** The job's own data tables in n8n: the ones the office made, and the owner's own that nothing else uses. */
   tables?: Array<{ name: string; made: boolean }>;
   /** The "[TEST]" data tables the office made in n8n for this job's test copies (it never deletes one). */
