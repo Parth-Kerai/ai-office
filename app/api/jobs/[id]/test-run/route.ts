@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getDb, getJob } from "@/lib/db";
-import { prepareSave } from "@/lib/handover/save";
+import { prepareSave, stillOpen } from "@/lib/handover/save";
 import { forbidden, isSameOrigin } from "@/lib/http";
 import { n8nFromEnv } from "@/lib/n8n-client";
 import { N8nError, TestRunError, createTestCopy, ownerTestEmail, runTest } from "@/lib/n8n-jobs";
@@ -9,7 +9,8 @@ import { publish } from "@/lib/orchestrator";
 export const dynamic = "force-dynamic";
 
 const Body = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("create") }),
+  // `unfilled`: the owner said "upload anyway" although that many things were still open.
+  z.object({ action: z.literal("create"), unfilled: z.number().int().min(1).max(10_000).optional() }),
   z.object({ action: z.literal("run"), test: z.string().min(1).max(120) }),
 ]);
 
@@ -35,6 +36,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     if (body.data.action === "create") {
       // As before any save to n8n: the tables the build declares are made, and everything that can be filled in is filled in.
       const prepared = await prepareSave(db, id, client, (e) => publish(id, e));
+      // While something is still open, nothing is uploaded unless the owner said so.
+      const stop = stillOpen(prepared, body.data.unfilled);
+      if (stop) return Response.json({ error: stop, unfilled: true, prepared }, { status: 409 });
       return Response.json({ testRun: await createTestCopy(db, id, client, email), prepared });
     }
     return Response.json({ result: await runTest(db, id, client, email, body.data.test) });

@@ -130,7 +130,7 @@ describe("3D office: the buttons use the office's own addresses, unchanged", () 
     const all = addresses(work.replaceAll("${base}", "/api/jobs/*"));
     expect(all).toEqual([
       "/api/jobs/*", // the base itself
-      "/api/jobs/*/answer", "/api/jobs/*/cap", "/api/jobs/*/gate", "/api/jobs/*/package", "/api/jobs/*/proposal-pdf", "/api/jobs/*/push",
+      "/api/jobs/*/answer", "/api/jobs/*/cap", "/api/jobs/*/check", "/api/jobs/*/gate", "/api/jobs/*/package", "/api/jobs/*/proposal-pdf", "/api/jobs/*/push",
       "/api/jobs/*/redo-proposal", "/api/jobs/*/resume", "/api/jobs/*/test-run", "/print/proposal/*",
     ]);
   });
@@ -158,9 +158,12 @@ describe("3D office: the buttons use the office's own addresses, unchanged", () 
       // "import type" lines bring no code with them: tests/studio-hana.test.ts checks where those may come from.
       const code = src(file).split("\n").filter((l) => !l.startsWith("import type ")).join("\n");
       const imports = [...code.matchAll(/from "(@\/lib\/[^"]+)"/g)].map((m) => m[1]);
-      for (const from of imports) expect(from, `${file} imports ${from}`).toMatch(/^@\/lib\/(studio\/|job-state$|voice$|office-view$)/);
+      // `save-words` is the wording both offices share for saving a workflow to n8n; it imports nothing itself (checked below).
+      for (const from of imports) expect(from, `${file} imports ${from}`).toMatch(/^@\/lib\/(studio\/|job-state$|voice$|office-view$|save-words$)/);
       expect(src(file), `${file} must not import 2D office components`).not.toMatch(/from "(@\/components\/|\.\.\/)(TeamBar|N8nPanels|ExportPanels|AgentPanel|HanaPanel)"/);
     }
+    // The one shared file outside lib/studio brings nothing with it.
+    expect(src("lib/save-words.ts")).not.toMatch(/^\s*import\s|require\(/m);
   });
 
   it("the page reads the documents with the office's own read, for one job, and writes nothing", () => {

@@ -5,6 +5,7 @@ import { AGENT_BY_ID, type AgentId } from "@/config/agents";
 import {
   DOC_FILE, costTotal, jobNeed, latestWork, logWho, prettyJson, testButton, testRows, type DocRun, type LiveJob, type WorkJob,
 } from "@/lib/studio/work";
+import { OPEN_HINT, checkedLine, didLines, openHeading, openQuestion, openWarning, saveFlags, tablesLine } from "@/lib/save-words";
 import type { ConfirmAsk } from "./AgentCard";
 import { JobTools } from "./JobTools";
 import { SelfFixCard } from "./SelfFix";
@@ -23,7 +24,8 @@ type Toast = (message: string, kind?: "ok" | "info" | "bad") => void;
 async function post(url: string, body?: unknown) {
   const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   const data = (await res.json().catch(() => ({}))) as { error?: string } & Record<string, unknown>;
-  if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+  // A refused save still says what the office did just before it stopped (`prepared`).
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `HTTP ${res.status}`), { prepared: data.prepared });
   return data;
 }
 
@@ -310,26 +312,63 @@ function Card({ title, label, action, children }: { title: string; label: string
   );
 }
 
-/** Kai's card: "Push to my n8n". The office creates the workflow switched off; it never switches it on. */
+/** What the office did at the last click: the tables it made and the values it filled in. */
+function Did({ lines }: { lines: string[] }) {
+  if (lines.length === 0) return null;
+  return (
+    <div className="st-work-did">
+      <p>
+        <strong>What the office did just now</strong>
+      </p>
+      <ul>
+        {lines.map((l, i) => (
+          <li key={i}>{l}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * Kai's card: "Push to my n8n" and "Check again". The office creates the workflow switched off; it never switches it on.
+ * Before it saves, the office makes the data tables the build declares and checks every step against n8n once
+ * more. While something is still open the workflow is only saved after a question of its own.
+ */
 function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: LiveJob; onChanged: () => void; onConfirm: (ask: ConfirmAsk) => void }) {
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<null | "push" | "check">(null);
   const [error, setError] = useState<string | null>(null);
+  const [did, setDid] = useState<string[]>([]);
   if (!live.hasBuild) return null;
 
+  /** What the last check of every step left for the owner. */
+  const open = live.handover?.owner ?? [];
+  const later = live.handover?.later ?? [];
+  const checked = checkedLine(live.handover, whenLabel);
+  const tables = tablesLine(live.tables);
   // A build that did not pass its tests is only pushed after a second question.
   const untested = live.tested === "not_passed";
-  const push = async () => {
-    setBusy(true);
+  // A workflow with something still open is only saved after a question of its own.
+  const unfilled = open.length;
+
+  const run = async (what: "push" | "check", send: () => Promise<unknown>) => {
+    setBusy(what);
     setError(null);
+    setDid([]);
     try {
-      await post(`/api/jobs/${jobId}/push`, untested ? { untested: true } : undefined);
+      setDid(didLines(await send()));
     } catch (err) {
-      setError(say(err));
+      const said = say(err);
+      setError(said);
+      setDid(didLines(err, said));
     } finally {
-      setBusy(false);
+      setBusy(null);
       onChanged();
     }
   };
+  const send = () => void run("push", () => post(`/api/jobs/${jobId}/push`, saveFlags(untested, unfilled)));
+  const push = () => (unfilled > 0 ? onConfirm({ ...openQuestion("push", unfilled), danger: true, onYes: send }) : send());
+  // Free: it looks in n8n and fills in what is there now. It saves nothing to n8n.
+  const check = () => void run("check", () => post(`/api/jobs/${jobId}/check`));
   const ask = () => {
     const anyway = () =>
       untested
@@ -343,12 +382,45 @@ function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: 
     <Card
       title="Your n8n" label="Push to n8n"
       action={
-        <button type="button" className={`st-btn ${live.n8n ? "" : "st-btn-primary"}`} disabled={busy} onClick={ask}>
-          {busy ? "Pushing…" : live.n8n ? "Push again" : "Push to my n8n"}
-        </button>
+        <>
+          <button type="button" className="st-btn" disabled={busy !== null} onClick={check} title="Free. Looks in your n8n and fills in what is there now. It saves nothing to n8n.">
+            {busy === "check" ? "Checking…" : "Check again"}
+          </button>
+          <button type="button" className={`st-btn ${live.n8n ? "" : "st-btn-primary"}`} disabled={busy !== null} onClick={ask}>
+            {busy === "push" ? "Pushing…" : live.n8n ? "Push again" : "Push to my n8n"}
+          </button>
+        </>
       }
     >
       {untested && <p className="st-work-error">⚠️ This build has not passed its tests. Run “Test and fix” in Rosa&apos;s panel first.</p>}
+      {checked && <p className="st-caption">{checked}</p>}
+      {open.length > 0 && (
+        <div className="st-work-todo">
+          <p>
+            <strong>{openHeading(open.length)}</strong>
+          </p>
+          <ol className="st-work-steps">
+            {open.map((o, i) => (
+              <li key={i}>{o}</li>
+            ))}
+          </ol>
+          <p className="st-work-dim">{OPEN_HINT}</p>
+        </div>
+      )}
+      {later.length > 0 && (
+        <div className="st-work-more">
+          <p>
+            <strong>The office does this when you save the workflow to n8n</strong>
+          </p>
+          <ul>
+            {later.map((l, i) => (
+              <li key={i}>{l}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {tables && <p className="st-caption">{tables}</p>}
+      <Did lines={did} />
       {live.n8n ? (
         <>
           <p>
@@ -387,22 +459,33 @@ function PushCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: 
 const BADGE: Record<string, [string, string]> = { pass: ["PASS", "ok"], fail: ["FAIL", "bad"], not_run: ["NOT RUN", "warn"] };
 
 /** Rosa's card: a safe [TEST] copy in n8n, and pass or fail for each test. */
-function TestRunCard({ jobId, live, onChanged }: { jobId: string; live: LiveJob; onChanged: () => void }) {
+function TestRunCard({ jobId, live, onChanged, onConfirm }: { jobId: string; live: LiveJob; onChanged: () => void; onConfirm: (ask: ConfirmAsk) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [did, setDid] = useState<string[]>([]);
   if (!live.hasBuild) return null;
 
   const act = async (key: string, body: unknown) => {
     setBusy(key);
     setError(null);
+    setDid([]);
     try {
-      await post(`/api/jobs/${jobId}/test-run`, body);
+      setDid(didLines(await post(`/api/jobs/${jobId}/test-run`, body)));
     } catch (err) {
-      setError(say(err));
+      const said = say(err);
+      setError(said);
+      setDid(didLines(err, said));
     } finally {
       setBusy(null);
       onChanged();
     }
+  };
+  /** How many things Kai's last check left open. A copy of such a workflow is only uploaded after a question. */
+  const unfilled = (live.handover?.owner ?? []).length;
+  const upload = () => {
+    const go = () => void act("create", unfilled > 0 ? { action: "create", unfilled } : { action: "create" });
+    if (unfilled > 0) onConfirm({ ...openQuestion("copy", unfilled), danger: true, onYes: go });
+    else go();
   };
   const tr = live.testRun;
   const tests = testRows(live);
@@ -413,12 +496,14 @@ function TestRunCard({ jobId, live, onChanged }: { jobId: string; live: LiveJob;
       action={
         live.testable.ok &&
         live.ownerEmailSet && (
-          <button type="button" className={`st-btn ${tr ? "" : "st-btn-primary"}`} disabled={busy !== null} onClick={() => act("create", { action: "create" })}>
+          <button type="button" className={`st-btn ${tr ? "" : "st-btn-primary"}`} disabled={busy !== null} onClick={upload}>
             {busy === "create" ? "Uploading…" : tr ? "Replace with a fresh [TEST] copy" : "Upload [TEST] copy"}
           </button>
         )
       }
     >
+      {live.testable.ok && unfilled > 0 && <p className="st-work-error">{openWarning(unfilled)}</p>}
+      <Did lines={did} />
       {!live.testable.ok ? (
         <p className="st-caption">{live.testable.reason}</p>
       ) : !live.ownerEmailSet ? (
@@ -688,7 +773,7 @@ export function WorkTab({ agent, job, live, runs, onChanged, onConfirm, onCopied
       {live && agent === "kai" && <PushCard jobId={job.id} live={live} onChanged={onChanged} onConfirm={onConfirm} />}
       {live && agent === "leo" && <ProposalCard jobId={job.id} live={live} onChanged={onChanged} />}
       {live && agent === "rosa" && <SelfFixCard jobId={job.id} live={live} onChanged={onChanged} onConfirm={onConfirm} />}
-      {live && agent === "rosa" && <TestRunCard jobId={job.id} live={live} onChanged={onChanged} />}
+      {live && agent === "rosa" && <TestRunCard jobId={job.id} live={live} onChanged={onChanged} onConfirm={onConfirm} />}
       {!runs ? (
         <p className="st-caption">Reading {AGENT_BY_ID[agent].name}&apos;s work…</p>
       ) : latest ? (

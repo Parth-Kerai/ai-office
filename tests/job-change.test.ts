@@ -313,7 +313,8 @@ describe("a change that fails is not left as the job's build (found in the revie
     for (const file of ["components/N8nPanels.tsx", "components/studio/Work.tsx"]) {
       const card = src(file);
       expect(card, file).toContain('const untested = live.tested === "not_passed";');
-      expect(card, file).toContain("post(`/api/jobs/${jobId}/push`, untested ? { untested: true } : undefined)");
+      // (Since 2026-12-08 the same request can also carry the owner's yes to saving with things still open: tests/save-gate.test.ts.)
+      expect(card, file).toContain("post(`/api/jobs/${jobId}/push`, saveFlags(untested, unfilled))");
       expect(card, file).toContain("This build has not passed its tests.");
     }
     expect(src("components/N8nPanels.tsx")).toContain("if (untested && !window.confirm(");

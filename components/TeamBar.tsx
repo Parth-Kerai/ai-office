@@ -27,7 +27,9 @@ export interface JobLive {
   };
   testable: { ok: true; trigger: "webhook" | "manual" } | { ok: false; reason: string };
   /** Kai's check of every step: the owner's list and the address to paste. */
-  handover?: null | { checkedAt?: string; live?: boolean; steps?: number; owner?: string[]; addresses?: Array<{ step: string; method: string; url: string }> };
+  handover?: null | { checkedAt?: string; live?: boolean; steps?: number; owner?: string[]; later?: string[]; addresses?: Array<{ step: string; method: string; url: string }> };
+  /** The job's own data tables in n8n: the ones the office made, and the owner's own that nothing else uses. */
+  tables?: Array<{ name: string; made: boolean }>;
   /** "Test and fix": the office runs the tests in n8n by itself and fixes what fails. */
   selfFix?: {
     available: boolean;
