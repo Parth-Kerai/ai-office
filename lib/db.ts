@@ -463,9 +463,13 @@ export interface JobFlowState {
   /**
    * Every "[TEST]" data table the office made for this job's test copies (the owner's rule of 2026-12-08: "keep a
    * list of every [TEST] table the office creates, and show it in the job's report so I can delete old ones by
-   * hand. Never delete a table yourself."). `of`: the declared table it stands in for. Entries are never taken off.
+   * hand. Never delete a table yourself."). `of`: the declared table it stands in for. Entries are never taken off:
+   * `gone` is when the office saw that n8n no longer has the table (the owner deleted it), so it is no longer shown.
+   * `inUse`: something other than the job's own switched-off test copy was seen using the table (the owner turned
+   * a [TEST] copy into a live app once, 2026-11-16). From then on it may hold real data: the office never empties
+   * it or tests with it again, and tells the owner not to delete it. Never cleared.
    */
-  testTables?: Array<{ id: string; name: string; of: string; at: string }>;
+  testTables?: Array<{ id: string; name: string; of: string; at: string; gone?: string; inUse?: { at: string; by: string[] } }>;
   /** Set after "Push to my n8n". The workflows are always created inactive. */
   n8n?: {
     workflowId: string; url: string; errorWorkflowId: string | null; errorUrl: string | null; verified: boolean; pushedAt: string;
@@ -508,6 +512,8 @@ export interface JobFlowState {
     auto?: boolean;
     /** Steps switched off in the copy for safety: they must stay off, and a test cannot require them. */
     switchedOff?: string[];
+    /** The job's own "[TEST]" data tables this copy's Data Table steps use: emptied at the start of a pass through the tests. */
+    tables?: Array<{ id: string; name: string }>;
   };
   /** What the owner is asked once per job before the office tests by itself (lib/self-fix). */
   testAsk?: {
@@ -544,6 +550,8 @@ export interface JobFlowState {
     summary: string;
     /** What this go could not do: the titles counted on the office's "Can't do yet" list (lib/cant-do.ts). */
     cantDo?: string[];
+    /** The job's own "[TEST]" data tables in n8n when this go ended (the office never deletes one), and what went wrong with them, if anything. */
+    testTables?: { names: string[]; notes: string[]; used?: Array<{ name: string; by: string[] }> };
     /** Set when all tests passed: which build they passed on. The finish line refuses a build that changed since. */
     passedBuild?: string;
   };

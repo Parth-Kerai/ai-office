@@ -5,7 +5,7 @@ import { addEvent, closeStaleRuns, getFlow, getJob, insertRun, setFlow, type DB,
 import { MAX_HANDOVER_PASSES, itemsForKai, ownerList, withSecret, type HandoverTools } from "../handover/check";
 import { describesStep, hasDefinition, cutDefinition, isShown, parseDefinition, variantOfNode } from "../handover/definition";
 import { checkEveryStep, closeCheck, gatherKaiFacts, handoverTools, withOwnLists } from "../handover/run";
-import { setUpTables } from "../handover/setup";
+import { prepareTestTables, resetTestTables, setUpTables, tableStopText, testTableIds, testTablesOf, testTablesUsed } from "../handover/setup";
 import { addLessonOnce, lessonsFor, relatedLessons, ready, type LessonRow } from "../hana/store";
 import { loadCatalog } from "../knowledge";
 import { kindsOfNotChecked, noteCantDo, noteNew, syncCantDoFile, type CantDoKind } from "../cant-do";
@@ -13,11 +13,12 @@ import { investigateStep, investigationBlock, investigationLines, ownerStepsFrom
 import { pushAndVerify, type N8nClient, type N8nExecution, type N8nWorkflowInput } from "../n8n-client";
 import { pinShapes, startTestRun, testWithPins, type N8nMcp } from "../n8n-mcp";
 import { holdJob, isRunning, publish as publishToJob, writeJobLog } from "../orchestrator";
+import { testTablesMd } from "../save-words";
 import { DiagnosisSchema, qaPassed, type Build, type Diagnosis } from "../schemas/team";
 import {
   CLEAR_PARAM, RUN_MARK, SETUP_PREFIX, autoTrigger, buildExpectations, chatMessage, formFields, freshRunTag, handTest, judgeExecution, makeTestCopy, markTestPayload, readsOnly, stepRole, triggerItems,
   unsafeNodes, waitsForPerson, webhookRequest, withFreshIds,
-  type TestChannel, type TestResult, type TestSheet, type TriggerKind,
+  type TestChannel, type TestResult, type TestSheet, type TestTableTwin, type TriggerKind,
 } from "../test-run";
 import { validateWorkflows } from "../validator";
 import { evidenceText, explainRun, traceToCause, type RunEvidence } from "./explain";
@@ -44,6 +45,11 @@ import { putBack, snapshot, type Snapshot } from "./proven";
  * It is a tool beside the pipeline: the job stays "done". It never touches a
  * workflow whose name does not start with [TEST], never switches anything
  * on, and never pushes the real workflow.
+ *
+ * n8n's own data tables (the owner's yes of 2026-12-08): the copy's Data
+ * Table steps use the job's own "[TEST]" tables, which the office makes and
+ * empties at the start of every pass (lib/handover/setup.ts). A test never
+ * reads or writes a real table, and the office never deletes a table.
  */
 
 export const MAX_FIX_TRIES = 3;
@@ -327,6 +333,9 @@ export function selfFixReportMd(s: SelfFix): string {
       : ["- No test was run."]),
     "",
     ...(s.notTested.length ? ["## Not tested", ...s.notTested.map((x) => `- ${x}`), ""] : []),
+    // The owner's rule: every [TEST] table the office made is shown in the job's report, so old ones can be deleted by hand.
+    ...testTablesMd(s.testTables?.names, s.testTables?.used),
+    ...(s.testTables?.notes.length ? ["## What went wrong with a test table", ...s.testTables.notes.map((x) => `- ${x}`), ""] : []),
     ...(s.cantDo?.length ? ['## What the office could not do in this go (counted on its "Can\'t do yet" list)', ...s.cantDo.map((x) => `- ${x}`), "The suggested upgrade for each is in docs/PROGRESS.md, under \"Can't do yet\".", ""] : []),
     `Cost of testing and fixing on this job so far: $${s.spentUsd.toFixed(2)} of its $${s.limitUsd.toFixed(2)} limit.`, "",
   ].join("\n");
@@ -386,6 +395,8 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     state.spentUsd = spent();
     patch(db, jobId, (f) => { f.selfFix = structuredClone(state); });
   };
+  /** What went wrong with one of the job's test tables in this go (not made, not emptied): said in the report. */
+  const tableNotes = new Set<string>();
   /** What this go could not do. Each limit is counted once per go on the office's "Can't do yet" list (lib/cant-do.ts). */
   const met = new Set<string>();
   const cant = (kind: CantDoKind, withType?: string | null) => {
@@ -408,6 +419,15 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
     state.status = status;
     state.summary = summary;
     state.finishedAt = new Date().toISOString();
+    try {
+      // Every "[TEST]" table the office made for this job, for the report: the owner deletes old ones by hand.
+      const names = testTablesOf(getFlow(db, jobId));
+      // One that another workflow uses now is listed apart, with "do not delete".
+      const used = testTablesUsed(getFlow(db, jobId));
+      if (names.length || used.length || tableNotes.size) state.testTables = { names, notes: [...tableNotes], ...(used.length ? { used } : {}) };
+    } catch {
+      /* the list is on the job's record either way */
+    }
     say(agent, status === "passed" ? "done" : status === "running" ? "thinking" : "waiting", summary);
     // Each go leaves one report with Rosa: her desk shows how it ended, and her panel (2D and 3D) shows what was tried.
     // It carries her test plan only when the go passed, so her newest finished output stays the test plan.
@@ -491,16 +511,23 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
 
     /** Makes the [TEST] copy from the job's newest build: a new one the first time, the same one updated in place afterwards. */
     let credentials: Awaited<ReturnType<N8nClient["listCredentials"]>> = [];
+    /** The job's own test tables: the copy's Data Table steps use these, never a real table. */
+    let twins: TestTableTwin[] = [];
     const uniqueOf = (old: Flow["testRun"]) => (old?.auto && old.webhookPath ? old.webhookPath.replace(/^ai-office-test-/, "") : jobId.replace(/-/g, "").slice(0, 12));
     /** The [TEST] copy of the job's newest build. `clear`: the copy itself says "clear old test rows first" (triggers that cannot carry that note). */
     const buildCopy = (clear: boolean) => {
       const flow = getFlow(db, jobId);
       const build = withSecret(loadJobFiles(db, jobId).build!, flow.webhookSecret);
-      return makeTestCopy(build.workflow as N8nWorkflowInput, deps.ownerEmail, uniqueOf(flow.testRun), { sheet, credentials, auto: { allowWrites: setup.allowWrites, testChannels: channels, clearNow: clear } });
+      return makeTestCopy(build.workflow as N8nWorkflowInput, deps.ownerEmail, uniqueOf(flow.testRun), { sheet, credentials, tables: twins, auto: { allowWrites: setup.allowWrites, testChannels: channels, clearNow: clear } });
     };
     const syncCopy = async () => {
       const flow = getFlow(db, jobId);
       credentials = await deps.client.listCredentials();
+      // One test table for each table the build declares: found on the job's own list, or made now.
+      const testTables = await prepareTestTables(db, jobId, deps.client);
+      twins = testTables.twins;
+      for (const note of testTables.notes) say("rosa", "thinking", note);
+      for (const problem of testTables.problems) tableNotes.add(problem);
       const old = flow.testRun;
       const copy = buildCopy(false);
       let id = old?.auto ? old.workflowId : null;
@@ -534,6 +561,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         else if (/test records were not allowed/.test(line)) cant("write_step_off", off.type);
         else if (/could message real people or change another system/.test(line)) cant(stepRole(off) === "http_write" ? "http_write_off" : "message_step_off", off.type);
         else if (/uses a real login|AI step's memory/.test(line)) cant("other_login_off", off.type);
+        else if (/data table/.test(line)) cant("table_step_off", off.type);
       }
       // A faked trigger is not a tested trigger: said plainly, with the one test only the owner can do.
       if (copy.start === "app") cant("app_trigger_faked", String(trigger.node.type ?? ""));
@@ -544,6 +572,7 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
         fl.testRun = {
           workflowId: id!, url, trigger: copy.trigger, start: copy.start, webhookPath: copy.webhookPath, httpMethod: copy.httpMethod, changes: copy.changes, todo: copy.todo,
           createdAt: new Date().toISOString(), results: old?.auto ? old.results : {}, auto: true, switchedOff: copy.switchedOff,
+          tables: twins.map((t) => ({ id: t.id, name: t.name })),
         };
       });
       return { id: id!, copy };
@@ -589,8 +618,17 @@ export async function runSelfFix(db: DB, jobId: string, streamer: ModelStreamer,
       const flow = getFlow(db, jobId);
       const off = flow.testRun?.switchedOff ?? [];
       const live = await deps.client.getWorkflow(copyId);
-      const unsafe = unsafeNodes(live, deps.ownerEmail, { sheet, mustStayOff: off, testChannels: channels });
-      if (unsafe.length) throw new SelfFixError(`Test not started, because the [TEST] workflow in n8n could reach someone other than you:\n- ${unsafe.join("\n- ")}`);
+      // A Data Table step may only be on when it uses one of the job's own test tables that this copy was given.
+      const ownTables = testTableIds(flow);
+      const unsafe = unsafeNodes(live, deps.ownerEmail, { sheet, mustStayOff: off, testChannels: channels, testTables: twins.map((x) => x.id).filter((id) => ownTables.includes(id)) });
+      if (unsafe.length) throw new SelfFixError(`Test not started, because the [TEST] workflow in n8n could reach someone other than you or change real data:\n- ${unsafe.join("\n- ")}`);
+      // The job's test tables are emptied once, at the start of a pass (like the test sheet): later tests of the pass build on what earlier ones wrote.
+      // Nothing is emptied, and no test starts, when one of them is used by anything but this job's own switched-off test copy.
+      if (firstOfPass && twins.length) {
+        const reset = await resetTestTables(db, jobId, deps.client, twins);
+        if (reset.stops.length) throw new SelfFixError(`Test not started. ${tableStopText(reset.stops, 'Press "Test and fix" again: the copy gets test tables of its own.')}`);
+        for (const problem of reset.problems) tableNotes.add(problem);
+      }
 
       const expect = t.payload === null ? undefined : buildExpectations(f.build!.workflow as N8nWorkflowInput, t.name, t.payload, f.qa?.testCases ?? [], sheet);
       if (expect?.happyPath) mainTests.add(t.name);

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createClient, createJob, getFlow, insertRun, listEvents, openDb, setFlow, type DB } from "@/lib/db";
 import { toCreateBody, type N8nClient, type N8nCredential, type N8nExecution, type N8nWorkflow, type N8nWorkflowInput } from "@/lib/n8n-client";
 import { createTestCopy, runTest, testSheet, testTabName } from "@/lib/n8n-jobs";
-import { SETUP, SETUP_PREFIX, TestRunError, buildExpectations, expectedSheetColumns, judgeExecution, makeTestCopy, unsafeNodes } from "@/lib/test-run";
+import { SETUP, SETUP_PREFIX, TEST_NOTE, TestRunError, buildExpectations, expectedSheetColumns, judgeExecution, makeTestCopy, unsafeNodes } from "@/lib/test-run";
 import { SAMPLE_BRIEF, SAMPLE_BUILD, SAMPLE_QA_PASS } from "./fixtures";
 
 const ME = "owner@example.com";
@@ -226,8 +226,9 @@ describe("[TEST] copy: helper nodes that prepare the job's tab", () => {
     expect(to(SETUP.headerColumns)).toEqual([SETUP.writeHeader]);
     expect(c["Find Recent Rows by Email"]).toEqual(WF.connections["Find Recent Rows by Email"]);
 
-    // Topmost on the canvas, so n8n (execution order v1) finishes this branch first.
-    const ys = workflow.nodes.filter((x) => !String(x.name).startsWith(SETUP_PREFIX)).map((x) => (x.position as number[])[1]);
+    // Topmost on the canvas, so n8n (execution order v1) finishes this branch first. (The note at the top of the copy is
+    // not a step: it has no connections and never runs.)
+    const ys = workflow.nodes.filter((x) => !String(x.name).startsWith(SETUP_PREFIX) && x.name !== TEST_NOTE).map((x) => (x.position as number[])[1]);
     for (const h of helpers(workflow)) expect((h.position as number[])[1]).toBeLessThan(Math.min(...ys));
     expect(workflow.settings).toMatchObject({ executionOrder: "v1" });
     expect(new Set(workflow.nodes.map((x) => x.name)).size).toBe(workflow.nodes.length);
@@ -259,7 +260,10 @@ describe("[TEST] copy: helper nodes that prepare the job's tab", () => {
 
   it("adds no helper nodes when the workflow has no Google Sheets node", () => {
     const wf: N8nWorkflowInput = { ...WF, nodes: [WF.nodes[0], WF.nodes[3]], connections: { "Website Form Webhook": { main: [[{ node: "Send Confirmation", type: "main", index: 0 }]] } } };
-    expect(makeTestCopy(wf, ME, "abc", { sheet: SHEET, credentials: CREDS }).workflow.nodes).toHaveLength(2);
+    const made = makeTestCopy(wf, ME, "abc", { sheet: SHEET, credentials: CREDS }).workflow;
+    expect(helpers(made)).toEqual([]);
+    // The workflow's two steps, and the note at the top that says what the copy is.
+    expect(made.nodes.map((x) => x.name)).toEqual(["Website Form Webhook", "Send Confirmation", TEST_NOTE]);
   });
 });
 

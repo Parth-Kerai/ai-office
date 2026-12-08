@@ -2,13 +2,15 @@ import { randomBytes } from "node:crypto";
 import { loadJobFiles } from "./agents/team";
 import { addEvent, getClient, getFlow, getJob, setFlow, type DB, type JobFlowState } from "./db";
 import { withSecret } from "./handover/check";
+import { prepareTestTables, resetTestTables, tableStopText, testTableIds, testTablesOf, testTablesTaken, testTablesUsed } from "./handover/setup";
 import { cleanValue } from "./key-checks";
 import { loadCatalog } from "./knowledge";
 import { N8nError, pushAndVerify, type N8nClient, type N8nCredential, type N8nWorkflowInput } from "./n8n-client";
 import { writeJobFile } from "./project-files";
+import { testTablesMd } from "./save-words";
 import {
   CLEAR_PARAM, TestRunError, buildExpectations, freshRunTag, judgeExecution, latestExecutionSince, makeTestCopy, sendToTestWebhook, slowWebhookMessage, unsafeNodes, withFreshIds,
-  type TestExpectations, type TestResult, type TestSheet,
+  type TestChannel, type TestExpectations, type TestResult, type TestSheet,
 } from "./test-run";
 import { validateWorkflows } from "./validator";
 
@@ -120,8 +122,18 @@ export function testSheet(db: DB, jobId: string, env: Record<string, string | un
 
 /**
  * Uploads a fresh, ready-to-run [TEST] copy (inactive): test sheet set,
- * existing credentials attached, header-row helper added. The job's previous
- * [TEST] copy is deleted from n8n first (only ever a workflow named [TEST]).
+ * logins attached, header-row helper added. The job's previous [TEST] copy
+ * is deleted from n8n first (only ever a workflow named [TEST]).
+ *
+ * Since 2026-12-08 (the owner: the copy "could not even start", with no login
+ * on most steps): the copy keeps the owner's real saved logins the build
+ * carries, under exactly the safety rules of the self-fix loop's copy. A step
+ * that changes another app's data runs only when the owner allowed test
+ * records for this job, a message step only to the test channel the owner
+ * named; both are asked once per job by "Test and fix", never assumed. Data
+ * Table steps use the job's own "[TEST]" tables (made and emptied here),
+ * never a real table. Every step the copy switches off says why, on the step
+ * and in a note at the top.
  */
 export async function createTestCopy(
   db: DB,
@@ -139,7 +151,17 @@ export async function createTestCopy(
   } catch (err) {
     notes.push(`Could not read your credentials from n8n (${err instanceof Error ? err.message : "error"}), so none were attached.`);
   }
-  const copy = makeTestCopy(files.build!.workflow as N8nWorkflowInput, ownerEmail, randomBytes(6).toString("hex"), { sheet, credentials });
+  // The job's own test tables: made where one is missing, and emptied, so a fresh copy starts from clean tables.
+  const tables = await prepareTestTables(db, jobId, client);
+  const reset = await resetTestTables(db, jobId, client, tables.twins);
+  // A table that something else turned out to use (or that could not be checked) is not given to the copy: its steps stay off.
+  const twins = tables.twins.filter((t) => !reset.stops.some((s) => s.id === t.id));
+  notes.push(...tables.notes, ...tables.problems, ...reset.problems, ...reset.stops.map((s) => `${s.why} The steps that use that table are switched off in this copy.`));
+  const setup = getFlow(db, jobId).testSetup;
+  const copy = makeTestCopy(files.build!.workflow as N8nWorkflowInput, ownerEmail, randomBytes(6).toString("hex"), {
+    sheet, credentials, tables: twins,
+    real: { allowWrites: setup?.allowWrites === true, testChannels: (setup?.testChannels ?? []) as TestChannel[] },
+  });
 
   const previous = getFlow(db, jobId).testRun?.workflowId;
   if (previous) {
@@ -157,6 +179,7 @@ export async function createTestCopy(
   const testRun: NonNullable<JobFlowState["testRun"]> = {
     workflowId: pushed.id, url: pushed.url, trigger: copy.trigger, webhookPath: copy.webhookPath, httpMethod: copy.httpMethod,
     changes: [...copy.changes, ...notes], todo: copy.todo, createdAt: new Date().toISOString(), results: {},
+    switchedOff: copy.switchedOff, tables: twins.map((t) => ({ id: t.id, name: t.name })),
   };
   patch(db, jobId, (f) => { f.testRun = testRun; });
   addEvent(db, jobId, "rosa", "test", `Uploaded a fresh [TEST] copy to n8n (inactive): ${pushed.url}`);
@@ -182,6 +205,7 @@ function saveResult(db: DB, jobId: string, result: TestResult): TestResult {
     "## Changes in the test copy",
     ...(flow.testRun?.changes.length ? flow.testRun.changes.map((c) => `- ${c}`) : ["- None needed."]),
     "",
+    ...testTablesMd(testTablesOf(flow), testTablesUsed(flow)),
   ].join("\n");
   try {
     writeJobFile(files.clientSlug, jobId, "test-results.md", md);
@@ -211,16 +235,22 @@ export async function runTest(
 
   const live = await client.getWorkflow(tr.workflowId);
   const sheet = deps.sheet === undefined ? testSheet(db, jobId) : (deps.sheet ?? undefined);
-  // A copy the office made for testing by itself may have message steps pointed at the owner's test channel, and steps that must stay off.
-  const unsafe = unsafeNodes(live, ownerEmail, { sheet, ...(tr.auto ? { mustStayOff: tr.switchedOff, testChannels: flow.testSetup?.testChannels } : {}) });
+  // Steps the copy switched off must stay off; a message step may only be on when it points at the test channel the owner
+  // named for this job; a Data Table step only when it uses one of the job's own test tables that this copy was given.
+  const off = tr.switchedOff ?? [];
+  const own = testTableIds(flow);
+  const copyTables = (tr.tables ?? []).filter((t) => own.includes(t.id));
+  const unsafe = unsafeNodes(live, ownerEmail, { sheet, mustStayOff: off, testChannels: flow.testSetup?.testChannels as TestChannel[] | undefined, testTables: copyTables.map((t) => t.id) });
   if (unsafe.length) {
-    throw new TestRunError(`Test not sent, because the [TEST] workflow in n8n could reach someone other than you:\n- ${unsafe.join("\n- ")}\nFix this in n8n, or upload a fresh [TEST] copy.`);
+    throw new TestRunError(`Test not sent, because the [TEST] workflow in n8n could reach someone other than you or change real data:\n- ${unsafe.join("\n- ")}\nFix this in n8n, or upload a fresh [TEST] copy.`);
   }
 
   const now = new Date().toISOString();
   const files = loadJobFiles(db, jobId);
   let expect: TestExpectations | undefined;
   let slow = false;
+  /** Said with the result: what this test could not cover, and anything that went wrong while getting ready for it. */
+  const also: string[] = [];
   if (tr.trigger === "webhook") {
     const stored = (files.qa?.payloads ?? []).find((p) => p.fileName === test);
     if (!stored) throw new TestRunError(`No sample payload named "${test}".`);
@@ -228,6 +258,19 @@ export async function runTest(
     const payload = { ...stored, payload: withFreshIds(stored.payload, freshRunTag()) };
     // What a pass requires is worked out from the workflow Kai built (not the test copy).
     expect = buildExpectations(files.build!.workflow as N8nWorkflowInput, test, payload.payload, files.qa?.testCases ?? [], sheet);
+    // A step the copy left off for safety cannot be required: the result says it was not tested.
+    const skipped = [...new Set([...expect.mustRun, ...expect.rowNodes])].filter((n) => off.includes(n));
+    expect.mustRun = expect.mustRun.filter((n) => !off.includes(n));
+    expect.rowNodes = expect.rowNodes.filter((n) => !off.includes(n));
+    if (skipped.length) also.push(`Not tested, because the [TEST] copy has ${skipped.length === 1 ? "this step" : "these steps"} switched off (the reason is written on the step in n8n): ${skipped.map((n) => `"${n}"`).join(", ")}.`);
+    if (copyTables.length) {
+      // A test table that something else has started to use is no longer a test table: nothing is sent to this copy.
+      // A happy path also starts from clean test tables, like the test sheet (nothing is emptied unless all are free).
+      const reset = expect.happyPath ? await resetTestTables(db, jobId, client, copyTables) : null;
+      const stops = reset ? reset.stops : await testTablesTaken(db, jobId, client, copyTables);
+      if (stops.length) throw new TestRunError(`Test not sent. ${tableStopText(stops, "Upload a fresh [TEST] copy: it gets test tables of its own.")}`);
+      if (reset) also.push(...reset.problems);
+    }
     // Happy path starts from a clean test sheet, so the duplicate check can't interfere.
     const sent = await sendToTestWebhook(client.baseUrl, tr.webhookPath!, tr.httpMethod, payload.payload, deps.fetchImpl, expect.happyPath ? { [CLEAR_PARAM]: "1" } : {});
     // A slow answer is not a connection problem: the run may well be going, so its result is read like any other.
@@ -246,5 +289,6 @@ export async function runTest(
         : 'No run found in the last 10 minutes. Open the [TEST] workflow in n8n, click "Execute workflow", then press Check result.';
     return saveResult(db, jobId, { test, status: "not_run", message, executionId: null, failedNode: null, nodesRun: [], at: now });
   }
-  return saveResult(db, jobId, judgeExecution(test, ex, now, expect));
+  const judged = judgeExecution(test, ex, now, expect);
+  return saveResult(db, jobId, also.length ? { ...judged, message: [judged.message, ...also].join(" ") } : judged);
 }

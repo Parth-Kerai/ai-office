@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { backupsRoot } from "./backup";
 import { addEvent, getClient, getFlow, getJob, type DB, type JobFlowState } from "./db";
-import { acting, switchedOn, type DeleteItem, type DeletePreview, type DeleteResult } from "./job-tools";
+import { acting, switchedOn, type DeleteItem, type DeletePreview, type DeleteResult, type TableLeft } from "./job-tools";
 import { N8nError, isLive, type N8nClient, type N8nWorkflow } from "./n8n-client";
 import { holdJob } from "./orchestrator";
 import { existingJobDir } from "./package";
@@ -70,8 +70,18 @@ export function officeRecord(flow: JobFlowState): Array<{ id: string; kind: Kind
  * it made for the job's test copies. They are only ever NAMED here: the office never deletes a table (the owner's rule
  * of 2026-12-08), so they stay in n8n and the owner is told which ones.
  */
-export function tablesOnRecord(flow: JobFlowState): string[] {
-  return [...new Set([...(flow.tables ?? []), ...(flow.testTables ?? [])].map((t) => t.name).filter(Boolean))];
+export function tablesOnRecord(flow: JobFlowState): TableLeft[] {
+  const out: TableLeft[] = [];
+  const named = new Set<string>();
+  const add = (name: string, usedBy?: string[]) => {
+    if (!name || named.has(name)) return;
+    named.add(name);
+    out.push(usedBy?.length ? { name, usedBy: usedBy.join(", ") } : name);
+  };
+  for (const t of flow.tables ?? []) add(t.name);
+  // A test table the owner already deleted is no longer in n8n. One that a workflow uses now is named with that warning.
+  for (const t of flow.testTables ?? []) if (!t.gone) add(t.name, t.inUse?.by);
+  return out;
 }
 
 /** Workflow ids on the record of any OTHER job: those are never removed with this one. */
@@ -200,7 +210,14 @@ export async function deleteJob(db: DB, jobId: string, ask: DeleteAsk, client: N
       // Never deleted by the office: the owner removes them by hand in n8n ("Data tables") when they are no longer needed.
       dataTablesLeftInN8n: [
         ...(jobFlow.tables ?? []).map((t) => ({ id: t.id, name: t.name, what: t.made ? "made by the office for this job" : "your own table, used by this job" })),
-        ...(jobFlow.testTables ?? []).map((t) => ({ id: t.id, name: t.name, what: "a [TEST] table the office made for this job's test copies" })),
+        ...(jobFlow.testTables ?? [])
+          .filter((t) => !t.gone)
+          .map((t) => ({
+            id: t.id, name: t.name,
+            what: t.inUse
+              ? `a [TEST] table the office made for this job's test copies, now used by ${t.inUse.by.join(", ")}: do not delete it while that workflow needs it`
+              : "a [TEST] table the office made for this job's test copies",
+          })),
       ],
       notes: [] as string[],
     };

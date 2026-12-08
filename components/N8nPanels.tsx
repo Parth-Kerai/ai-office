@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { OPEN_HINT, checkedLine, didLines, openHeading, openQuestion, openWarning, saveFlags, tablesLine } from "@/lib/save-words";
+import { OPEN_HINT, checkedLine, copyIntro, didLines, openHeading, openQuestion, openWarning, saveFlags, tablesLine, testTablesLine } from "@/lib/save-words";
 import { SelfFixPanel } from "./SelfFixPanel";
 import type { JobLive } from "./TeamBar";
 
@@ -176,6 +176,8 @@ export function TestRunPanel({ jobId, live, onChanged }: { jobId: string; live: 
   };
   /** How many things Kai's last check left open. A copy of such a workflow is only uploaded after a question. */
   const unfilled = (live.handover?.owner ?? []).length;
+  /** Every "[TEST]" table the office made for this job, so the owner can delete old ones by hand. */
+  const testTables = testTablesLine(live.testTables, live.testTablesUsed);
   const upload = () => {
     const ask = openQuestion("copy", unfilled);
     if (unfilled > 0 && !window.confirm(`${ask.title}\n\n${ask.body}`)) return;
@@ -206,6 +208,7 @@ export function TestRunPanel({ jobId, live, onChanged }: { jobId: string; live: 
 
       {live.testable.ok && unfilled > 0 && <p className="mt-1 text-xs text-warn">{openWarning(unfilled)}</p>}
       <Did lines={did} />
+      {testTables && <p className="mt-1 text-xs text-muted">{testTables}</p>}
       {!live.testable.ok ? (
         <p className="mt-1 text-xs text-muted">{live.testable.reason}</p>
       ) : !live.ownerEmailSet ? (
@@ -214,12 +217,7 @@ export function TestRunPanel({ jobId, live, onChanged }: { jobId: string; live: 
           save, and restart the app. Test emails only ever go to that address.
         </p>
       ) : !tr ? (
-        <p className="mt-1 text-xs text-muted">
-          Uploads a safe copy named [TEST]: every email goes to your own address, messaging nodes are switched off, and it is never switched on.
-          {live.testSheetSet
-            ? " Google Sheets nodes use your test sheet, and your n8n credentials are attached."
-            : " Set TEST_SHEET_ID in .env to have the Google Sheets nodes filled in for you."}
-        </p>
+        <p className="mt-1 text-xs text-muted">{copyIntro(live.testSheetSet)}</p>
       ) : (
         <div className="mt-2 space-y-2">
           <ol className="list-decimal space-y-0.5 pl-5 text-xs">

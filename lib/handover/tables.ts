@@ -67,6 +67,36 @@ export interface JobTable {
   at: string;
 }
 
+/**
+ * One entry of a job's list of the "[TEST]" tables the office made for its test copies (`flow.testTables`).
+ * `gone`: n8n no longer has it (the owner deleted it). `inUse`: something other than the job's own switched-off
+ * test copy was seen using it, so it may hold real data and is never the office's to empty or test with again.
+ */
+export interface TestTableEntry {
+  id: string;
+  name: string;
+  of: string;
+  at: string;
+  gone?: string;
+  inUse?: { at: string; by: string[] };
+}
+type WithTestTables = { testTables?: TestTableEntry[] };
+
+/** The job's test tables that are still in n8n and still only the office's: the ones the owner may delete once the job is no longer tested. */
+export function testTablesOf(flow: WithTestTables): string[] {
+  return (flow.testTables ?? []).filter((t) => !t.gone && !t.inUse).map((t) => t.name);
+}
+
+/** Tables the office made for its tests that something else uses now, and what: shown to the owner with "do not delete". */
+export function testTablesUsed(flow: WithTestTables): Array<{ name: string; by: string[] }> {
+  return (flow.testTables ?? []).filter((t) => !t.gone && t.inUse).map((t) => ({ name: t.name, by: t.inUse!.by }));
+}
+
+/** The IDs of the job's test tables: the only tables a Data Table step of a test copy may use. */
+export function testTableIds(flow: WithTestTables): string[] {
+  return (flow.testTables ?? []).filter((t) => !t.gone && !t.inUse && t.name.startsWith(TEST_TABLE_PREFIX)).map((t) => t.id);
+}
+
 /** What the reader must know about the job a build belongs to. */
 export interface TableJob {
   declared: DeclaredTable[];

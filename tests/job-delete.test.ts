@@ -358,6 +358,37 @@ describe("Delete: the job's data tables stay in n8n (the owner's rule of 2026-12
     expect(fs.readFileSync(path.join(r.backupDir, "HOW-TO-BRING-IT-BACK.txt"), "utf8")).toContain("which data tables of the job stay in n8n (the office never deletes a table)");
   });
 
+  it("warns about a test table a workflow uses now, and no longer names one the owner already deleted", async () => {
+    const db = openDb(":memory:");
+    const by = ["\"[TEST] Sunrise Cafe: enquiries\" (switched on)"];
+    const { job } = doneJob(db, "Sunrise Cafe", {
+      ...n8nState("w1"),
+      tables: withTables.tables,
+      testTables: [
+        // The owner turned the [TEST] copy into a live app: its table may hold real data.
+        { id: "tblTest000000003", name: "[TEST] Sunrise Orders", of: "Sunrise Orders", at: "2026-12-08T03:10:00.000Z", inUse: { at: "2026-12-09T03:10:00.000Z", by } },
+        // Deleted by the owner in n8n.
+        { id: "tblTest000000004", name: "[TEST] Sunrise Settings", of: "Sunrise Settings", at: "2026-12-08T03:10:00.000Z", gone: "2026-12-09T03:10:00.000Z" },
+        { id: "tblTest000000005", name: "[TEST] Sunrise Orders - job ab12", of: "Sunrise Orders", at: "2026-12-09T03:10:00.000Z" },
+      ],
+    });
+    const n8n = fakeN8n({ w1: wf("Sunrise Cafe: enquiries") });
+    const p = await deletePreview(db, job.id, n8n.client);
+    expect(p.tables).toEqual(["Sunrise Orders", "Sunrise Settings", { name: "[TEST] Sunrise Orders", usedBy: by[0] }, "[TEST] Sunrise Orders - job ab12"]);
+    const warned = `“[TEST] Sunrise Orders” (now used by ${by[0]}: do not delete this one while that workflow needs it)`;
+    for (const question of [officeOnlyQuestion(p), n8nQuestion(p)]) {
+      expect(question).toContain(`These 4 data tables stay in your n8n, with their rows: “Sunrise Orders”, “Sunrise Settings”, ${warned}, “[TEST] Sunrise Orders - job ab12”.`);
+      expect(question).not.toContain("[TEST] Sunrise Settings");
+    }
+    const r = await deleteJob(db, job.id, { mode: "office" }, null);
+    expect(deletedMessage(r)).toContain(warned);
+    const record = JSON.parse(fs.readFileSync(path.join(r.backupDir, "deleted.json"), "utf8"));
+    expect(record.dataTablesLeftInN8n.slice(2)).toEqual([
+      { id: "tblTest000000003", name: "[TEST] Sunrise Orders", what: `a [TEST] table the office made for this job's test copies, now used by ${by[0]}: do not delete it while that workflow needs it` },
+      { id: "tblTest000000005", name: "[TEST] Sunrise Orders - job ab12", what: "a [TEST] table the office made for this job's test copies" },
+    ]);
+  });
+
   it("the office-only delete says the same, and the delete code has no way to reach a table", async () => {
     const db = openDb(":memory:");
     const { job } = doneJob(db, "Sunrise Cafe", withTables);

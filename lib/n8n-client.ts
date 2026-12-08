@@ -28,9 +28,20 @@ import { cleanValue, n8nBaseUrl } from "./key-checks";
  * NEVER a row: there is no function here that reads rows, and none may be
  * added. `createDataTable` makes a NEW table and writes its first rows; its
  * one caller is lib/handover/setup.ts, on the owner's click. Nothing here
- * changes, renames or deletes a table, a column or a row that exists, and no
- * such function may be added (the owner: "Never delete a table yourself").
+ * changes, renames or deletes a table or a column, and nothing deletes a
+ * table (the owner: "Never delete a table yourself"). No such function may
+ * be added.
+ *
+ * The ONE thing that removes rows is `emptyTestTable` (the owner's yes of
+ * 2026-12-08: each [TEST] copy gets its own "[TEST] ..." tables, emptied
+ * before a test pass, so a test never writes into a real table). It reads the
+ * table first and refuses anything whose name does not start with "[TEST] "
+ * or is not exactly the name its caller has on record. Its one caller is
+ * lib/handover/setup.ts, for tables on a job's own list of test tables.
  */
+
+/** How the office names the tables of its own test copies (the same words as TEST_TABLE_PREFIX in lib/handover/tables.ts). */
+const TEST_TABLE_NAME = "[TEST] ";
 
 export class N8nError extends Error {
   constructor(
@@ -126,9 +137,10 @@ export interface N8nNewTable {
   rows?: Array<Record<string, unknown>>;
 }
 
-/** What n8n answers when a table is made, and when rows are added to it. */
+/** What n8n answers when a table is made or read, when rows are added to it, and when its rows are cleared. */
 type TableReply = Record<string, unknown>;
 type RowsReply = { insertedRows?: number };
+type ClearReply = { deletedCount?: number };
 
 export interface N8nExecution {
   id: string;
@@ -411,17 +423,39 @@ export function createN8nClient(o: N8nClientOptions) {
       const table = tableOf(made);
       if (!table.id) throw new N8nError("n8n did not return an id for the new data table.");
       if (table.columns.length === 0) table.columns = t.columns.map((c) => ({ name: c.name, type: c.type }));
-      const rows = t.rows ?? [];
-      if (rows.length === 0) return { table, rowsAdded: 0, rowsProblem: null };
-      const id = table.id;
-      try {
-        const res = await request<RowsReply>("POST", `/data-tables/${encodeURIComponent(id)}/rows`, { body: { data: rows, returnType: "count" } });
-        return { table, rowsAdded: Number(res.insertedRows ?? rows.length) || 0, rowsProblem: null };
-      } catch (err) {
-        return { table, rowsAdded: 0, rowsProblem: err instanceof Error ? err.message : "n8n did not take the rows." };
+      return { table, ...(await addRows(table.id, t.rows ?? [])) };
+    },
+
+    /**
+     * Empties one of the office's OWN test tables and writes its first rows
+     * again (the owner's yes of 2026-12-08: "[TEST]" tables, "emptied before a
+     * test pass"). The table is read first: one whose name does not start with
+     * "[TEST] ", or is not exactly the name the caller has on record for this
+     * id, is refused before anything is sent. The table itself, its name and
+     * its columns are never changed, and no table is ever deleted. Not
+     * retried. If the rows cannot be written the table is empty:
+     * `rowsProblem` says so.
+     */
+    async emptyTestTable(id: string, name: string, rows: Array<Record<string, unknown>> = []): Promise<{ removed: number; rowsAdded: number; rowsProblem: string | null }> {
+      const current = tableOf(await request<TableReply>("GET", `/data-tables/${encodeURIComponent(id)}`));
+      if (!name.startsWith(TEST_TABLE_NAME) || current.id !== id || current.name !== name) {
+        throw new N8nError(`Refused to empty the data table ${id}: it is not the office's own test table "${name}" (its name in n8n is "${current.name}"). The office only ever empties a table it made for its tests, named "[TEST] ...".`);
       }
+      const res = await request<ClearReply>("DELETE", `/data-tables/${encodeURIComponent(id)}/rows/clear`);
+      return { removed: Number(res?.deletedCount ?? 0) || 0, ...(await addRows(id, rows)) };
     },
   };
+
+  /** Writes rows into a table the office has just made or has just emptied (never into any other). A failure is told, not thrown: the table is there either way. */
+  async function addRows(id: string, rows: Array<Record<string, unknown>>): Promise<{ rowsAdded: number; rowsProblem: string | null }> {
+    if (rows.length === 0) return { rowsAdded: 0, rowsProblem: null };
+    try {
+      const res = await request<RowsReply>("POST", `/data-tables/${encodeURIComponent(id)}/rows`, { body: { data: rows, returnType: "count" } });
+      return { rowsAdded: Number(res.insertedRows ?? rows.length) || 0, rowsProblem: null };
+    } catch (err) {
+      return { rowsAdded: 0, rowsProblem: err instanceof Error ? err.message : "n8n did not take the rows." };
+    }
+  }
 }
 
 /** A data table as the office keeps it: nothing but its id, name and columns. */

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { loadJobFiles } from "../agents/team";
 import { addEvent, getFlow, getJob, setFlow, type DB, type JobFlowState } from "../db";
 import { withSecret } from "../handover/check";
+import { testTablesOf, testTablesUsed } from "../handover/tables";
 import { getBackup, ready, saveBackup } from "../hana/store";
 import { n8nBaseUrl } from "../key-checks";
 import { loadCatalog } from "../knowledge";
@@ -96,6 +97,19 @@ export function goLiveList(o: {
   const notTested = o.flow.selfFix?.notTested ?? [];
   if (notTested.length) list.push(`Not covered by the office's tests, so watch these in your real test: ${notTested.join(" ")}`);
   if (o.flow.testSetup?.allowWrites) list.push('The office\'s tests left records marked "[TEST]" in the real place. Remove them when you no longer need them.');
+  // The owner's rule of 2026-12-08: every "[TEST]" table the office made is listed, so old ones can be deleted by hand. The office never deletes one.
+  const testTables = testTablesOf(o.flow);
+  // A table the office made for its tests that a workflow uses now may hold real data: never "delete it".
+  for (const t of testTablesUsed(o.flow)) {
+    list.push(`The data table "${t.name}" was made for the office's tests, but it is now used by ${t.by.join(", ")}. It may hold real data: the office no longer empties it or tests with it. Do not delete it while that workflow needs it.`);
+  }
+  if (testTables.length) {
+    const one = testTables.length === 1;
+    list.push(
+      `The office's tests used ${one ? "a data table" : "data tables"} of their own in your n8n, never a real one: ${testTables.map((n) => `"${n}"`).join(", ")}. ` +
+        `The office never deletes a table. When you no longer test this job, delete ${one ? "it" : "them"} yourself (n8n: left menu "Data tables").`,
+    );
+  }
   list.push("The security review, the guides and the proposal were written before the last fixes. Read them once against the workflow before you hand them over.");
   return list;
 }

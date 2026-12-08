@@ -1,5 +1,6 @@
 import { loadJobFiles } from "@/lib/agents/team";
 import { costByAgent, getClient, getDb, getFlow, getJob, latestOutput, listEvents } from "@/lib/db";
+import { testTablesOf, testTablesUsed } from "@/lib/handover/tables";
 import { existingJobDir } from "@/lib/package";
 import { proposalTierIsCurrent } from "@/lib/render";
 import type { Proposal } from "@/lib/schemas/team";
@@ -45,6 +46,10 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     handover: flow.handover ?? null,
     // The job's own data tables in n8n (made by the office, or the owner's own that nothing else uses): names only.
     tables: (flow.tables ?? []).map((t) => ({ name: t.name, made: t.made })),
+    // Every "[TEST]" table the office made for this job's test copies that is still in n8n: names only. The owner deletes old ones by hand.
+    testTables: testTablesOf(flow),
+    // Tables the office made for its tests that another workflow uses now: shown with "do not delete".
+    testTablesUsed: testTablesUsed(flow),
     selfFix: { available: keyStatus(process.env).N8N_MCP_TOKEN, ask: flow.testAsk ?? null, answered: flow.testSetup ?? null, state: flow.selfFix ?? null },
     // The finish line: the tested build in the real workflow (or why not yet), and the go-live list.
     finish: flow.finish ?? null,

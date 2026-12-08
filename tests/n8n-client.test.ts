@@ -87,16 +87,84 @@ describe("n8n client", () => {
     expect([...source.matchAll(/request<[^>]+>\("(POST|PUT|DELETE|PATCH)", ["`]([^"`]*)["`]/g)].map((m) => `${m[1]} ${m[2]}`)).toEqual([
       "POST /workflows", "DELETE /workflows/${encodeURIComponent(id)}", "POST /workflows/${encodeURIComponent(id)}/archive", "PUT /workflows/${encodeURIComponent(id)}", "PUT /workflows/${encodeURIComponent(id)}",
       // The owner's yes of 2026-12-08 ("Create a data table with its first rows. Never change, rename or delete a table, a column or an existing row."):
-      "POST /data-tables", "POST /data-tables/${encodeURIComponent(id)}/rows",
+      "POST /data-tables",
+      // The owner's yes of 2026-12-08 to test tables (each [TEST] copy gets its own "[TEST] ..." tables, "emptied before a test pass"):
+      // the rows of the office's OWN test table are cleared, never those of any other table (emptyTestTable, tested below).
+      "DELETE /data-tables/${encodeURIComponent(id)}/rows/clear",
+      // Rows are only written into a table the office has just made or has just emptied.
+      "POST /data-tables/${encodeURIComponent(id)}/rows",
     ]);
-    // Everything the client can do with a data table, by name: two reads, and making a new one.
-    expect(Object.keys(c).filter((k) => /table|row|column/i.test(k)).sort()).toEqual(["createDataTable", "dataTableUsers", "listDataTables"]);
+    // Everything the client can do with a data table, by name: two reads, making a new one, and emptying one of the office's own test tables.
+    expect(Object.keys(c).filter((k) => /table|row|column/i.test(k)).sort()).toEqual(["createDataTable", "dataTableUsers", "emptyTestTable", "listDataTables"]);
     // No changing call is written in a way the list above could miss (the list reads `request<Type>("METHOD", "address"`).
-    expect(source.match(/"(POST|PUT|DELETE|PATCH)", ["`]/g)?.length).toBe(7);
-    // Nothing changes, renames or deletes a table, a column or a row that exists ("Never delete a table yourself").
-    expect(source).not.toMatch(/"(PUT|PATCH|DELETE)", ["`]\/data-tables/);
-    expect(source).not.toMatch(/\/columns|rows\/(upsert|update|delete|clear)/);
+    expect(source.match(/"(POST|PUT|DELETE|PATCH)", ["`]/g)?.length).toBe(8);
+    // Nothing changes, renames or deletes a table or a column, and nothing deletes a table ("Never delete a table yourself").
+    // The one call that removes rows is the clear of the office's own test table.
+    expect([...source.matchAll(/"(PUT|PATCH|DELETE)", ["`](\/data-tables[^"`]*)["`]/g)].map((m) => `${m[1]} ${m[2]}`)).toEqual(["DELETE /data-tables/${encodeURIComponent(id)}/rows/clear"]);
+    expect(source).not.toMatch(/\/columns|rows\/(upsert|update|delete)/);
+    expect(source.match(/rows\/clear/g)).toHaveLength(1);
     expect(source).not.toMatch(/"PATCH"/);
+    // And there is still no way to read a row.
+    expect(source).not.toMatch(/"GET", ["`][^"`]*\/rows/);
+  });
+
+  it("emptyTestTable empties only the office's own [TEST] table, which it reads first, and has one caller", async () => {
+    const ID = "abcDEF1234567890";
+    const table = (name: string, id = ID) => ({ id, name, columns: [{ name: "setting", type: "string", index: 0 }] });
+    const paths = (f: ReturnType<typeof fakeFetch>) => f.calls.map((c) => `${c.method} ${new URL(c.url).pathname}`);
+
+    const ok = fakeFetch([{ status: 200, json: table("[TEST] Cafe Orders") }, { status: 200, json: { deletedCount: 3 } }, { status: 200, json: { insertedRows: 1 } }]);
+    expect(await client(ok).emptyTestTable(ID, "[TEST] Cafe Orders", [{ setting: "open" }])).toEqual({ removed: 3, rowsAdded: 1, rowsProblem: null });
+    expect(paths(ok)).toEqual([`GET /api/v1/data-tables/${ID}`, `DELETE /api/v1/data-tables/${ID}/rows/clear`, `POST /api/v1/data-tables/${ID}/rows`]);
+    expect(ok.calls[1].body).toBeUndefined();
+    expect(ok.calls[2].body).toEqual({ data: [{ setting: "open" }], returnType: "count" });
+    // Without first rows: read, clear, and nothing more.
+    const bare = fakeFetch([{ status: 200, json: table("[TEST] Cafe Orders") }, { status: 200, json: { deletedCount: 0 } }]);
+    expect(await client(bare).emptyTestTable(ID, "[TEST] Cafe Orders")).toEqual({ removed: 0, rowsAdded: 0, rowsProblem: null });
+    expect(bare.calls).toHaveLength(2);
+
+    // Refused before anything is sent: a real table (also one whose name only looks like a test), a table renamed since,
+    // a name on record that is not a test name, and an answer for another table.
+    const refused: Array<[inN8n: string, onRecord: string, id?: string]> = [
+      ["Cafe Orders", "Cafe Orders"],
+      ["TEST Timesheet Settings", "TEST Timesheet Settings"],
+      ["[TEST]Cafe Orders", "[TEST]Cafe Orders"],
+      ["[test] Cafe Orders", "[test] Cafe Orders"],
+      ["[TEST] Cafe Orders v2", "[TEST] Cafe Orders"],
+      ["Cafe Orders", "[TEST] Cafe Orders"],
+      ["[TEST] Cafe Orders", "[TEST] Cafe Orders", "zzzzZZZZ99999999"],
+    ];
+    for (const [inN8n, onRecord, otherId] of refused) {
+      const f = fakeFetch([{ status: 200, json: table(inN8n, otherId ?? ID) }]);
+      await expect(client(f).emptyTestTable(ID, onRecord, [{ setting: "open" }]), `${inN8n} / ${onRecord}`).rejects.toThrow(/Refused to empty/);
+      expect(f.calls.map((c) => c.method)).toEqual(["GET"]);
+    }
+
+    // The table is gone from n8n: said, and nothing is sent. A failed clear is not repeated, and no row is written after it.
+    const gone = fakeFetch([{ status: 404, json: { message: "Not Found" } }]);
+    await expect(client(gone).emptyTestTable(ID, "[TEST] Cafe Orders")).rejects.toMatchObject({ status: 404 });
+    expect(gone.calls).toHaveLength(1);
+    const notAllowed = fakeFetch([{ status: 200, json: table("[TEST] Cafe Orders") }, { status: 403, json: { message: "Forbidden" } }]);
+    await expect(client(notAllowed).emptyTestTable(ID, "[TEST] Cafe Orders", [{ setting: "open" }])).rejects.toMatchObject({ status: 403 });
+    expect(notAllowed.calls.map((c) => c.method)).toEqual(["GET", "DELETE"]);
+    // Emptied, but the first rows were refused: told, not thrown, and not sent again.
+    const half = fakeFetch([{ status: 200, json: table("[TEST] Cafe Orders") }, { status: 200, json: { deletedCount: 2 } }, { status: 500, text: "boom" }]);
+    const r = await client(half).emptyTestTable(ID, "[TEST] Cafe Orders", [{ setting: "open" }]);
+    expect(r).toMatchObject({ removed: 2, rowsAdded: 0 });
+    expect(r.rowsProblem).toContain("HTTP 500");
+    expect(half.calls).toHaveLength(3);
+
+    // Only the keeper of a job's test tables calls it: no screen, route, agent or script.
+    const callers: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (/\.(ts|tsx|mts)$/.test(e.name) && /\.emptyTestTable\(/.test(readFileSync(p, "utf8"))) callers.push(path.relative(process.cwd(), p).replace(/\\/g, "/"));
+      }
+    };
+    for (const dir of ["lib", "app", "components", "scripts"]) walk(path.join(process.cwd(), dir));
+    expect(callers).toEqual(["lib/handover/setup.ts"]);
   });
 
   it("archiveWorkflow archives only the workflow the owner was shown, never deletes, and has one caller: the job delete", async () => {

@@ -36,6 +36,10 @@ export interface LiveJob {
   handover?: null | { checkedAt?: string; live?: boolean; steps?: number; owner?: string[]; later?: string[]; addresses?: Array<{ step: string; method: string; url: string }> };
   /** The job's own data tables in n8n: the ones the office made, and the owner's own that nothing else uses. */
   tables?: Array<{ name: string; made: boolean }>;
+  /** The "[TEST]" data tables the office made in n8n for this job's test copies (it never deletes one). */
+  testTables?: string[];
+  /** Tables the office made for its tests that something else uses now: never the office's again, and not to be deleted. */
+  testTablesUsed?: Array<{ name: string; by: string[] }>;
   /** "Test and fix": the office runs the tests in n8n by itself and fixes what fails. */
   selfFix?: {
     available: boolean;

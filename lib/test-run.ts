@@ -1,4 +1,5 @@
 import { TEST_CREDENTIALS } from "../config/test-run";
+import { DATA_TABLE, tableChoice } from "./handover/tables";
 import type { N8nClient, N8nCredential, N8nExecution, N8nWorkflowInput } from "./n8n-client";
 
 /**
@@ -9,6 +10,11 @@ import type { N8nClient, N8nCredential, N8nExecution, N8nWorkflowInput } from ".
  *  - Google Sheets nodes read and write only the owner's test sheet
  *  - nothing is ever published/activated (the n8n client cannot do it)
  *  - pass/fail is reported per test, decided from node-level execution data
+ *  - a test never touches one of n8n's real data tables (2026-12-08): a Data
+ *    Table step runs only on the job's own "[TEST]" table, otherwise it is off
+ *  - every step the copy switches off says why, on the step and in one note
+ *    at the top of the copy (2026-12-08: "never leave ... steps switched off
+ *    unless I asked, or the reason is written down")
  *
  * n8n's public API cannot start a workflow. So the test copy is uploaded
  * inactive, the owner clicks "Execute workflow" in n8n (which makes the test
@@ -27,6 +33,11 @@ const SHEETS_CRED = "googleSheetsOAuth2Api";
 export const SETUP_PREFIX = "[TEST setup]";
 /** Query parameter the app adds to the test call when old rows should be cleared first. */
 export const CLEAR_PARAM = "aiOfficeClear";
+/** The note the office puts at the top of every test copy: what the copy is, and what is switched off in it and why. */
+export const TEST_NOTE = "[TEST] Read me first";
+/** How the office's own line in a step's notes begins (so a copy made from a copy does not say it twice). */
+export const OFF_NOTE = "Switched off in this [TEST] copy by AI Office";
+const STICKY = "n8n-nodes-base.stickyNote";
 
 /** Email nodes: where the recipient and cc/bcc live. */
 const EMAIL_NODES: Record<string, { to: string; ccBcc: string[]; ccBccIn?: string }> = {
@@ -71,6 +82,48 @@ export interface TestSheet {
 
 const isTriggerType = (t: string) => /trigger$/i.test(t) || t === WEBHOOK;
 const isWriteHttp = (n: Node) => n.type === HTTP && String(n.parameters?.method ?? "GET").toUpperCase() !== "GET";
+
+/** n8n's own Data Table step, and its variant as an AI tool. It takes no login: n8n keeps the tables itself. */
+const isDataTable = (n: { type: string }) => n.type.startsWith(DATA_TABLE);
+/** What a Data Table step can do with the ROWS of one table, as the owner's n8n names them (its own definitions, read 2026-12-08). */
+const ROW_OPERATIONS = new Set(["deleteRows", "get", "insert", "rowExists", "rowNotExists", "update", "upsert"]);
+/**
+ * Does this Data Table step work on the rows of ONE table? Its other kind ("table") makes, renames, empties or
+ * deletes a whole table. n8n does not store a setting left at its default: a step without "resource" is a row step
+ * and one without "operation" adds a row (seen in the owner's n8n on 2026-12-08: of its 57 Data Table steps, 36
+ * store no "resource" and 6 store neither). An operation this list does not know is never taken for a row operation.
+ */
+const worksOnRows = (n: Node) => {
+  const { resource, operation } = n.parameters ?? {};
+  return (resource === undefined || resource === "row") && (operation === undefined || ROW_OPERATIONS.has(String(operation)));
+};
+/** Why a Data Table step that does not work on rows can never run in a test. */
+const notRowsWhy = (n: Node) =>
+  n.parameters?.resource !== undefined && n.parameters.resource !== "row"
+    ? "it works on a whole data table: it could make, rename, empty or delete one"
+    : "the office does not know what this kind of data table step does";
+
+/**
+ * One of a job's own test tables (lib/handover/setup.ts makes them): the "[TEST]" twin of a table the job uses.
+ * `realId`: the job's real table in n8n, when it has one. `names`: the names a step may call the real table by.
+ */
+export interface TestTableTwin {
+  id: string;
+  name: string;
+  realId: string | null;
+  names: string[];
+}
+
+/** The twin of the table a Data Table step is fixed to. Null: the step names no table of this job (or a formula picks it). */
+function twinOf(n: Node, tables: TestTableTwin[]): TestTableTwin | null {
+  const { id, name } = tableChoice(n.parameters);
+  // An ID decides: a step that holds the ID of some other table is never given a twin by its name.
+  if (id) return tables.find((t) => t.realId === id) ?? null;
+  const wanted = name.trim().toLowerCase();
+  if (!wanted) return null;
+  const hits = tables.filter((t) => t.names.some((x) => x.trim().toLowerCase() === wanted));
+  return hits.length === 1 ? hits[0] : null;
+}
 /** Gmail only sends on these operations; reads are harmless. */
 const sendsEmail = (n: Node) =>
   n.type === "n8n-nodes-base.emailSend"
@@ -253,6 +306,19 @@ export interface TestCopyOptions {
      */
     clearNow?: boolean;
   };
+  /**
+   * A copy the owner tests by hand (the owner's request of 2026-12-08: the copy arrived with no login on most of its
+   * steps). Steps keep the owner's real saved logins the build carries, under exactly the rules of the self-fix
+   * loop's copy: a step that changes another app's data runs only when the owner allowed test records for this job,
+   * a message step only to the test channel the owner named. The trigger stays Webhook or Manual.
+   */
+  real?: { allowWrites: boolean; testChannels: TestChannel[] };
+  /**
+   * The job's own test tables. A Data Table step that works on the rows of one of the job's tables is pointed at
+   * that table's twin. Without a twin (and always in a copy of a live workflow) a Data Table step is switched off:
+   * a test never reads or writes a real table.
+   */
+  tables?: TestTableTwin[];
 }
 
 /** A message step's destination for tests: for every step of that type, this setting gets this value. */
@@ -365,14 +431,30 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   const missing = new Map<string, string[]>();
 
   const switchedOff: string[] = [];
+  /** Why each step is off, for the note at the top of the copy. */
+  const offWhy: Array<{ step: string; why: string }> = [];
+  /** What the copy does differently from the real workflow, for that note. */
+  const noted = new Set<string>();
+  /** Switches a step off and writes the reason on the step itself, where the owner sees it in n8n. */
+  const switchOff = (n: Node, why: string) => {
+    n.disabled = true;
+    switchedOff.push(n.name);
+    offWhy.push({ step: n.name, why });
+    const mine = `${OFF_NOTE}: ${why}. Your real workflow is not changed.`;
+    const others = typeof n.notes === "string" ? n.notes.split("\n").filter((line) => !line.startsWith(OFF_NOTE)).join("\n").trim() : "";
+    n.notes = others ? `${mine}\n${others}` : mine;
+    n.notesInFlow = true;
+  };
+  /** The copies that keep the owner's real logins: the self-fix loop's, and the one tested by hand. Same rules for both. */
+  const real = opts.auto ?? opts.real;
   for (const n of copy.nodes as Node[]) {
     const own = n.credentials;
     const placeholderTypes = Object.keys(own ?? {});
     delete n.credentials;
     n.parameters ??= {};
     const keepsOwn = opts.liveWorkflow === true && placeholderTypes.length > 0 && n !== trigger;
-    // The self-fix loop's copy: a login the build carries is kept when it is one of the owner's real saved logins.
-    const realOwn = opts.auto
+    // A login the build carries is kept when it is one of the owner's real saved logins.
+    const realOwn = real
       ? Object.fromEntries(Object.entries(own ?? {}).filter(([type, c]) => (opts.credentials ?? []).some((k) => k.id === c.id && k.type === type)))
       : {};
     const hasReal = Object.keys(realOwn).length > 0 && n !== trigger;
@@ -419,16 +501,33 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
       continue;
     }
     if (n !== trigger && (isTriggerType(n.type) || n.type === MANUAL)) {
-      n.disabled = true;
+      switchOff(n, "it is another way to start this workflow, and a test starts it in one way only");
       changes.push(`"${n.name}": extra trigger switched off for the test.`);
-      switchedOff.push(n.name);
       continue;
     }
     // Another workflow, or a command on a computer: off in every test copy, the office's own included.
     if (RISKY_WITHOUT_LOGIN.has(n.type)) {
-      n.disabled = true;
-      switchedOff.push(n.name);
+      switchOff(n, "it runs another workflow or a command, which a test cannot make safe");
       changes.push(`"${n.name}": switched off for the test (it runs another workflow or a command, which a test cannot make safe).`);
+      continue;
+    }
+    // n8n's own data tables (the owner's rule of 2026-12-08): a test never touches a real table. A step that works on
+    // the rows of one of the job's tables is pointed at that table's "[TEST]" twin; every other Data Table step is off.
+    if (isDataTable(n)) {
+      const twin = opts.liveWorkflow || !worksOnRows(n) ? null : twinOf(n, opts.tables ?? []);
+      if (twin) {
+        n.parameters.dataTableId = { __rl: true, mode: "list", value: twin.id, cachedResultName: twin.name };
+        noted.add("Data Table steps use this job's own test tables (their names start with [TEST]), never a real table.");
+        changes.push(`"${n.name}": uses the test table "${twin.name}" for the test, not the real table.`);
+      } else {
+        const why = !worksOnRows(n)
+          ? notRowsWhy(n)
+          : opts.liveWorkflow
+            ? "it uses one of your real data tables, and a test never touches a real table"
+            : "the office has no [TEST] table for the data table it uses, and a test never touches a real table";
+        switchOff(n, why);
+        changes.push(`"${n.name}": switched off for the test (${why}).`);
+      }
       continue;
     }
     if (n.type === SHEETS) {
@@ -436,6 +535,7 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
         // Only the document and tab change. Column mappings, "column to match on" and values stay as Kai built them.
         n.parameters.documentId = { __rl: true, mode: "id", value: opts.sheet.id };
         n.parameters.sheetName = { __rl: true, mode: "name", value: opts.sheet.tab };
+        noted.add(`Google Sheets steps use your test sheet (the tab "${opts.sheet.tab}"), never the real spreadsheet.`);
       } else {
         todo.push(`"${n.name}": choose a test spreadsheet (set TEST_SHEET_ID in .env to have this done for you).`);
       }
@@ -446,30 +546,31 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
       n.parameters[email.to] = ownerEmail;
       const holder = email.ccBccIn ? ((n.parameters[email.ccBccIn] ??= {}) as Record<string, unknown>) : n.parameters;
       for (const k of email.ccBcc) delete holder[k];
+      noted.add("Every email goes to your own address; cc and bcc are removed.");
       changes.push(`"${n.name}": recipient replaced with your own email; cc/bcc removed.`);
       continue;
     }
     if (sendsMessage(n) || isWriteHttp(n) || repliesByEmail(n)) {
       // The owner named a test channel for this job: the step runs, pointed at that channel only.
-      const channel = hasReal && sendsMessage(n) ? opts.auto?.testChannels.find((c) => c.nodeType === n.type) : undefined;
+      const channel = hasReal && sendsMessage(n) ? real?.testChannels.find((c) => c.nodeType === n.type) : undefined;
       if (channel) {
         n.parameters[channel.param] = structuredClone(channel.value);
+        noted.add("Message steps that are on send to the test channel you named for this job, never to the real one.");
         changes.push(`"${n.name}": sends to your test channel "${channel.label}" for the test, not to the real one.`);
         continue;
       }
-      n.disabled = true;
-      switchedOff.push(n.name);
+      switchOff(n, "it could message real people or change another system");
       changes.push(`"${n.name}": switched off for the test (it could message real people or change another system).`);
       continue;
     }
-    // The self-fix loop's copy: a step with a real login that changes the other app's data runs only when the owner
+    // A copy that keeps real logins: a step with a real login that changes the other app's data runs only when the owner
     // allowed clearly fake test records for this job. Steps that only read, and AI steps, run.
-    if (opts.auto && hasReal && !n.type.startsWith(AI_PREFIX) && !readsOnly(n)) {
-      if (opts.auto.allowWrites) {
+    if (real && hasReal && !n.type.startsWith(AI_PREFIX) && !readsOnly(n)) {
+      if (real.allowWrites) {
+        noted.add("Steps that write into another app run for real, with test data only (marked [TEST]): you allowed that for this job.");
         changes.push(`"${n.name}": runs for real in the test and writes into the real place (test data only, marked [TEST]).`);
       } else {
-        n.disabled = true;
-        switchedOff.push(n.name);
+        switchOff(n, "it would change real data, and test records were not allowed for this job");
         changes.push(`"${n.name}": switched off for the test (it would change real data, and test records were not allowed for this job).`);
       }
       continue;
@@ -480,11 +581,9 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
     const aiPart = keepsOwn && n.type.startsWith(AI_PREFIX) ? aiConnectionOf(copy, n.name) : null;
     const safeAi = keepsOwn && n.type.startsWith(AI_PREFIX) && (aiPart === null || aiPart === "ai_languageModel");
     if (opts.liveWorkflow && keepsOwn && !safeAi) {
-      n.disabled = true;
-      switchedOff.push(n.name);
-      changes.push(aiPart && n.type.startsWith(AI_PREFIX)
-        ? `"${n.name}": switched off for the test (it is an AI step's memory, tool or data store, and uses a real login).`
-        : `"${n.name}": switched off for the test (it uses a real login and could change real data).`);
+      const why = aiPart && n.type.startsWith(AI_PREFIX) ? "it is an AI step's memory, tool or data store, and uses a real login" : "it uses a real login and could change real data";
+      switchOff(n, why);
+      changes.push(`"${n.name}": switched off for the test (${why}).`);
     }
   }
 
@@ -514,6 +613,8 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
     }
   }
 
+  addTestNote(copy, wf.name, offWhy, [...noted]);
+
   copy.name = `[TEST] ${wf.name}`;
   // Keep test executions so the result can be read back. No error workflow in tests.
   const { errorWorkflow: _drop, ...rest } = (copy.settings ?? {}) as Record<string, unknown>;
@@ -525,9 +626,37 @@ export function makeTestCopy(wf: N8nWorkflowInput, ownerEmail: string, uniqueId:
   return { workflow: copy, trigger: kind, start, webhookPath, httpMethod, changes, todo, switchedOff };
 }
 
-/** Removes every "[TEST setup] ..." helper node and every connection from or to one. */
+/**
+ * The note at the top of a test copy: what the copy is, every step that is switched off in it with the reason, and
+ * what else differs from the real workflow. A sticky note: it has no connections and never runs.
+ */
+function addTestNote(copy: N8nWorkflowInput, original: string, off: Array<{ step: string; why: string }>, differs: string[]): void {
+  const nodes = copy.nodes as Node[];
+  const shown = off.slice(0, 30);
+  const lines = [
+    "## [TEST] copy: this is not your real workflow",
+    `AI Office made this copy of "${original}" to test it safely. It is switched off, and the office never switches a workflow on.`,
+    "",
+    ...(off.length
+      ? [
+          `**${off.length === 1 ? "1 step is" : `${off.length} steps are`} switched off in this copy**, so that a test cannot reach real people or change real data. The reason is also written under each of them:`,
+          ...shown.map((o) => `- "${o.step}": ${o.why}.`),
+          ...(off.length > shown.length ? [`- ... and ${off.length - shown.length} more.`] : []),
+          "",
+        ]
+      : ["No step is switched off in this copy.", ""]),
+    ...(differs.length ? ["**Also different from the real workflow:**", ...differs.map((d) => `- ${d}`), ""] : []),
+    "Your real workflow is not changed by any of this.",
+  ];
+  const height = Math.min(1000, 200 + 26 * lines.length);
+  const left = Math.min(...nodes.map((n) => n.position?.[0] ?? 0));
+  const top = Math.min(...nodes.map((n) => n.position?.[1] ?? 0));
+  nodes.push({ id: "test-note", name: TEST_NOTE, type: STICKY, typeVersion: 1, position: [left, top - height - 80], parameters: { content: lines.join("\n"), width: 640, height } });
+}
+
+/** Removes every "[TEST setup] ..." helper node, the note at the top of an earlier copy, and every connection from or to one. */
 function removeSetupNodes(wf: N8nWorkflowInput): void {
-  const isSetup = (name: unknown) => String(name ?? "").startsWith(SETUP_PREFIX);
+  const isSetup = (name: unknown) => String(name ?? "").startsWith(SETUP_PREFIX) || name === TEST_NOTE;
   if (!(wf.nodes as Node[]).some((n) => isSetup(n.name))) return;
   wf.nodes = (wf.nodes as Node[]).filter((n) => !isSetup(n.name));
   const conns = (wf.connections ?? {}) as Record<string, Record<string, Array<Array<{ node?: string }> | null>>>;
@@ -653,7 +782,15 @@ function addSheetSetup(copy: N8nWorkflowInput, trigger: Node, kind: "webhook" | 
  * it): refuses to test if anything could reach someone other than the owner,
  * or touch a spreadsheet other than the test sheet.
  */
-export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string, opts: { sheet?: TestSheet; mustStayOff?: string[]; testChannels?: TestChannel[] } = {}): string[] {
+export function unsafeNodes(
+  live: N8nWorkflowInput,
+  ownerEmail: string,
+  opts: {
+    sheet?: TestSheet; mustStayOff?: string[]; testChannels?: TestChannel[];
+    /** The IDs of this job's own test tables. A Data Table step may only be on when it points at one of them; without the list, never. */
+    testTables?: string[];
+  } = {},
+): string[] {
   const problems: string[] = [];
   for (const name of opts.mustStayOff ?? []) {
     const n = (live.nodes as Node[]).find((x) => x.name === name);
@@ -670,6 +807,11 @@ export function unsafeNodes(live: N8nWorkflowInput, ownerEmail: string, opts: { 
       if (extra.length) problems.push(`"${n.name}" has cc/bcc recipients.`);
     } else if (RISKY_WITHOUT_LOGIN.has(n.type)) {
       problems.push(`"${n.name}" (it runs another workflow or a command) is switched on.`);
+    } else if (isDataTable(n)) {
+      // A test never touches a real data table: the step must work on rows, of one of this job's own test tables, named by its ID.
+      const { id } = tableChoice(n.parameters);
+      if (!worksOnRows(n)) problems.push(`"${n.name}" (data table step) is switched on, and ${notRowsWhy(n)}.`);
+      else if (!id || !(opts.testTables ?? []).includes(id)) problems.push(`"${n.name}" (data table step) is switched on, and it does not use one of the office's own [TEST] tables.`);
     } else if (sendsMessage(n) || repliesByEmail(n)) {
       // A message step may only be on when it points at the test channel the owner named for this job.
       const channel = repliesByEmail(n) ? undefined : (opts.testChannels ?? []).find((c) => c.nodeType === n.type);

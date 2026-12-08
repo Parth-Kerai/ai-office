@@ -95,6 +95,54 @@ export function tablesLine(tables: JobTableView[] | null | undefined): string | 
   return `${tables.length === 1 ? "This job's data table" : "This job's data tables"} in your n8n: ${names}.`;
 }
 
+/** What the owner is told about the job's test tables, wherever they are listed. */
+export const TEST_TABLES_HINT = "Tests use them instead of your real tables. The office never deletes a table: when you no longer test this job, delete them yourself in n8n (left menu “Data tables”).";
+
+/**
+ * The job's own "[TEST]" data tables in the owner's n8n, in one line for a
+ * card (the owner's rule of 2026-12-08: "keep a list of every [TEST] table
+ * the office creates, and show it in the job's report so I can delete old
+ * ones by hand. Never delete a table yourself."). Null: it has none.
+ */
+export function testTablesLine(names: string[] | null | undefined, used: TableInUse[] | null | undefined = null): string | null {
+  const mine = names && names.length ? `${names.length === 1 ? "Test table" : "Test tables"} the office made in your n8n for this job: ${names.map((n) => `“${n}”`).join(", ")}. ${TEST_TABLES_HINT}` : null;
+  const taken = used && used.length ? `${used.map(usedTableLine).join(" ")} ${USED_TABLES_HINT}` : null;
+  return mine && taken ? `${mine} ${taken}` : (mine ?? taken);
+}
+
+/** A table the office made for its tests that something else uses now, and what uses it. */
+export interface TableInUse {
+  name: string;
+  by: string[];
+}
+/**
+ * What the owner is told about such a table. The owner turned a [TEST] copy into a live app once: from then on its
+ * tables hold real data, so the office leaves them alone, and never says "delete it" about one.
+ */
+export const USED_TABLES_HINT = "The office made it for its tests, but it may hold real data now: the office no longer empties it or tests with it. Do not delete it while that workflow needs it.";
+const usedTableLine = (t: TableInUse) => `“${t.name}” is now used by ${t.by.join(", ")}.`;
+
+/**
+ * What "Upload [TEST] copy" makes, said before the first copy exists (the
+ * owner's request of 2026-12-08: the copy keeps the saved logins, and a step
+ * is never switched off without the reason being written down).
+ */
+export function copyIntro(testSheetSet: boolean): string {
+  return (
+    "Uploads a safe copy named [TEST], never switched on. It keeps your saved logins. Every email goes to your own address, and Data Table steps use this job's own [TEST] tables, never a real one. " +
+    "A step that could reach real people or change real data is switched off: the reason is written on the step and in a note at the top of the copy." +
+    (testSheetSet ? " Google Sheets steps use your test sheet." : " Set TEST_SHEET_ID in .env to have the Google Sheets steps filled in for you.")
+  );
+}
+
+/** The same as a section of a report (markdown lines). Empty when the job has none. */
+export function testTablesMd(names: string[] | null | undefined, used: TableInUse[] | null | undefined = null): string[] {
+  return [
+    ...(names && names.length ? ["## [TEST] data tables of this job", ...names.map((n) => `- ${n}`), "", TEST_TABLES_HINT, ""] : []),
+    ...(used && used.length ? ["## Data tables that are no longer test tables: do not delete", ...used.map((t) => `- ${t.name}: now used by ${t.by.join(", ")}`), "", USED_TABLES_HINT, ""] : []),
+  ];
+}
+
 /** Reads `prepared` off a server answer, or off the error a refused save threw. Null when there is none. */
 export function preparedOf(from: unknown): PreparedView | null {
   const p = (from as { prepared?: unknown } | null | undefined)?.prepared as Partial<PreparedView> | null | undefined;

@@ -79,8 +79,14 @@ export interface DeletePreview {
    * n8n's data tables on the job's record, by name: the ones the office made or took for it, and its "[TEST]" tables.
    * They always stay in n8n: the office never deletes a table (the owner's rule of 2026-12-08).
    */
-  tables?: string[];
+  tables?: TableLeft[];
 }
+
+/**
+ * A data table that stays in n8n. With `usedBy`: a table the office made for its tests that a workflow uses now
+ * (the owner turned a [TEST] copy into a live app once), so it may hold real data and gets a warning beside its name.
+ */
+export type TableLeft = string | { name: string; usedBy: string };
 
 export interface DeleteResult {
   deleted: true;
@@ -89,13 +95,14 @@ export interface DeleteResult {
   n8n: Array<{ id: string; name: string; did: "archived" | "deleted" }>;
   notes: string[];
   /** The job's data tables, which stay in n8n. */
-  tables?: string[];
+  tables?: TableLeft[];
 }
 
 /** What the owner is told about the job's data tables: they stay, and how to remove them by hand. */
-export function tablesLeftLine(tables: string[] | undefined): string {
+export function tablesLeftLine(tables: TableLeft[] | undefined): string {
   if (!tables?.length) return "";
-  return `${tables.length === 1 ? "This data table stays" : `These ${tables.length} data tables stay`} in your n8n, with ${tables.length === 1 ? "its" : "their"} rows: ${tables.map((t) => `“${t}”`).join(", ")}. The office never deletes a table. To remove one: in n8n, left menu “Data tables”, open its menu and choose “Delete”.`;
+  const names = tables.map((t) => (typeof t === "string" ? `“${t}”` : `“${t.name}” (now used by ${t.usedBy}: do not delete this one while that workflow needs it)`));
+  return `${tables.length === 1 ? "This data table stays" : `These ${tables.length} data tables stay`} in your n8n, with ${tables.length === 1 ? "its" : "their"} rows: ${names.join(", ")}. The office never deletes a table. To remove one: in n8n, left menu “Data tables”, open its menu and choose “Delete”.`;
 }
 
 /** The workflows the n8n choice acts on, and the ones of those that are switched on. */

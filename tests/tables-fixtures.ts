@@ -1,5 +1,5 @@
 import type { HandoverTools, SavedLogin } from "@/lib/handover/check";
-import type { TableMaker } from "@/lib/handover/setup";
+import type { TableMaker, TestTableKeeper } from "@/lib/handover/setup";
 import { tableLists, type TableJob, type TableSource } from "@/lib/handover/tables";
 import type { N8nDataTable, N8nTableUsers } from "@/lib/n8n-client";
 import type { Build } from "@/lib/schemas/team";
@@ -235,34 +235,36 @@ export function memoryTables(
   o: {
     tables?: N8nDataTable[];
     users?: Record<string, N8nTableUsers>;
-    workflows?: Array<{ id: string; name: string; nodes: Array<Record<string, unknown>> }>;
+    workflows?: FakeWorkflow[];
     /** A reason why making this table fails, or null. */
     failCreate?: (name: string) => string | null;
     /** Why the first rows cannot be written (the table is still made). */
     failRows?: string | null;
+    /** A reason why emptying this test table fails, or null. */
+    failEmpty?: (name: string) => string | null;
   } = {},
 ) {
   const tables = structuredClone(o.tables ?? TABLES);
   const rows = new Map<string, Array<Record<string, unknown>>>();
   const calls: string[] = [];
+  /** The workflows of this n8n, and what n8n itself says uses each table: a test may change both as it goes. */
+  const workflows: FakeWorkflow[] = structuredClone(o.workflows ?? []);
+  const users: Record<string, N8nTableUsers> = structuredClone(o.users ?? USERS);
   let made = 0;
-  const maker: TableMaker = {
+  const everyWorkflow = async () => {
+    calls.push("workflows");
+    return { data: structuredClone(workflows), nextCursor: null };
+  };
+  const maker: TableMaker & Pick<TestTableKeeper, "emptyTestTable"> = {
     async listDataTables() {
       calls.push("list");
       return structuredClone(tables);
     },
     async dataTableUsers(id) {
       calls.push(`users ${id}`);
-      return (o.users ?? USERS)[id] ?? { users: [], hidden: 0 };
+      return structuredClone(users[id] ?? { users: [], hidden: 0 });
     },
-    ...(o.workflows
-      ? {
-          async listWorkflows() {
-            calls.push("workflows");
-            return { data: structuredClone(o.workflows!), nextCursor: null };
-          },
-        }
-      : {}),
+    ...(o.workflows ? { listWorkflows: everyWorkflow } : {}),
     async createDataTable(t) {
       calls.push(`create ${t.name}`);
       const why = o.failCreate?.(t.name);
@@ -274,8 +276,41 @@ export function memoryTables(
       rows.set(table.id, structuredClone(t.rows ?? []));
       return { table: structuredClone(table), rowsAdded: t.rows?.length ?? 0, rowsProblem: null };
     },
+    async emptyTestTable(id, name, newRows = []) {
+      calls.push(`empty ${name}`);
+      const table = tables.find((x) => x.id === id);
+      if (!table) throw new Error("n8n could not find that (HTTP 404).");
+      // As the real client does: the table is read first, and anything but the office's own test table is refused.
+      if (!name.startsWith("[TEST] ") || table.name !== name) throw new Error(`Refused to empty the data table ${id}: it is not the office's own test table "${name}".`);
+      const why = o.failEmpty?.(name);
+      if (why) throw new Error(why);
+      const removed = rows.get(id)?.length ?? 0;
+      rows.set(id, structuredClone(newRows));
+      return { removed, rowsAdded: newRows.length, rowsProblem: null };
+    },
   };
-  return { maker, tables, rows, calls };
+  /** The same n8n as the office's TEST tables need it: also every workflow, and one workflow by its ID (404 when it is gone). */
+  const keeper: TestTableKeeper = {
+    ...maker,
+    listWorkflows: everyWorkflow,
+    async getWorkflow(id) {
+      calls.push(`workflow ${id}`);
+      const wf = workflows.find((w) => w.id === id);
+      if (!wf) throw Object.assign(new Error("n8n could not find that (HTTP 404)."), { status: 404 });
+      return structuredClone(wf);
+    },
+  };
+  return { maker, keeper, tables, rows, calls, workflows, users };
+}
+
+/** A workflow as n8n lists it, for the stand-in above. */
+export interface FakeWorkflow {
+  id: string;
+  name: string;
+  active?: boolean;
+  activeVersionId?: string | null;
+  isArchived?: boolean;
+  nodes: Array<Record<string, unknown>>;
 }
 
 type Params = Record<string, unknown>;

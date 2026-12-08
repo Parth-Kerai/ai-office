@@ -52,6 +52,11 @@ export const KNOWN = {
     now: "Without the owner's yes to clearly fake [TEST] records, steps that change real data stay off and are reported as not tested.",
     upgrade: "Offer a test copy of the place itself (a duplicate table, list or database made for the job) so nothing real is written and no yes is needed.",
   },
+  table_step_off: {
+    title: "A Data Table step is only run in a test on the job's own test table",
+    now: "In a test copy a Data Table step runs on the job's own [TEST] table, never on a real one. A step whose table the build does not declare, that picks its table with a formula, or that works on a whole table (makes, renames, empties or deletes one) stays off and is reported as not tested.",
+    upgrade: "Make a test table for every table a build uses, also one it does not declare (same columns, never a row), and give a step that picks its table with a formula a test table chosen from the sample data.",
+  },
   sub_workflow_off: {
     title: "A step that runs another workflow, or a command, is never run in a test",
     now: "The other workflow is a real one and may email or message real people, and a command acts on a real computer. No test copy can make that safe, so the step is switched off in every test copy and what comes after it gets no result from it. It is reported as not tested.",
@@ -151,6 +156,11 @@ export const KNOWN = {
     title: "Hana's \"Fix it for me\" and the hand test card need a Webhook or Manual trigger",
     now: "Hana can only prove a fix, and the \"Test run in n8n\" card can only run, on a workflow that starts with a Webhook or Manual trigger. For others Hana teaches instead. (The owner's decision of 2026-11-15: keep it so for now.)",
     upgrade: "Let both start any trigger the way \"Test and fix\" does (a form, a chat, a schedule, sample data for an app's trigger).",
+  },
+  hana_table_steps_off: {
+    title: "Hana cannot prove a fix on a step that uses one of n8n's own data tables",
+    now: "In the test copy Hana makes to prove a fix, every Data Table step is switched off, so a test never reads or writes a real table. When the failing step is one of them, Hana teaches instead of fixing.",
+    upgrade: "Give Hana's test copy its own [TEST] tables, made with the same columns as the real ones (columns only, never a row), the way a job's test copy has them.",
   },
   hana_settings_only: {
     title: "Hana can change a step's settings, not the shape of a workflow",

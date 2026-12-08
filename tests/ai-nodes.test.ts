@@ -16,7 +16,7 @@ import { loadCatalog } from "@/lib/knowledge";
 import type { N8nExecution, N8nWorkflow, N8nWorkflowInput } from "@/lib/n8n-client";
 import { runPipeline, gateDecision, isRunning } from "@/lib/orchestrator";
 import { RebuildError, rebuildWorkflow } from "@/lib/rebuild";
-import { judgeExecution, makeTestCopy, unsafeNodes } from "@/lib/test-run";
+import { TEST_NOTE, judgeExecution, makeTestCopy, unsafeNodes } from "@/lib/test-run";
 import { validateWorkflows } from "@/lib/validator";
 import { SAMPLE_ARCHITECTURE, SAMPLE_BRIEF, SAMPLE_BUILD, SAMPLE_DOCS, SAMPLE_PROPOSAL, SAMPLE_QA_PASS, SAMPLE_REQUIREMENTS, SAMPLE_SECURITY, SAMPLE_WORKFLOW } from "./fixtures";
 
@@ -300,7 +300,7 @@ describe("Test copy of a workflow that is already a [TEST] copy (Hana fixing one
       for (const branches of Object.values(outs)) for (const branch of branches) for (const t of branch ?? []) expect(all.has(t.node), t.node).toBe(true);
     }
     // The workflow's own steps are untouched, and the AI step still runs with its login.
-    expect(names(second.workflow).filter((x) => !x.startsWith("[TEST setup]")).sort()).toEqual(names(withColumns as N8nWorkflowInput).sort());
+    expect(names(second.workflow).filter((x) => !x.startsWith("[TEST setup]") && x !== TEST_NOTE).sort()).toEqual(names(withColumns as N8nWorkflowInput).sort());
     expect(second.switchedOff).toEqual([]);
     expect(validateWorkflows({ workflow: second.workflow }, loadCatalog()).checks.filter((c) => !c.passed && ["unique_names", "connections"].includes(c.id))).toEqual([]);
   });

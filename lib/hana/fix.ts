@@ -200,6 +200,10 @@ export async function prepareFix(
     throw err;
   }
   if (issue.node && copy.switchedOff.includes(issue.node)) {
+    // A step that uses one of n8n's own data tables is off in every test copy of a live workflow, so a test never reads or
+    // writes a real table. A fix on such a step cannot be proven: a known limit, counted on the office's "Can't do yet" list.
+    const why = copy.changes.find((c) => c.startsWith(`"${issue.node}": switched off for the test`)) ?? "";
+    if (/data table/.test(why) && noteCantDo(db, "hana_table_steps_off", issue.node_type)) syncCantDoFile(db);
     throw new FixError(`The failing step "${issue.node}" can't be run safely in a test (it could reach real people or change real data), so the fix can't be proven. Use "Teach me" for this one.`);
   }
 
