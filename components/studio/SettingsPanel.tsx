@@ -19,6 +19,8 @@ export interface SettingsInfo {
   ownerEmailSet: boolean;
   testSheetSet: boolean;
   models: Record<string, string>;
+  /** The spending cap new jobs start with, as the page read it, and the amounts the office accepts. */
+  jobCap: { usd: number; min: number; max: number };
 }
 
 type KeyName = keyof SettingsInfo["keys"];
@@ -121,6 +123,31 @@ export function SettingsDialog({ info, onClose }: { info: SettingsInfo; onClose:
       setImporting(null);
     }
   }
+  // "Spending cap for new jobs": the twin of the 2D card (`JobCapCard` in components/SettingsClient.tsx), same address and data.
+  const [capSaved, setCapSaved] = useState(info.jobCap.usd);
+  const [capAmount, setCapAmount] = useState(String(info.jobCap.usd));
+  const [capSaving, setCapSaving] = useState(false);
+  const [capNote, setCapNote] = useState<{ ok: boolean; text: string } | null>(null);
+  async function saveCap() {
+    setCapSaving(true);
+    setCapNote(null);
+    try {
+      const res = await fetch("/api/settings/job-cap", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ capUsd: Number(capAmount) }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { capUsd?: number; error?: string };
+      if (!res.ok || typeof data.capUsd !== "number") throw new Error(data.error ?? `HTTP ${res.status}`);
+      setCapSaved(data.capUsd);
+      setCapAmount(String(data.capUsd));
+      setCapNote({ ok: true, text: `Saved. Jobs you start from now on begin with a US$${data.capUsd.toFixed(2)} cap.` });
+    } catch (e) {
+      setCapNote({ ok: false, text: `Not saved: ${say(e)}` });
+    } finally {
+      setCapSaving(false);
+    }
+  }
   const imported = new Set((examples ?? []).map((e) => e.workflowId));
 
   return (
@@ -128,7 +155,7 @@ export function SettingsDialog({ info, onClose }: { info: SettingsInfo; onClose:
       <header className="st-board-head">
         <div>
           <h2 className="st-title">Settings</h2>
-          <p className="st-caption">Sam keeps them in the cabinet: the office view, keys, n8n, Kai&apos;s examples and the models.</p>
+          <p className="st-caption">Sam keeps them in the cabinet: the office view, the spending cap for new jobs, keys, n8n, Kai&apos;s examples and the models.</p>
         </div>
         <button type="button" className="st-btn" data-autofocus onClick={onClose}>
           Close
@@ -155,6 +182,40 @@ export function SettingsDialog({ info, onClose }: { info: SettingsInfo; onClose:
               </Link>
             </span>
           </div>
+        </section>
+
+        <section className="st-work" aria-label="Spending cap for new jobs">
+          <h3 className="st-section">Spending cap for new jobs</h3>
+          <p className="st-caption">
+            The AI cost a new job may reach before it pauses (now US${capSaved.toFixed(2)}). It applies to jobs started after you save; each job keeps its own cap, and <strong>Raise cap</strong> still adds US$2 at a time. From US${info.jobCap.min} to US${info.jobCap.max}. The US$1.50 testing limit of &ldquo;Test and fix&rdquo; is separate and does not change.
+          </p>
+          <form
+            className="st-cap-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveCap();
+            }}
+          >
+            <label htmlFor="st-job-cap">US$</label>
+            <input
+              id="st-job-cap"
+              type="number"
+              inputMode="decimal"
+              min={info.jobCap.min}
+              max={info.jobCap.max}
+              step="0.01"
+              value={capAmount}
+              onChange={(e) => setCapAmount(e.target.value)}
+            />
+            <button type="submit" className="st-btn st-btn-primary" disabled={capSaving || capAmount.trim() === "" || Number(capAmount) === capSaved}>
+              {capSaving ? "Saving…" : "Save"}
+            </button>
+          </form>
+          {capNote && (
+            <p className={capNote.ok ? "st-work-ok" : "st-work-error"} role={capNote.ok ? undefined : "alert"}>
+              {capNote.text}
+            </p>
+          )}
         </section>
 
         <section className="st-work" aria-label="API keys">

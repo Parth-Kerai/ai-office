@@ -364,7 +364,7 @@ describe("direct chat with an agent", () => {
   it("refuses to chat when the job is over its cost cap", async () => {
     const db = openDb(":memory:");
     const { job } = approvedJob(db);
-    updateJob(db, job.id, { cost_usd: 3 });
+    updateJob(db, job.id, { cost_usd: 3, cost_cap_usd: 2 }); // over its cap (new jobs start at the owner's setting, US$10)
     const m = fakeModel({});
     const events: Array<{ type: string; message?: string }> = [];
     await chatWithAgent({ db, jobId: job.id, agentId: "kai", text: "hi", streamer: m.streamer, emit: (e) => events.push(e) });

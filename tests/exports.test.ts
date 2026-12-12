@@ -229,7 +229,7 @@ describe("Redo proposal", () => {
   it("respects the cost cap and needs the earlier documents", async () => {
     const db = openDb(":memory:");
     const { job } = finishedJob(db, "Capped Cafe");
-    updateJob(db, job.id, { cost_usd: 2.5 });
+    updateJob(db, job.id, { cost_usd: 2.5, cost_cap_usd: 2 }); // over its cap (new jobs start at the owner's setting, US$10)
     const m = leoModel(SAMPLE_PROPOSAL);
     await expect(redoProposal(db, job.id, m.streamer)).rejects.toThrow(/cap/);
     expect(m.requests).toHaveLength(0);

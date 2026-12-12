@@ -18,11 +18,11 @@ describe("database", () => {
     expect(slugify("!!!")).toBe("client");
   });
 
-  it("creates jobs with a $2 default cost cap and lists them under their client", () => {
+  it("creates jobs with a $10 default cost cap and lists them under their client", () => {
     const db = openDb(":memory:");
     const c = createClient(db, "Acme");
     const j = createJob(db, c.id, "Invoice automation");
-    expect(j.cost_cap_usd).toBe(2);
+    expect(j.cost_cap_usd).toBe(10);
     expect(j.stage).toBe("intake");
     const list = listClientsWithJobs(db);
     expect(list).toHaveLength(1);

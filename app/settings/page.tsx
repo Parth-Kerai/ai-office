@@ -2,12 +2,16 @@ import Link from "next/link";
 import { keyStatus } from "@/lib/key-checks";
 import { MODELS } from "@/config/models";
 import { SettingsClient } from "@/components/SettingsClient";
+import { getDb, getDefaultJobCap } from "@/lib/db";
+import { MAX_JOB_CAP_USD, MIN_JOB_CAP_USD } from "@/lib/job-cap";
 
 export const dynamic = "force-dynamic";
 
 export default function SettingsPage() {
   // Booleans + base URL only. Key values never leave the server.
   const status = keyStatus(process.env);
+  // The spending cap new jobs start with (the owner's setting, or US$10).
+  const jobCap = { usd: getDefaultJobCap(getDb()), min: MIN_JOB_CAP_USD, max: MAX_JOB_CAP_USD };
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
@@ -28,6 +32,7 @@ export default function SettingsPage() {
         ownerEmailSet={status.OWNER_TEST_EMAIL}
         testSheetSet={status.TEST_SHEET_ID}
         models={MODELS}
+        jobCap={jobCap}
       />
     </div>
   );

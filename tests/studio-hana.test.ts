@@ -115,7 +115,7 @@ describe("3D office: Hana's and the settings' buttons use the office's own addre
     for (const file of [hana, settings]) expect(file).not.toMatch(/activate|publish|delete/i);
   });
   it("the settings call only the addresses the 2D office's Settings page calls", () => {
-    expect(addresses(settings)).toEqual(["/api/n8n/import", "/api/n8n/test", "/api/n8n/workflows", "/api/settings/test-keys"]);
+    expect(addresses(settings)).toEqual(["/api/n8n/import", "/api/n8n/test", "/api/n8n/workflows", "/api/settings/job-cap", "/api/settings/test-keys"]);
     const twoD = addresses(src("components/SettingsClient.tsx") + src("components/ExamplesSection.tsx"));
     for (const a of addresses(settings)) expect(twoD).toContain(a);
   });

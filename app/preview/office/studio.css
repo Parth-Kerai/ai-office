@@ -520,6 +520,8 @@ section.st-jobbar-folded { width: auto; padding: 0; }
 .st-jobbar-form { display: grid; gap: var(--st-2); }
 .st-jobbar-write { display: flex; align-items: flex-end; gap: var(--st-2); margin-top: var(--st-2); }
 .st-jobbar-form .st-jobbar-write { margin-top: 0; }
+.st-cap-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--st-2); }
+.st-cap-form input { width: 7.5rem; padding: 6px 10px; border: 1px solid var(--st-line-strong); border-radius: var(--st-r-sm); background: #fff; color: var(--st-ink); font: inherit; }
 .st-jobbar-write textarea { flex: 1; min-width: 0; min-height: 36px; max-height: 120px; padding: 8px 10px; border: 1px solid var(--st-line-strong); border-radius: var(--st-r-sm); background: #fff; color: var(--st-ink); font: inherit; resize: vertical; }
 .st-jobbar p.st-jobbar-error { margin-bottom: var(--st-2); padding: 6px 10px; border-radius: var(--st-r-sm); background: var(--st-bad-soft); color: var(--st-bad); white-space: pre-line; }
 .st-btn-ok { background: var(--st-ok); border-color: #2f6d45; color: #fff; }

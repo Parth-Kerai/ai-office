@@ -172,7 +172,9 @@ describe("3D office: the buttons use the office's own addresses, unchanged", () 
     expect(page).toContain("listRuns(db, focusId)");
     expect(page).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/);
     const imports = [...page.matchAll(/from "(@\/lib\/[^"]+)"/g)].map((m) => m[1]);
-    // the database read, which job to open on, and (step C3) which keys are set: what the 2D pages read too
-    expect(imports.sort()).toEqual(["@/lib/db", "@/lib/key-checks", "@/lib/studio/live"]);
+    // the database read, which job to open on, (step C3) which keys are set, and the limits of the spending cap
+    // for new jobs (a pure file that imports nothing): what the 2D pages read too
+    expect(imports.sort()).toEqual(["@/lib/db", "@/lib/job-cap", "@/lib/key-checks", "@/lib/studio/live"]);
+    expect(src("lib/job-cap.ts")).not.toMatch(/^\s*import\s|require\(/m);
   });
 });

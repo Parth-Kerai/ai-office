@@ -20,18 +20,95 @@ function ResultLine({ r }: { r: KeyCheckResult }) {
   );
 }
 
+/** The spending cap new jobs start with, as the page read it, and the amounts the office accepts. */
+export interface JobCapInfo { usd: number; min: number; max: number }
+
+/**
+ * "Spending cap for new jobs": one amount and Save. It changes only where jobs started from now on begin;
+ * every job keeps its own cap, and "Raise cap" works on it as before. Twin: the same card in
+ * `components/studio/SettingsPanel.tsx` (same address, same data).
+ */
+function JobCapCard({ jobCap }: { jobCap: JobCapInfo }) {
+  const [saved, setSaved] = useState(jobCap.usd);
+  const [amount, setAmount] = useState(String(jobCap.usd));
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function save() {
+    setSaving(true);
+    setNote(null);
+    try {
+      const res = await fetch("/api/settings/job-cap", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ capUsd: Number(amount) }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { capUsd?: number; error?: string };
+      if (!res.ok || typeof data.capUsd !== "number") throw new Error(data.error ?? `HTTP ${res.status}`);
+      setSaved(data.capUsd);
+      setAmount(String(data.capUsd));
+      setNote({ ok: true, text: `Saved. Jobs you start from now on begin with a US$${data.capUsd.toFixed(2)} cap.` });
+    } catch (e) {
+      setNote({ ok: false, text: `Not saved: ${(e as Error).message}` });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="rounded-2xl border border-line bg-panel p-5">
+      <h2 className="font-semibold">Spending cap for new jobs</h2>
+      <p className="mb-3 text-sm text-muted">
+        The AI cost a new job may reach before it pauses (now US${saved.toFixed(2)}). It applies to jobs started after you
+        save; each job keeps its own cap, and <span className="font-medium">Raise cap</span> still adds US$2 at a time. From
+        US${jobCap.min} to US${jobCap.max}. The US$1.50 testing limit of &ldquo;Test and fix&rdquo; is separate and does not change.
+      </p>
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <label htmlFor="job-cap" className="text-sm">US$</label>
+        <input
+          id="job-cap"
+          type="number"
+          inputMode="decimal"
+          min={jobCap.min}
+          max={jobCap.max}
+          step="0.01"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          className="w-28 rounded-lg border border-line bg-paper px-3 py-1.5 text-sm"
+        />
+        <button
+          type="submit"
+          disabled={saving || amount.trim() === "" || Number(amount) === saved}
+          className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+        >
+          {saving ? "Saving…" : "Save"}
+        </button>
+      </form>
+      {note && <p className={`mt-2 text-sm ${note.ok ? "text-emerald-700" : "text-red-700"}`}>{note.text}</p>}
+    </section>
+  );
+}
+
 export function SettingsClient({
   keys,
   n8nBaseUrl,
   ownerEmailSet,
   testSheetSet,
   models,
+  jobCap,
 }: {
   keys: Record<KeyName, boolean>;
   n8nBaseUrl: string;
   ownerEmailSet: boolean;
   testSheetSet: boolean;
   models: Record<string, string>;
+  jobCap: JobCapInfo;
 }) {
   const [testing, setTesting] = useState(false);
   const [results, setResults] = useState<Partial<Record<KeyName, KeyCheckResult>>>({});
@@ -137,6 +214,8 @@ export function SettingsClient({
       <ExamplesSection ownerEmailSet={ownerEmailSet} testSheetSet={testSheetSet} />
 
       <OfficeViewCard />
+
+      <JobCapCard jobCap={jobCap} />
 
       <section className="rounded-2xl border border-line bg-panel p-5">
         <h2 className="mb-2 font-semibold">Models</h2>

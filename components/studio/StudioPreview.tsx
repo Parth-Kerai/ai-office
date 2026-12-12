@@ -565,7 +565,7 @@ export function StudioPreview({ clients, runs, stepsByJob, docs, settings }: { c
     if (mode !== "live" || !focus) return null;
     const row = realJobs.find((j) => j.id === jobId);
     // A job the chat created a moment ago is not in the page's list yet: it is at intake.
-    const job = row ? { id: row.id, title: row.title, stage: row.stage, status: row.status, cost_cap_usd: row.cost_cap_usd } : jobId ? { id: jobId, title: "New job", stage: "intake", status: "active", cost_cap_usd: 2 } : null;
+    const job = row ? { id: row.id, title: row.title, stage: row.stage, status: row.status, cost_cap_usd: row.cost_cap_usd } : jobId ? { id: jobId, title: "New job", stage: "intake", status: "active", cost_cap_usd: settings.jobCap.usd } : null;
     return {
       job, jobTitle: feed.job?.title ?? null,
       work: row ? { id: row.id, title: row.title, stage: row.stage, status: row.status, cost_usd: row.cost_usd, cost_cap_usd: row.cost_cap_usd } : null,
@@ -577,7 +577,7 @@ export function StudioPreview({ clients, runs, stepsByJob, docs, settings }: { c
       hana, onHanaChanged: loadHana, onOpenJob: openJob, onOpenHana: () => goDesk("hana"),
       onJobCreated, onChanged, onNewJob: startNewJob,
     };
-  }, [mode, focus, runs, jobId, feed.job, realJobs, docs, liveNow, hana, loadHana, openJob, goDesk, onJobCreated, onChanged, startNewJob]);
+  }, [mode, focus, runs, jobId, feed.job, realJobs, docs, liveNow, hana, loadHana, openJob, goDesk, onJobCreated, onChanged, startNewJob, settings.jobCap.usd]);
   /** The job in focus, for the job bar (the real office only). */
   const barJob = useMemo(() => {
     if (mode !== "live" || newJob) return null;

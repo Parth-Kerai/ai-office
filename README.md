@@ -202,7 +202,7 @@ After you change prices, open Leo's panel on a job and click **Redo proposal** i
 
 ## What it costs
 
-You pay Anthropic for the AI calls. A full job has cost between about US$0.85 (a simple workflow) and US$1.70 (the dental-clinic test with reminders) in tests; a chat message with an agent costs a cent or less. Each job has a US$2.00 cost cap. When a job reaches it, the job pauses and the bottom bar offers **Raise cap and continue**. The top bar shows the cost so far, and Sam's panel shows it per agent.
+You pay Anthropic for the AI calls. A full job has cost between about US$0.85 (a simple workflow) and US$1.70 (the dental-clinic test with reminders) in tests; a chat message with an agent costs a cent or less. Each job has its own cost cap. A new job starts at US$10.00; to change that, open Settings (in the 2D office, or the gear in the 3D office), go to **Spending cap for new jobs**, type an amount from US$1 to US$50 and press **Save**. It applies to jobs you start after saving; jobs that exist keep their cap. When a job reaches its cap, the job pauses and the bottom bar offers **Raise cap and continue** (US$2 more each time, up to US$50). The US$1.50 testing limit of "Test and fix" is separate. The top bar shows the cost so far, and Sam's panel shows it per agent.
 
 n8n hosting and any apps the workflow uses are separate.
 

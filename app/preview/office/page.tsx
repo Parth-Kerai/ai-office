@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { Inter, Shippori_Mincho } from "next/font/google";
 import { StudioPreview, type FocusDocs, type LiteClient, type LiteRun } from "@/components/studio/StudioPreview";
 import { MODELS } from "@/config/models";
-import { getDb, listClientsWithJobs, listRuns } from "@/lib/db";
+import { getDb, getDefaultJobCap, listClientsWithJobs, listRuns } from "@/lib/db";
+import { MAX_JOB_CAP_USD, MIN_JOB_CAP_USD } from "@/lib/job-cap";
 import { keyStatus } from "@/lib/key-checks";
 import { defaultJobId } from "@/lib/studio/live";
 import "./studio.css";
@@ -72,6 +73,8 @@ export default async function OfficePreviewPage({ searchParams }: { searchParams
   const settings = {
     keys: { ANTHROPIC_API_KEY: status.ANTHROPIC_API_KEY, N8N_API_KEY: status.N8N_API_KEY, N8N_MCP_TOKEN: status.N8N_MCP_TOKEN, OPENAI_API_KEY: status.OPENAI_API_KEY },
     n8nBaseUrl: status.N8N_BASE_URL, ownerEmailSet: status.OWNER_TEST_EMAIL, testSheetSet: status.TEST_SHEET_ID, models: MODELS,
+    // The spending cap new jobs start with (the owner's setting, or US$10), as the 2D Settings page reads it.
+    jobCap: { usd: getDefaultJobCap(db), min: MIN_JOB_CAP_USD, max: MAX_JOB_CAP_USD },
   };
   return (
     <div className={`${inter.variable} ${display.variable}`}>

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { dailyBackup } from "./backup";
+import { checkJobCap, storedJobCap } from "./job-cap";
 
 export type DB = Database.Database;
 
@@ -88,6 +89,15 @@ export function migrate(db: DB): void {
   // Phase 3: orchestrator state per job + the job log.
   const jobCols = (db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[]).map((c) => c.name);
   if (!jobCols.includes("state_json")) db.exec("ALTER TABLE jobs ADD COLUMN state_json TEXT");
+  // The owner's settings that live in the office itself, not in .env (so they are in every backup).
+  // One row per setting; today only "default_job_cap_usd" (the spending cap a new job starts with).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS office_settings (
+      key         TEXT PRIMARY KEY,
+      value       TEXT NOT NULL,
+      updated_at  TEXT NOT NULL
+    );
+  `);
   db.exec(`
     CREATE TABLE IF NOT EXISTS job_events (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -256,11 +266,31 @@ export function createClient(db: DB, name: string): ClientRow {
   return row;
 }
 
-export function createJob(db: DB, clientId: string, title: string, costCapUsd = 2): JobRow {
+const JOB_CAP_KEY = "default_job_cap_usd";
+
+/** The spending cap a new job starts with: the owner's saved setting, or US$10 when none was saved (`lib/job-cap.ts`). */
+export function getDefaultJobCap(db: DB): number {
+  const row = db.prepare("SELECT value FROM office_settings WHERE key = ?").get(JOB_CAP_KEY) as { value: string } | undefined;
+  return storedJobCap(row?.value);
+}
+
+/** Saves the cap for jobs started from now on. Jobs that exist keep their own cap. */
+export function setDefaultJobCap(db: DB, usd: number): number {
+  const c = checkJobCap(usd);
+  if (!c.ok) throw new Error(c.error);
+  db.prepare(
+    `INSERT INTO office_settings (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(JOB_CAP_KEY, String(c.usd), new Date().toISOString());
+  return c.usd;
+}
+
+/** A new job. Its cap is the one given, or else the owner's setting for new jobs (`getDefaultJobCap`). */
+export function createJob(db: DB, clientId: string, title: string, costCapUsd?: number): JobRow {
   const now = new Date().toISOString();
   const row: JobRow = {
     id: randomUUID(), client_id: clientId, title, stage: "intake", status: "active",
-    cost_usd: 0, cost_cap_usd: costCapUsd, created_at: now, updated_at: now,
+    cost_usd: 0, cost_cap_usd: costCapUsd ?? getDefaultJobCap(db), created_at: now, updated_at: now,
   };
   db.prepare(
     `INSERT INTO jobs (id, client_id, title, stage, status, cost_usd, cost_cap_usd, created_at, updated_at)
